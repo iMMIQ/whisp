@@ -15,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 class SecretStoreException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-class SecretStore {
+open class SecretStore {
     private val alias = "whisp-source-credentials"
     private var cachedKey: SecretKey? = null
     private val cache =
@@ -59,7 +59,7 @@ class SecretStore {
     private fun isKeystoreFailure(e: Throwable): Boolean =
         e is GeneralSecurityException || e is ProviderException
 
-    fun encrypt(value: String): String {
+    open fun encrypt(value: String): String {
         if (value.isEmpty()) return ""
         return try {
             encryptWith(value, key())
@@ -86,7 +86,7 @@ class SecretStore {
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
-    fun decrypt(value: String): String {
+    open fun decrypt(value: String): String {
         if (value.isEmpty()) return ""
         val bytes =
             try {

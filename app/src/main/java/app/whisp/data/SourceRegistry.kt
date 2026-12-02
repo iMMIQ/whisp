@@ -350,7 +350,8 @@ class SourceRegistry(
                                         ?: throw IOException("文件已移除")
                                 val root =
                                     source.root.toHttpUrlOrNull() ?: throw IOException("来源地址无效")
-                                val parsed = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
+                                val rawParsed = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
+                                val parsed = AsmrOneClient.rewriteOfficialMirror(rawParsed, root)
                                 val localTest =
                                     root.host in setOf("localhost", "127.0.0.1", "10.0.2.2") &&
                                         parsed.host == root.host
@@ -365,7 +366,7 @@ class SourceRegistry(
                                     if (source.secret.isNotBlank() && parsed.host == root.host) {
                                         secrets.decryptCached(source)
                                     } else ""
-                                raw to token
+                                parsed.toString() to token
                             }
                         val nextSpec = spec.withUri(targetUri.toUri())
                         if (bearer.isNotBlank()) {

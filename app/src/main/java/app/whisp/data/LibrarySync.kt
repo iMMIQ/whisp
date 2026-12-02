@@ -493,26 +493,159 @@ class LibrarySync(
             }
         }
 
-    suspend fun asmrPage(query: AsmrQuery, page: Int): AsmrPage {
-        val source = library.dao.source(query.sourceId) ?: error("来源已移除")
-        val client = sources.asmrClient(source)
-        val direct = asmrWorkNumber(query.text)
-        if (direct != null && query.facets.isEmpty() && !query.subtitlesOnly) {
-            if (page != 1) return AsmrPage(emptyList(), false)
-            return try {
-                val work = client.work(direct)
-                require(work.id == direct) { "作品编号不匹配" }
-                AsmrPage(listOf(work), false)
-            } catch (e: IOException) {
-                if ((e.cause as? OnlineHttpException)?.code == 404) AsmrPage(emptyList(), false)
-                else throw e
+    internal var officialMirrorCandidates: List<String> = AsmrOneClient.MIRROR_PRESETS
+
+    private fun isRetriableAsmrMirrorError(error: Throwable): Boolean {
+        if (error is CancellationException || error is AsmrAuthRequiredException) return false
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth++ < 6) {
+            if (cur is AsmrAuthRequiredException) return false
+            if (
+                cur is java.net.SocketTimeoutException ||
+                    cur is java.net.UnknownHostException ||
+                    cur is java.net.ConnectException ||
+                    cur is javax.net.ssl.SSLException
+            ) {
+                return true
             }
+            if (
+                cur is OnlineHttpException &&
+                    cur.code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 525, 526)
+            ) {
+                return true
+            }
+            cur = cur.cause
         }
-        return client.catalog(page, query.serverText, query.order, query.subtitlesOnly)
+        return false
     }
 
+    private suspend fun <T> withAsmrMirrorFallback(
+        sourceId: String,
+        block: suspend (SourceEntity, AsmrOneClient) -> T,
+    ): T {
+        val source = library.dao.source(sourceId) ?: error("来源已移除")
+        require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        return try {
+            block(source, sources.asmrClient(source))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val currentUrl = source.root.toHttpUrlOrNull()
+            val normalizedCurrent = currentUrl?.let {
+                AsmrOneClient.normalizeRootUrl(it.toString()).toString()
+            }
+            val customTestPool = officialMirrorCandidates !== AsmrOneClient.MIRROR_PRESETS
+            val eligibleCluster =
+                currentUrl != null &&
+                    (AsmrOneClient.isOfficialMirrorHost(currentUrl.host) ||
+                        (customTestPool && normalizedCurrent in officialMirrorCandidates))
+            if (!eligibleCluster || !isRetriableAsmrMirrorError(e)) throw e
+            val candidates = officialMirrorCandidates.filter {
+                it.trim().trimEnd('/') != source.root.trim().trimEnd('/')
+            }
+            val fastest =
+                AsmrOneClient.probeMirrors(sources.onlineHttp, candidates, timeoutMs = 4_000L)
+                    .firstOrNull { it.reachable } ?: throw e
+            if (customTestPool) {
+                library.dao.source(sourceId)?.let { latest ->
+                    library.dao.putSource(latest.copy(root = fastest.root, error = null))
+                }
+            } else {
+                library.switchAsmrMirror(sourceId, fastest.root)
+            }
+            messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
+            val refreshed = library.dao.source(sourceId) ?: error("来源已移除")
+            block(refreshed, sources.asmrClient(refreshed))
+        }
+    }
+
+    suspend fun asmrPage(query: AsmrQuery, page: Int): AsmrPage =
+        withAsmrMirrorFallback(query.sourceId) { _, client ->
+            when {
+                query.isReviews -> client.reviews(page = page, filter = query.reviewFilter)
+                query.isPlaylist -> client.playlistWorks(playlistId = query.playlistId, page = page)
+                else -> {
+                    val direct = asmrWorkNumber(query.text)
+                    if (direct != null && query.facets.isEmpty() && !query.subtitlesOnly) {
+                        if (page != 1) AsmrPage(emptyList(), false)
+                        else
+                            try {
+                                val work = client.work(direct)
+                                require(work.id == direct) { "作品编号不匹配" }
+                                AsmrPage(listOf(work), false)
+                            } catch (e: IOException) {
+                                if ((e.cause as? OnlineHttpException)?.code == 404) {
+                                    AsmrPage(emptyList(), false)
+                                } else {
+                                    throw e
+                                }
+                            }
+                    } else {
+                        client.catalog(page, query.serverText, query.order, query.subtitlesOnly)
+                    }
+                }
+            }
+        }
+
     suspend fun asmrWork(sourceId: String, id: Long): AsmrWork =
-        sources.asmrClient(library.dao.source(sourceId) ?: error("来源已移除")).work(id)
+        withAsmrMirrorFallback(sourceId) { _, client -> client.work(id) }
+
+    suspend fun asmrWorkReviewState(sourceId: String, workId: Long): AsmrReviewState =
+        withContext(Dispatchers.IO) {
+            withAsmrMirrorFallback(sourceId) { _, client -> client.workReviewState(workId) }
+        }
+
+    suspend fun submitAsmrReview(
+        sourceId: String,
+        workId: Long,
+        progress: String?,
+        rating: Int?,
+        reviewText: String?,
+        previousRating: Int? = null,
+        previousReviewText: String? = null,
+    ): AsmrReviewState =
+        withContext(Dispatchers.IO) {
+            withAsmrMirrorFallback(sourceId) { src, client ->
+                client.submitReview(
+                    workId = workId,
+                    progress = progress,
+                    rating = rating,
+                    reviewText = reviewText,
+                    previousRating = previousRating,
+                    previousReviewText = previousReviewText,
+                    userName = src.username,
+                )
+            }
+            val cleanProgress = progress?.trim()?.takeIf { it in AsmrReviewProgress.VALID }
+            val cleanRating = rating?.takeIf { it in 1..5 }
+            val cleanText = reviewText?.trim().orEmpty()
+            AsmrReviewState(progress = cleanProgress, rating = cleanRating, reviewText = cleanText)
+        }
+
+    suspend fun deleteAsmrReview(sourceId: String, workId: Long) =
+        withContext(Dispatchers.IO) {
+            withAsmrMirrorFallback(sourceId) { _, client -> client.deleteReview(workId) }
+        }
+
+    suspend fun asmrPlaylists(sourceId: String): List<AsmrPlaylist> =
+        withContext(Dispatchers.IO) {
+            withAsmrMirrorFallback(sourceId) { _, client -> client.allPlaylists() }
+        }
+
+    suspend fun addWorkToAsmrPlaylist(sourceId: String, playlistId: String, rjCode: String) =
+        withContext(Dispatchers.IO) {
+            withAsmrMirrorFallback(sourceId) { _, client ->
+                client.addWorksToRemotePlaylist(playlistId, listOf(rjCode))
+            }
+        }
+
+    suspend fun removeWorkFromAsmrPlaylist(sourceId: String, playlistId: String, workId: Long) =
+        withContext(Dispatchers.IO) {
+            withAsmrMirrorFallback(sourceId) { _, client ->
+                client.removeWorksFromRemotePlaylist(playlistId, listOf(workId))
+            }
+        }
 
     suspend fun previewAsmrWork(
         sourceId: String,
@@ -520,21 +653,23 @@ class LibrarySync(
         metadataClient: DlsiteClient = sources.dlsite,
     ): AsmrPreview =
         withContext(Dispatchers.IO) {
-            val source = library.dao.source(sourceId) ?: error("来源已移除")
-            val client = sources.asmrClient(source)
-            val catalog = client.work(id)
-            require(catalog.id == id) { "作品编号不匹配" }
+            val catalog =
+                withAsmrMirrorFallback(sourceId) { _, client ->
+                    client.work(id).also { require(it.id == id) { "作品编号不匹配" } }
+                }
             val official =
                 metadataClient
                     .work(catalog.rj)
                     .withPrevious(library.readDlsiteDetails(catalog.workId))
             val work = official.applyTo(catalog)
+            val indexed =
+                withAsmrMirrorFallback(sourceId) { _, client -> client.index(work, sourceId) }
             AsmrPreview(
-                sourceId,
-                catalog.artist,
-                work,
-                client.index(work, sourceId),
-                official.details,
+                sourceId = sourceId,
+                catalogArtist = catalog.artist,
+                work = work,
+                indexed = indexed,
+                metadata = official.details,
             )
         }
 
