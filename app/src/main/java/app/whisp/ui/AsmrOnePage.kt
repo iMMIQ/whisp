@@ -33,13 +33,16 @@ import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class AsmrCatalogState(
     val items: List<AsmrWork> = emptyList(),
     val page: Int = 0,
     val hasMore: Boolean = true,
+    val totalCount: Int? = null,
     val refreshing: Boolean = false,
     val refreshError: String? = null,
+    val authRequired: Boolean = false,
     val appending: Boolean = false,
     val appendError: String? = null,
 )
@@ -61,7 +64,9 @@ class AsmrCatalogController(
     fun submit(next: AsmrQuery) {
         val previous = query.value
         query.value = next
-        if (next.text.isNotBlank()) scope.launch { rememberSearch(next.text) }
+        if (next.mode == AsmrQueryMode.CATALOG && next.text.isNotBlank()) {
+            scope.launch { rememberSearch(next.text) }
+        }
         refresh(clearItems = previous != next)
     }
 
@@ -75,6 +80,7 @@ class AsmrCatalogController(
                 it.copy(
                     refreshing = true,
                     refreshError = null,
+                    authRequired = false,
                     appending = false,
                     appendError = null,
                 )
@@ -90,6 +96,7 @@ class AsmrCatalogController(
                         items = page.works,
                         page = 1,
                         hasMore = page.hasMore,
+                        totalCount = page.totalCount,
                         refreshing = false,
                     )
             } catch (e: CancellationException) {
@@ -97,7 +104,11 @@ class AsmrCatalogController(
             } catch (e: Exception) {
                 if (refreshJob !== currentJob) return@launch
                 state.update {
-                    it.copy(refreshing = false, refreshError = e.message ?: "连接失败")
+                    it.copy(
+                        refreshing = false,
+                        refreshError = e.message ?: "连接失败",
+                        authRequired = e is AsmrAuthRequiredException,
+                    )
                 }
             }
         }
@@ -128,6 +139,7 @@ class AsmrCatalogController(
                         items = prev.items + page.works.filter { it.workId !in seen },
                         page = nextPage,
                         hasMore = page.hasMore,
+                        totalCount = page.totalCount ?: prev.totalCount,
                         appending = false,
                     )
                 }
@@ -145,6 +157,34 @@ class AsmrCatalogController(
     fun retryAppend() {
         state.update { it.copy(appendError = null) }
         loadNextPage()
+    }
+
+    fun updateWorkReview(workId: Long, review: AsmrReviewState?) {
+        val active = query.value
+        state.update { current ->
+            val removeFromFilteredReviews =
+                active?.isReviews == true &&
+                    (review == null ||
+                        !review.hasAny ||
+                        (active.reviewFilter.isNotEmpty() &&
+                            review.progress != active.reviewFilter))
+            if (removeFromFilteredReviews) {
+                current.copy(items = current.items.filterNot { it.id == workId })
+            } else {
+                current.copy(
+                    items =
+                        current.items.map { item ->
+                            if (item.id == workId) item.copy(review = review) else item
+                        },
+                )
+            }
+        }
+    }
+
+    fun removeWork(workId: Long) {
+        state.update { current ->
+            current.copy(items = current.items.filterNot { it.id == workId })
+        }
     }
 
     private fun recordFacets(works: List<AsmrWork>) {
@@ -178,12 +218,21 @@ internal fun AsmrOnePage(
     val active by catalog.query.collectAsStateWithLifecycle()
     val state by catalog.state.collectAsStateWithLifecycle()
     val query = active?.takeIf { it.sourceId == sourceId } ?: AsmrQuery(sourceId)
+    val sources by graph.library.sourceList.collectAsStateWithLifecycle()
+    val source = remember(sources, sourceId) { sources.firstOrNull { it.id == sourceId } }
+    val isLoggedIn = source?.secret?.isNotBlank() == true
+    val hostLabel =
+        remember(source?.root) { source?.root?.toHttpUrlOrNull()?.host ?: "api.asmr.one" }
+
     var text by rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf(query.text) }
     var editing by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(false) }
+    var showServerSheet by rememberSaveable(sourceId) { mutableStateOf(false) }
+    var showPlaylistPicker by rememberSaveable(sourceId) { mutableStateOf(false) }
+    var reviewTarget by remember { mutableStateOf<AsmrWork?>(null) }
     var listViewOverride by
         rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf<Boolean?>(null) }
-    val useListView = listViewOverride ?: query.searching
+    val useListView = listViewOverride ?: (query.searching || query.isReviews || query.isPlaylist)
     val history by graph.settings.asmrSearchHistory.collectAsStateWithLifecycle()
     val facets by catalog.facets.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -192,11 +241,20 @@ internal fun AsmrOnePage(
     val grid = rememberLazyGridState()
     val list = rememberLazyListState()
 
+    val requiresAuthForActiveTab = (query.isReviews || query.isPlaylist) && !isLoggedIn
+
     fun submit(next: AsmrQuery) {
         text = next.text
         focus.clearFocus()
         editing = false
-        if (query == next) catalog.refresh(clearItems = false) else catalog.submit(next)
+        if ((next.isReviews || next.isPlaylist) && !isLoggedIn) {
+            catalog.query.value = next
+            catalog.state.value = AsmrCatalogState(hasMore = false)
+        } else if (query == next) {
+            catalog.refresh(clearItems = false)
+        } else {
+            catalog.submit(next)
+        }
         scope.launch {
             grid.scrollToItem(0)
             list.scrollToItem(0)
@@ -270,14 +328,37 @@ internal fun AsmrOnePage(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, "返回来源", action = back)
-            Text(
-                initialFacet?.name ?: "ASMR.ONE",
-                Modifier.weight(1f).padding(start = 4.dp),
-                style = MaterialTheme.typography.headlineLarge,
-                color = Cream,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(
+                Modifier.weight(1f)
+                    .padding(start = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        focus.clearFocus()
+                        showServerSheet = true
+                    }
+                    .padding(vertical = 2.dp),
+            ) {
+                Text(
+                    initialFacet?.name ?: query.playlistName.ifBlank { "ASMR.ONE" },
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Cream,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val authSummary =
+                    when {
+                        source?.username?.isNotBlank() == true -> source.username
+                        isLoggedIn -> "已配置令牌"
+                        else -> "点击切换节点或登录"
+                    }
+                Text(
+                    "$hostLabel · $authSummary",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                    color = if (isLoggedIn) Rose.copy(alpha = 0.9f) else Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             IconAction(
                 if (useListView) WhispIcons.Outlined.GridView
                 else WhispIcons.AutoMirrored.Outlined.ViewList,
@@ -286,6 +367,15 @@ internal fun AsmrOnePage(
                 haptic = HapticKind.Tick,
             ) {
                 listViewOverride = !useListView
+            }
+            IconAction(
+                WhispIcons.Outlined.Dns,
+                "切换节点与账号",
+                if (isLoggedIn) Rose else Muted,
+                haptic = HapticKind.Tick,
+            ) {
+                focus.clearFocus()
+                showServerSheet = true
             }
             IconAction(
                 WhispIcons.Outlined.Tune,
@@ -302,7 +392,7 @@ internal fun AsmrOnePage(
                 Muted,
                 haptic = HapticKind.Tick,
             ) {
-                catalog.refresh(clearItems = false)
+                if (!requiresAuthForActiveTab) catalog.refresh(clearItems = false)
             }
         }
         WhispSearchBar(
@@ -317,14 +407,32 @@ internal fun AsmrOnePage(
             submitLabel = "提交在线搜索",
             onClear = {
                 text = ""
-                submit(query.copy(text = ""))
+                submit(
+                    query.copy(
+                        text = "",
+                        mode = AsmrQueryMode.CATALOG,
+                        playlistId = "",
+                        playlistName = "",
+                    ),
+                )
             },
-            onSubmit = { submit(query.copy(text = text.trim())) },
+            onSubmit = {
+                submit(
+                    query.copy(
+                        text = text.trim(),
+                        mode = AsmrQueryMode.CATALOG,
+                        playlistId = "",
+                        playlistName = "",
+                    ),
+                )
+            },
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
-                    visible = query.facets.isNotEmpty() || query.subtitlesOnly,
+                    visible =
+                        query.mode == AsmrQueryMode.CATALOG &&
+                            (query.facets.isNotEmpty() || query.subtitlesOnly),
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically(),
                 ) {
@@ -378,15 +486,94 @@ internal fun AsmrOnePage(
                         }
                     }
                 }
+                val activePrimaryTab =
+                    if (query.isReviews || query.isPlaylist) AsmrQueryMode.REVIEWS else query.order
                 WhispTabBar(
-                    options = listOf("create_date" to "最新", "dl_count" to "热门"),
-                    selected = query.order,
-                    onSelect = { order ->
+                    options =
+                        listOf(
+                            "create_date" to "最新",
+                            "dl_count" to "热门",
+                            AsmrQueryMode.REVIEWS to "我的列表",
+                        ),
+                    selected = activePrimaryTab,
+                    onSelect = { selectedTab ->
                         haptics.tick()
-                        submit(query.copy(text = text.trim(), order = order))
+                        if (selectedTab == AsmrQueryMode.REVIEWS) {
+                            submit(
+                                query.copy(
+                                    mode = AsmrQueryMode.REVIEWS,
+                                    playlistId = "",
+                                    playlistName = "",
+                                ),
+                            )
+                        } else {
+                            submit(
+                                query.copy(
+                                    text = text.trim(),
+                                    order = selectedTab,
+                                    mode = AsmrQueryMode.CATALOG,
+                                    playlistId = "",
+                                    playlistName = "",
+                                ),
+                            )
+                        }
                     },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+                AnimatedVisibility(
+                    visible = query.isReviews || query.isPlaylist,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    LazyRow(
+                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(AsmrReviewProgress.ALL_FILTERS, key = { "rev_${it.first}" }) {
+                            (filterKey, label) ->
+                            FilterChip(
+                                selected = query.isReviews && query.reviewFilter == filterKey,
+                                onClick = {
+                                    haptics.tick()
+                                    submit(
+                                        query.copy(
+                                            mode = AsmrQueryMode.REVIEWS,
+                                            reviewFilter = filterKey,
+                                            playlistId = "",
+                                            playlistName = "",
+                                        ),
+                                    )
+                                },
+                                label = { Text(label, fontSize = 13.sp) },
+                            )
+                        }
+                        item(key = "cloud_playlists") {
+                            FilterChip(
+                                selected = query.isPlaylist,
+                                onClick = {
+                                    haptics.tick()
+                                    if (!isLoggedIn) showServerSheet = true
+                                    else showPlaylistPicker = true
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                                        null,
+                                        Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        if (query.isPlaylist) query.playlistName.ifBlank { "云端歌单" }
+                                        else "云端歌单",
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
                 if (state.refreshError != null && state.items.isNotEmpty()) {
                     Row(
                         Modifier.fillMaxWidth()
@@ -399,20 +586,31 @@ internal fun AsmrOnePage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "刷新失败",
+                            if (state.authRequired) state.refreshError ?: "登录已过期" else "刷新失败",
                             Modifier.weight(1f),
                             color = MaterialTheme.colorScheme.error,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        TextButton(onClick = { catalog.refresh(clearItems = false) }) { Text("重试") }
+                        if (state.authRequired) {
+                            TextButton(onClick = { showServerSheet = true }) { Text("重新登录") }
+                        } else {
+                            TextButton(onClick = { showServerSheet = true }) { Text("切换节点") }
+                            TextButton(onClick = { catalog.refresh(clearItems = false) }) {
+                                Text("重试")
+                            }
+                        }
                     }
                 }
                 PullToRefreshBox(
                     isRefreshing = state.refreshing && state.items.isNotEmpty(),
-                    onRefresh = { catalog.refresh(clearItems = false) },
+                    onRefresh = {
+                        if (!requiresAuthForActiveTab) catalog.refresh(clearItems = false)
+                    },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    if (useListView) {
+                    if (!requiresAuthForActiveTab && useListView) {
                         LazyColumn(
                             Modifier.fillMaxSize().testTag("asmr-results"),
                             state = list,
@@ -433,7 +631,12 @@ internal fun AsmrOnePage(
                                             rowShape,
                                         )
                                         .clickable { open(work) }
-                                        .padding(10.dp),
+                                        .padding(
+                                            start = 10.dp,
+                                            top = 10.dp,
+                                            bottom = 10.dp,
+                                            end = 4.dp,
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Artwork(
@@ -463,16 +666,57 @@ internal fun AsmrOnePage(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        if (work.rj.isNotBlank()) {
-                                            Text(
-                                                work.rj,
-                                                style =
-                                                    MaterialTheme.typography.labelSmall.merge(
-                                                        TabularNumeralStyle,
-                                                    ),
-                                                color = Muted.copy(alpha = 0.75f),
-                                                modifier = Modifier.padding(top = 4.dp),
-                                            )
+                                        val reviewBadge =
+                                            remember(work.review) {
+                                                work.review
+                                                    ?.let { rev ->
+                                                        buildList {
+                                                                rev.progressLabel?.let(::add)
+                                                                rev.rating?.let { add("${it}星") }
+                                                            }
+                                                            .joinToString(" · ")
+                                                    }
+                                                    .orEmpty()
+                                            }
+                                        Row(
+                                            Modifier.padding(top = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            if (work.rj.isNotBlank()) {
+                                                Text(
+                                                    work.rj,
+                                                    style =
+                                                        MaterialTheme.typography.labelSmall.merge(
+                                                            TabularNumeralStyle,
+                                                        ),
+                                                    color = Muted.copy(alpha = 0.75f),
+                                                )
+                                            }
+                                            if (reviewBadge.isNotBlank()) {
+                                                Text(
+                                                    reviewBadge,
+                                                    style =
+                                                        MaterialTheme.typography.labelSmall.merge(
+                                                            TabularNumeralStyle,
+                                                        ),
+                                                    color = Rose,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconAction(
+                                        icon = WhispIcons.Outlined.Bookmarks,
+                                        label = "更新列表标记",
+                                        tint =
+                                            if (work.review?.hasAny == true) Rose
+                                            else Muted.copy(alpha = 0.8f),
+                                        haptic = HapticKind.Tick,
+                                    ) {
+                                        if (!isLoggedIn) {
+                                            showServerSheet = true
+                                        } else {
+                                            reviewTarget = work
                                         }
                                     }
                                 }
@@ -483,7 +727,7 @@ internal fun AsmrOnePage(
                                 }
                             }
                         }
-                    } else {
+                    } else if (!requiresAuthForActiveTab) {
                         WorkGrid(
                             items = gridItems,
                             key = { it.entity.id },
@@ -501,28 +745,68 @@ internal fun AsmrOnePage(
                             },
                         )
                     }
-                    if (state.items.isEmpty()) {
+                    if (requiresAuthForActiveTab) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            WhispEmptyState(
+                                icon = WhispIcons.Outlined.AccountCircle,
+                                title = "请先登录 ASMR.ONE",
+                                subtitle = "登录后可同步想听、在听、听过等个人列表并随时更新状态",
+                            ) {
+                                Button(onClick = { showServerSheet = true }) {
+                                    Text("登录账号")
+                                }
+                            }
+                        }
+                    } else if (state.items.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             when {
                                 state.refreshing -> CircularProgressIndicator(color = Rose)
                                 state.refreshError != null ->
                                     WhispEmptyState(
-                                        icon = WhispIcons.Outlined.CloudOff,
-                                        title = "无法加载目录",
+                                        icon =
+                                            if (state.authRequired)
+                                                WhispIcons.Outlined.AccountCircle
+                                            else WhispIcons.Outlined.CloudOff,
+                                        title = if (state.authRequired) "需要重新登录" else "无法加载目录",
                                         subtitle = state.refreshError,
                                     ) {
-                                        FilledTonalButton(
-                                            onClick = { catalog.refresh(clearItems = true) },
-                                        ) {
-                                            Text("重试")
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            if (state.authRequired) {
+                                                Button(onClick = { showServerSheet = true }) {
+                                                    Text("重新登录")
+                                                }
+                                            } else {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        catalog.refresh(clearItems = true)
+                                                    },
+                                                ) {
+                                                    Text("重试")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { showServerSheet = true },
+                                                ) {
+                                                    Text("切换节点")
+                                                }
+                                            }
                                         }
                                     }
                                 else ->
                                     WhispEmptyState(
                                         icon =
-                                            if (query.searching) WhispIcons.Outlined.Search
-                                            else WhispIcons.Outlined.Headphones,
-                                        title = if (query.searching) "没有匹配的作品" else "暂无作品",
+                                            when {
+                                                query.searching -> WhispIcons.Outlined.Search
+                                                query.isReviews || query.isPlaylist ->
+                                                    WhispIcons.Outlined.Bookmarks
+                                                else -> WhispIcons.Outlined.Headphones
+                                            },
+                                        title =
+                                            when {
+                                                query.searching -> "没有匹配的作品"
+                                                query.isReviews -> "该分类下暂无标记作品"
+                                                query.isPlaylist -> "该云端歌单暂无作品"
+                                                else -> "暂无作品"
+                                            },
                                     )
                             }
                         }
@@ -627,8 +911,61 @@ internal fun AsmrOnePage(
     }
     if (filters) {
         AsmrFilters(query, facets, { filters = false }) { next ->
-            submit(next.copy(text = text.trim()))
+            submit(
+                next.copy(
+                    text = text.trim(),
+                    mode = AsmrQueryMode.CATALOG,
+                    playlistId = "",
+                    playlistName = "",
+                ),
+            )
         }
+    }
+    if (showServerSheet) {
+        AsmrServerSheet(
+            graph = graph,
+            existing = source,
+            onChanged = { catalog.refresh(clearItems = true) },
+            onSaved = { showServerSheet = false },
+            onDismiss = { showServerSheet = false },
+        )
+    }
+    if (showPlaylistPicker) {
+        AsmrPlaylistPickerSheet(
+            graph = graph,
+            sourceId = sourceId,
+            selectedPlaylistId = query.playlistId,
+            onSelect = { pl ->
+                submit(
+                    query.copy(
+                        mode = AsmrQueryMode.PLAYLIST,
+                        playlistId = pl.id,
+                        playlistName = pl.displayName,
+                    ),
+                )
+            },
+            onRequestLogin = { showServerSheet = true },
+            onDismiss = { showPlaylistPicker = false },
+        )
+    }
+    reviewTarget?.let { targetWork ->
+        AsmrReviewSheet(
+            graph = graph,
+            sourceId = sourceId,
+            workId = targetWork.id,
+            rjCode = targetWork.rj,
+            workTitle = targetWork.title,
+            initialReview = targetWork.review,
+            activePlaylistId = query.playlistId.takeIf { query.isPlaylist },
+            activePlaylistName = query.playlistName.takeIf { query.isPlaylist },
+            onUpdated = { updated -> catalog.updateWorkReview(targetWork.id, updated) },
+            onRemovedFromPlaylist =
+                if (query.isPlaylist) {
+                    { catalog.removeWork(targetWork.id) }
+                } else null,
+            onRequestLogin = { showServerSheet = true },
+            onDismiss = { reviewTarget = null },
+        )
     }
 }
 

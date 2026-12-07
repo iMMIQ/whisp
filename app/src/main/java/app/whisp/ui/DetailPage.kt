@@ -77,10 +77,13 @@ internal fun WorkDetailScreen(
     val storedDetail by
         remember(libraryWorkId) { graph.library.observeDetails(libraryWorkId) }
             .collectAsStateWithLifecycle(initialValue = null)
+    val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
 
     var preview by remember(target) { mutableStateOf<AsmrPreview?>(null) }
     var previewLoading by remember(target) { mutableStateOf(isPreview || isDlsiteOwned) }
     var previewError by remember(target) { mutableStateOf<String?>(null) }
+    var previewAuthRequired by remember(target) { mutableStateOf(false) }
+    var showPreviewServerSheet by rememberSaveable(libraryWorkId) { mutableStateOf(false) }
     var officialPlayerWorkno by remember(target) { mutableStateOf<String?>(null) }
     var savingPreview by remember(target) { mutableStateOf(false) }
     var previewReload by remember(target) { mutableIntStateOf(0) }
@@ -91,11 +94,13 @@ internal fun WorkDetailScreen(
             is WorkDetailTarget.AsmrPreview -> {
                 previewLoading = true
                 previewError = null
+                previewAuthRequired = false
                 try {
                     preview = graph.sync.previewAsmrWork(target.sourceId, target.asmrId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    previewAuthRequired = e is AsmrAuthRequiredException
                     previewError = e.message ?: "读取作品失败"
                 } finally {
                     previewLoading = false
@@ -186,13 +191,32 @@ internal fun WorkDetailScreen(
                     }
                 previewError != null ->
                     WhispEmptyState(
-                        icon = WhispIcons.Outlined.CloudOff,
-                        title = "加载失败",
+                        icon =
+                            if (previewAuthRequired) WhispIcons.Outlined.AccountCircle
+                            else WhispIcons.Outlined.CloudOff,
+                        title = if (previewAuthRequired) "需要重新登录" else "加载失败",
                         subtitle = previewError,
                     ) {
-                        FilledTonalButton(onClick = { previewReload++ }) { Text("重试") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilledTonalButton(onClick = { previewReload++ }) { Text("重试") }
+                            if (target is WorkDetailTarget.AsmrPreview) {
+                                OutlinedButton(onClick = { showPreviewServerSheet = true }) {
+                                    Text(if (previewAuthRequired) "重新登录" else "切换节点")
+                                }
+                            }
+                        }
                     }
             }
+        }
+        if (showPreviewServerSheet && target is WorkDetailTarget.AsmrPreview) {
+            val previewSource = sourceList.firstOrNull { it.id == target.sourceId }
+            AsmrServerSheet(
+                graph = graph,
+                existing = previewSource,
+                onChanged = { previewReload++ },
+                onSaved = { showPreviewServerSheet = false },
+                onDismiss = { showPreviewServerSheet = false },
+            )
         }
         return
     }
@@ -209,7 +233,45 @@ internal fun WorkDetailScreen(
     var playlistAddTarget by remember { mutableStateOf<PlaylistAddRequest?>(null) }
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val allDownloads by graph.media.downloads.collectAsStateWithLifecycle()
-    val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
+
+    val asmrSourceForReview =
+        remember(target, detail.work.sourceId, sourceList) {
+            when (target) {
+                is WorkDetailTarget.AsmrPreview ->
+                    sourceList.firstOrNull {
+                        it.id == target.sourceId && it.kindType == SourceKind.ASMRONE
+                    }
+                else ->
+                    sourceList.firstOrNull {
+                        it.id == detail.work.sourceId &&
+                            it.kindType == SourceKind.ASMRONE &&
+                            it.secret.isNotBlank()
+                    }
+                        ?: sourceList.firstOrNull {
+                            it.kindType == SourceKind.ASMRONE && it.secret.isNotBlank()
+                        }
+            }
+        }
+    val asmrNumericWorkId =
+        remember(target, detail.work.rj) {
+            when (target) {
+                is WorkDetailTarget.AsmrPreview -> target.asmrId
+                else -> detail.work.rj?.let(::asmrWorkNumber)
+            }
+        }
+    var asmrReviewState by
+        remember(detail.work.id) { mutableStateOf(preview?.work?.review?.takeIf { it.hasAny }) }
+    var showAsmrReviewSheet by rememberSaveable(detail.work.id) { mutableStateOf(false) }
+    LaunchedEffect(asmrSourceForReview?.id, asmrSourceForReview?.secret, asmrNumericWorkId) {
+        val src = asmrSourceForReview
+        val wid = asmrNumericWorkId
+        if (src != null && src.secret.isNotBlank() && wid != null) {
+            runCatching { graph.sync.asmrWorkReviewState(src.id, wid) }
+                .onSuccess { fetched -> asmrReviewState = fetched.takeIf { it.hasAny } }
+        } else {
+            asmrReviewState = null
+        }
+    }
     val siblingWorks by
         remember(detail.work.rj, detail.work.id) {
                 detail.work.rj?.let { rj ->
@@ -526,6 +588,59 @@ internal fun WorkDetailScreen(
                     )
                 }
                 OfficialCircle(official.details, filter)
+                if (asmrSourceForReview != null && asmrNumericWorkId != null) {
+                    val asmrLoggedIn = asmrSourceForReview.secret.isNotBlank()
+                    val reviewSummary =
+                        remember(asmrReviewState) {
+                            asmrReviewState
+                                ?.let { rev ->
+                                    buildList {
+                                            rev.progressLabel?.let(::add)
+                                            rev.rating?.let { add("${it}星") }
+                                        }
+                                        .joinToString(" · ")
+                                        .ifBlank { if (rev.reviewText.isNotBlank()) "已写评价" else "" }
+                                }
+                                .orEmpty()
+                        }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (asmrLoggedIn) {
+                            FilterChip(
+                                selected = reviewSummary.isNotBlank(),
+                                onClick = { showAsmrReviewSheet = true },
+                                leadingIcon = {
+                                    Icon(
+                                        WhispIcons.Outlined.Bookmarks,
+                                        null,
+                                        Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        if (reviewSummary.isNotBlank()) "ASMR.ONE · $reviewSummary"
+                                        else "标记到 ASMR.ONE 列表",
+                                    )
+                                },
+                            )
+                        } else if (target is WorkDetailTarget.AsmrPreview) {
+                            AssistChip(
+                                onClick = { showPreviewServerSheet = true },
+                                leadingIcon = {
+                                    Icon(
+                                        WhispIcons.Outlined.AccountCircle,
+                                        null,
+                                        Modifier.size(16.dp),
+                                    )
+                                },
+                                label = { Text("登录同步 ASMR.ONE 列表") },
+                            )
+                        }
+                    }
+                }
                 val userTagList =
                     remember(detail.work.userTags) { parseUserTags(detail.work.userTags) }
                 if (userTagList.isNotEmpty()) {
@@ -1173,6 +1288,30 @@ internal fun WorkDetailScreen(
     }
     if (information && inLibrary) {
         InfoDialog(detail, graph, onRemoved = back) { information = false }
+    }
+    if (showAsmrReviewSheet && asmrSourceForReview != null && asmrNumericWorkId != null) {
+        AsmrReviewSheet(
+            graph = graph,
+            sourceId = asmrSourceForReview.id,
+            workId = asmrNumericWorkId,
+            rjCode = detail.work.rj.orEmpty(),
+            workTitle = detail.work.title,
+            initialReview = asmrReviewState,
+            onUpdated = { updated ->
+                asmrReviewState = updated
+                graph.asmrCatalog.updateWorkReview(asmrNumericWorkId, updated)
+            },
+            onRequestLogin = { showPreviewServerSheet = true },
+            onDismiss = { showAsmrReviewSheet = false },
+        )
+    }
+    if (showPreviewServerSheet && asmrSourceForReview != null) {
+        AsmrServerSheet(
+            graph = graph,
+            existing = asmrSourceForReview,
+            onSaved = { showPreviewServerSheet = false },
+            onDismiss = { showPreviewServerSheet = false },
+        )
     }
     attachment?.let { item ->
         when {

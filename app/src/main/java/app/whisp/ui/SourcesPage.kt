@@ -34,7 +34,6 @@ import androidx.media3.exoplayer.offline.Download
 import app.whisp.AppGraph
 import app.whisp.DlsiteLoginActivity
 import app.whisp.R
-import app.whisp.data.AsmrOneClient
 import app.whisp.data.SourceEntity
 import app.whisp.data.SourceKind
 import app.whisp.data.WhispImage
@@ -45,6 +44,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private fun sourceIcon(kind: SourceKind?): ImageVector =
     when (kind) {
@@ -234,6 +234,17 @@ internal fun SourcesPage(
                                     if (source.kindType == SourceKind.DLSITE) "同步中" else "扫描中"
                                 source.error != null ->
                                     if (source.kindType == SourceKind.DLSITE) "同步失败" else "扫描失败"
+                                source.kindType == SourceKind.ASMRONE -> {
+                                    val host = source.root.toHttpUrlOrNull()?.host ?: "ASMR.ONE"
+                                    val accountPart =
+                                        when {
+                                            source.username.isNotBlank() -> source.username
+                                            source.secret.isNotBlank() -> "已配置令牌"
+                                            else -> "未登录"
+                                        }
+                                    val countPart = if (count > 0) " · $count 部作品" else ""
+                                    "$host · $accountPart$countPart"
+                                }
                                 count > 0 -> "${sourceLabel(source.kindType)} · $count 部作品"
                                 else -> sourceLabel(source.kindType)
                             }
@@ -534,8 +545,10 @@ internal fun SourcesPage(
                     )
                     WhispSheetRow(
                         icon = WhispIcons.Outlined.Tune,
-                        title = "切换镜像 / 编辑服务器",
-                        subtitle = source.root,
+                        title = "节点切换与账号登录",
+                        subtitle =
+                            if (source.username.isNotBlank()) "${source.root} · ${source.username}"
+                            else source.root,
                         onClick = {
                             dismiss()
                             editingAsmrSourceId = source.id
@@ -610,7 +623,7 @@ internal fun SourcesPage(
     }
 
     if (addingCustomAsmr) {
-        AsmrServerDialog(
+        AsmrServerSheet(
             graph = graph,
             existing = null,
             onSaved = { id ->
@@ -624,143 +637,14 @@ internal fun SourcesPage(
     sources
         .firstOrNull { it.id == editingAsmrSourceId && it.kindType == SourceKind.ASMRONE }
         ?.let { source ->
-            AsmrServerDialog(
+            AsmrServerSheet(
                 graph = graph,
                 existing = source,
+                onChanged = { graph.asmrCatalog.refresh(clearItems = false) },
                 onSaved = { editingAsmrSourceId = null },
                 onDismiss = { editingAsmrSourceId = null },
             )
         }
-}
-
-@Composable
-private fun AsmrServerDialog(
-    graph: AppGraph,
-    existing: SourceEntity?,
-    onSaved: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name ?: "ASMR.ONE") }
-    var root by
-        rememberSaveable(existing?.id) {
-            mutableStateOf(existing?.root ?: AsmrOneClient.API_ROOT)
-        }
-    var token by remember(existing?.id) { mutableStateOf("") }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    WhispSheet(onDismissRequest = { if (!saving) onDismiss() }, dismissible = !saving) { close ->
-        Column(
-            Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                if (existing != null) "编辑镜像 / Kikoeru 服务器" else "添加 Kikoeru / 镜像站",
-                style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
-            )
-            Text("常用官方镜像", style = MaterialTheme.typography.labelLarge, color = Muted)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AsmrOneClient.MIRROR_PRESETS, key = { it }) { preset ->
-                    FilterChip(
-                        selected = root.trim().trimEnd('/') == preset.trimEnd('/'),
-                        onClick = { root = preset },
-                        label = { Text(preset.removePrefix("https://").trimEnd('/')) },
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            )
-            OutlinedTextField(
-                value = root,
-                onValueChange = { root = it },
-                label = { Text("API 地址（HTTPS）") },
-                placeholder = { Text("https://api.asmr-200.com/") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            )
-            OutlinedTextField(
-                value = token,
-                onValueChange = { token = it },
-                label = {
-                    Text(
-                        if (existing != null && existing.secret.isNotBlank()) "访问令牌（留空保持现有，输入空格清除）"
-                        else "Bearer Token（私有 Kikoeru 可选）",
-                    )
-                },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            )
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    enabled = !saving,
-                    onClick = close,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
-                    enabled = !saving,
-                    onClick = {
-                        saving = true
-                        error = null
-                        scope.launch {
-                            try {
-                                val id =
-                                    if (existing != null) {
-                                        val nextToken =
-                                            when {
-                                                token.isEmpty() -> null
-                                                token.isBlank() -> ""
-                                                else -> token.trim()
-                                            }
-                                        graph.library.updateAsmrOneConfig(
-                                            existing.id,
-                                            name,
-                                            root,
-                                            nextToken,
-                                        )
-                                        existing.id
-                                    } else {
-                                        graph.library.addAsmrOne(name, root, token.trim())
-                                    }
-                                onSaved(id)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                error = e.message ?: "保存失败"
-                            } finally {
-                                saving = false
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(if (saving) "保存中" else "保存", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
 }
 
 @Composable

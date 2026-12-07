@@ -648,37 +648,31 @@ class LibraryStore(
         root: String = AsmrOneClient.API_ROOT,
         token: String = "",
     ): String {
-        val url = root.trim().toHttpUrlOrNull() ?: error("请输入有效的 Kikoeru / ASMR.ONE 地址")
-        val isLocal = url.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
-        require(url.scheme == "https" || isLocal) { "在线目录地址须使用 HTTPS" }
-        require(
-            url.username.isEmpty() &&
-                url.password.isEmpty() &&
-                url.query == null &&
-                url.fragment == null,
-        ) {
-            "地址不能包含凭据或查询参数"
-        }
-        val normalized =
-            url.newBuilder()
-                .apply { if (!url.encodedPath.endsWith('/')) addPathSegment("") }
-                .build()
-                .toString()
+        val url = AsmrOneClient.normalizeRootUrl(root)
+        val normalized = url.toString()
         val isDefault = normalized == AsmrOneClient.API_ROOT && token.isBlank()
         val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
-        val encrypted = if (token.isNotBlank()) sources.secrets.encrypt(token.trim()) else ""
         val existing = dao.source(id)
-        if (existing == null || existing.root != normalized || existing.secret != encrypted) {
-            dao.putSource(
-                SourceEntity(
-                    id = id,
-                    name = name.trim().ifBlank { url.host },
-                    kind = SourceKind.ASMRONE.raw,
-                    root = normalized,
-                    secret = encrypted,
-                ),
+        if (existing != null) {
+            updateAsmrOneConfig(
+                sourceId = id,
+                name = name,
+                root = normalized,
+                token = token.takeIf { it.isNotBlank() },
             )
+            return id
         }
+        val encrypted = if (token.isNotBlank()) sources.secrets.encrypt(token.trim()) else ""
+        dao.putSource(
+            SourceEntity(
+                id = id,
+                name = name.trim().ifBlank { url.host },
+                kind = SourceKind.ASMRONE.raw,
+                root = normalized,
+                secret = encrypted,
+            ),
+        )
+        sources.secrets.evict(id)
         return id
     }
 
@@ -687,31 +681,92 @@ class LibraryStore(
         name: String,
         root: String,
         token: String? = null,
-    ) {
+    ): Boolean {
         val existing = dao.source(sourceId) ?: error("来源已移除")
         require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
-        val url = root.trim().toHttpUrlOrNull() ?: error("请输入有效的 HTTPS 地址")
-        val isLocal = url.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
-        require(url.scheme == "https" || isLocal) { "在线目录地址须使用 HTTPS" }
-        val normalized =
-            url.newBuilder()
-                .apply { if (!url.encodedPath.endsWith('/')) addPathSegment("") }
-                .build()
-                .toString()
+        val url = AsmrOneClient.normalizeRootUrl(root)
+        val normalized = url.toString()
+        val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
+        val sameCluster = oldHost.isNotEmpty() && AsmrOneClient.sameTrustCluster(oldHost, url.host)
+        val hadAuth = existing.secret.isNotBlank() || existing.username.isNotBlank()
+        val clearedAuth = !sameCluster && token == null && hadAuth
         val nextSecret =
             when {
-                token == null -> existing.secret
-                token.isBlank() -> ""
-                else -> sources.secrets.encrypt(token.trim())
+                token != null && token.isBlank() -> ""
+                token != null -> sources.secrets.encrypt(token.trim())
+                sameCluster -> existing.secret
+                else -> ""
+            }
+        val nextUsername =
+            when {
+                token != null -> ""
+                sameCluster -> existing.username
+                else -> ""
             }
         dao.putSource(
             existing.copy(
                 name = name.trim().ifBlank { url.host },
                 root = normalized,
+                username = nextUsername,
                 secret = nextSecret,
                 error = null,
             ),
         )
+        sources.secrets.evict(sourceId)
+        return clearedAuth
+    }
+
+    suspend fun switchAsmrMirror(sourceId: String, newRoot: String): Boolean {
+        val existing = dao.source(sourceId) ?: error("来源已移除")
+        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        return updateAsmrOneConfig(sourceId, existing.name, newRoot, token = null)
+    }
+
+    suspend fun loginAsmrOne(
+        sourceId: String,
+        username: String,
+        password: String,
+        rootOverride: String? = null,
+    ): AsmrSession {
+        val existing = dao.source(sourceId) ?: error("来源已移除")
+        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val targetUrl = AsmrOneClient.normalizeRootUrl(rootOverride ?: existing.root)
+        val session =
+            withContext(Dispatchers.IO) {
+                AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
+            }
+        val encrypted = sources.secrets.encrypt(session.token)
+        val latest = dao.source(sourceId) ?: error("来源已移除")
+        require(latest.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        dao.putSource(
+            latest.copy(
+                root = targetUrl.toString(),
+                username = session.username,
+                secret = encrypted,
+                error = null,
+            ),
+        )
+        sources.secrets.evict(sourceId)
+        return session
+    }
+
+    suspend fun verifyAsmrSession(sourceId: String): AsmrSession {
+        val existing = dao.source(sourceId) ?: error("来源已移除")
+        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val session = withContext(Dispatchers.IO) { sources.asmrClient(existing).verifySession() }
+        if (
+            session.username.isNotBlank() &&
+                (existing.username != session.username || existing.error != null)
+        ) {
+            dao.putSource(existing.copy(username = session.username, error = null))
+        }
+        return session
+    }
+
+    suspend fun logoutAsmrOne(sourceId: String) {
+        val existing = dao.source(sourceId) ?: return
+        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        dao.putSource(existing.copy(username = "", secret = "", error = null))
         sources.secrets.evict(sourceId)
     }
 }
