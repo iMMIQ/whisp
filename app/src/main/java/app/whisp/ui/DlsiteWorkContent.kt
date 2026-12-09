@@ -25,17 +25,23 @@ import app.whisp.data.*
 import java.text.NumberFormat
 import java.util.Locale
 
+private fun facetAction(
+    filter: ((AsmrFacet) -> Unit)?,
+    kind: String,
+    value: String,
+): (() -> Unit)? =
+    if (filter != null && value.length <= 160 && '$' !in value) {
+        { filter(AsmrFacet(kind, value)) }
+    } else null
+
 @Composable
 internal fun OfficialCircle(details: DlsiteDetails?, filter: ((AsmrFacet) -> Unit)? = null) {
     details?.circle?.let { circle ->
-        val clickable = filter != null && circle.length <= 160 && '$' !in circle
+        val action = facetAction(filter, "circle", circle)
         Row(
             Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .then(
-                    if (clickable) Modifier.clickable { filter(AsmrFacet("circle", circle)) }
-                    else Modifier,
-                )
+                .then(if (action != null) Modifier.clickable(onClick = action) else Modifier)
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -43,11 +49,11 @@ internal fun OfficialCircle(details: DlsiteDetails?, filter: ((AsmrFacet) -> Uni
                 circle,
                 Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.titleSmall,
-                color = if (clickable) Rose else Muted,
+                color = if (action != null) Rose else Muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (clickable) {
+            if (action != null) {
                 Icon(
                     WhispIcons.Outlined.ChevronRight,
                     null,
@@ -116,21 +122,7 @@ internal fun LazyListScope.dlsiteContent(
                         }
                     }
                     state.errors[section]?.let { error ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                                )
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                error,
-                                Modifier.weight(1f),
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 14.sp,
-                            )
+                        WhispErrorBanner(error) {
                             TextButton(onClick = { if (rj != null) onLoad(section, true) }) {
                                 Text("重试")
                             }
@@ -220,9 +212,7 @@ internal fun LazyListScope.dlsiteContent(
                     MetadataField(
                         if (details.rj.startsWith("VJ")) "品牌" else "社团",
                         it,
-                        filter?.let { apply ->
-                            { if (it.length <= 160 && '$' !in it) apply(AsmrFacet("circle", it)) }
-                        },
+                        facetAction(filter, "circle", it),
                     )
                 }
                 details.credits
@@ -232,14 +222,9 @@ internal fun LazyListScope.dlsiteContent(
                             MetadataField(
                                 if (index == 0) credit.label else "",
                                 credit.name,
-                                if (
-                                    credit.role == "voice_by" &&
-                                        filter != null &&
-                                        credit.name.length <= 160 &&
-                                        '$' !in credit.name
-                                ) {
-                                    { filter(AsmrFacet("va", credit.name)) }
-                                } else null,
+                                if (credit.role == "voice_by")
+                                    facetAction(filter, "va", credit.name)
+                                else null,
                             )
                         }
                     }
@@ -276,11 +261,10 @@ internal fun LazyListScope.dlsiteContent(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     details.genres.forEach { genre ->
-                        val canFilter =
-                            filter != null && genre.name.length <= 160 && '$' !in genre.name
-                        if (canFilter) {
+                        val action = facetAction(filter, "tagw", genre.name)
+                        if (action != null) {
                             SuggestionChip(
-                                onClick = { filter(AsmrFacet("tagw", genre.name)) },
+                                onClick = action,
                                 enabled = true,
                                 shape = RoundedCornerShape(10.dp),
                                 label = {
@@ -324,7 +308,6 @@ internal fun LazyListScope.dlsiteContent(
 @Composable
 private fun StatsSummaryCard(stats: DlsiteStatistics) {
     val nf = remember { NumberFormat.getIntegerInstance(Locale.US) }
-    val shape = RoundedCornerShape(16.dp)
     val cells = buildList {
         stats.rating?.let {
             val sub = stats.ratings?.let { count -> "${nf.format(count)} 评" }
@@ -334,25 +317,17 @@ private fun StatsSummaryCard(stats: DlsiteStatistics) {
         stats.reviews?.let { add(Triple("评论", nf.format(it), null)) }
         stats.priceYen?.let { add(Triple("售价", "¥${nf.format(it)}", null)) }
     }
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 10.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(vertical = 14.dp, horizontal = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
+    WhispCardRow(
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        radius = 16.dp,
+        padding = PaddingValues(vertical = 14.dp, horizontal = 8.dp),
     ) {
         cells.forEach { (label, value, sub) ->
-            Column(
-                Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(label, style = MaterialTheme.typography.labelSmall, color = Muted)
                 Text(
                     value,
-                    style = MaterialTheme.typography.titleMedium.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.titleMedium.tnum,
                     color = if (label == "评分") Rose else Cream,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -361,7 +336,7 @@ private fun StatsSummaryCard(stats: DlsiteStatistics) {
                 if (sub != null) {
                     Text(
                         sub,
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                        style = MaterialTheme.typography.labelSmall.tnum,
                         color = Muted,
                         maxLines = 1,
                         modifier = Modifier.padding(top = 1.dp),
@@ -413,7 +388,7 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
             Text(
                 value,
                 Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.bodyMedium.tnum,
                 color = Cream,
                 fontSize = 15.sp,
                 lineHeight = 22.sp,

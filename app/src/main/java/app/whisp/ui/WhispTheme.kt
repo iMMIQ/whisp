@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -41,95 +42,37 @@ internal val LocalAmoledBlack = staticCompositionLocalOf { false }
 
 internal val TabularNumeralStyle = TextStyle(fontFeatureSettings = "tnum")
 
+internal val TextStyle.tnum: TextStyle
+    get() = merge(TabularNumeralStyle)
+
+private fun ts(
+    size: Int,
+    lineHeight: Int,
+    weight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+) =
+    TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = size.sp,
+        fontWeight = weight,
+        lineHeight = lineHeight.sp,
+        letterSpacing = letterSpacing,
+    )
+
 private val WhispTypography =
     Typography(
-        headlineLarge =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 28.sp,
-                lineHeight = 36.sp,
-                letterSpacing = (-0.4).sp,
-            ),
-        headlineMedium =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 24.sp,
-                lineHeight = 31.sp,
-                letterSpacing = (-0.25).sp,
-            ),
-        headlineSmall =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 20.sp,
-                lineHeight = 27.sp,
-                letterSpacing = (-0.15).sp,
-            ),
-        titleLarge =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 18.sp,
-                lineHeight = 25.sp,
-            ),
-        titleMedium =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-            ),
-        titleSmall =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            ),
-        bodyLarge =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Normal,
-                fontSize = 16.sp,
-                lineHeight = 25.sp,
-            ),
-        bodyMedium =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Normal,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            ),
-        bodySmall =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Normal,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            ),
-        labelLarge =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            ),
-        labelMedium =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-            ),
-        labelSmall =
-            TextStyle(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-            ),
+        headlineLarge = ts(28, 36, FontWeight.SemiBold, (-0.4).sp),
+        headlineMedium = ts(24, 31, FontWeight.SemiBold, (-0.25).sp),
+        headlineSmall = ts(20, 27, FontWeight.SemiBold, (-0.15).sp),
+        titleLarge = ts(18, 25, FontWeight.SemiBold),
+        titleMedium = ts(16, 22, FontWeight.Medium),
+        titleSmall = ts(14, 20, FontWeight.Medium),
+        bodyLarge = ts(16, 25),
+        bodyMedium = ts(14, 20),
+        bodySmall = ts(12, 17),
+        labelLarge = ts(14, 20, FontWeight.Medium),
+        labelMedium = ts(12, 16, FontWeight.Medium),
+        labelSmall = ts(11, 14, FontWeight.Medium),
     )
 
 private val WhispShapes =

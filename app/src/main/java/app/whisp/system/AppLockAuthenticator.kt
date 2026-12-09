@@ -13,13 +13,11 @@ import androidx.core.content.ContextCompat
 /**
  * Platform-native biometric and device credential authentication without extra third-party
  * dependencies. Supports API 30+ BiometricPrompt authenticators, API 29 device credential prompt,
- * and API 26-28 KeyguardManager confirmation fallback.
+ * and API 28 KeyguardManager confirmation fallback.
  */
 object AppLockAuthenticator {
-    fun isDeviceSecure(context: Context): Boolean {
-        val km = context.getSystemService(KeyguardManager::class.java) ?: return false
-        return km.isDeviceSecure
-    }
+    fun isDeviceSecure(context: Context): Boolean =
+        context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
     fun authenticate(
         context: Context,
@@ -33,69 +31,41 @@ object AppLockAuthenticator {
             onSuccess()
             return null
         }
-        if (Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val builder = BiometricPrompt.Builder(context).setTitle(title).setSubtitle(subtitle)
+            if (Build.VERSION.SDK_INT >= 30) {
+                builder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                )
+            } else {
+                @Suppress("DEPRECATION") builder.setDeviceCredentialAllowed(true)
+            }
             val signal = CancellationSignal()
-            val prompt =
-                BiometricPrompt.Builder(context)
-                    .setTitle(title)
-                    .setSubtitle(subtitle)
-                    .setAllowedAuthenticators(
-                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                            BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-                    )
-                    .build()
-            prompt.authenticate(
-                signal,
-                ContextCompat.getMainExecutor(context),
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(
-                        result: BiometricPrompt.AuthenticationResult?,
-                    ) {
-                        onSuccess()
-                    }
+            builder
+                .build()
+                .authenticate(
+                    signal,
+                    ContextCompat.getMainExecutor(context),
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(
+                            result: BiometricPrompt.AuthenticationResult?,
+                        ) = onSuccess()
 
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (
-                            errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
-                                errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                        override fun onAuthenticationError(
+                            errorCode: Int,
+                            errString: CharSequence?,
                         ) {
-                            onError(errString?.toString().orEmpty().ifBlank { "身份验证未完成" })
+                            if (
+                                errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
+                                    errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                            ) {
+                                onError(errString?.toString().orEmpty().ifBlank { "身份验证未完成" })
+                            }
                         }
-                    }
-                },
-            )
-            return signal
-        }
-        if (Build.VERSION.SDK_INT == 29) {
-            @Suppress("DEPRECATION")
-            val prompt =
-                BiometricPrompt.Builder(context)
-                    .setTitle(title)
-                    .setSubtitle(subtitle)
-                    .setDeviceCredentialAllowed(true)
-                    .build()
-            val signal = CancellationSignal()
-            prompt.authenticate(
-                signal,
-                ContextCompat.getMainExecutor(context),
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(
-                        result: BiometricPrompt.AuthenticationResult?,
-                    ) {
-                        onSuccess()
-                    }
-
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (
-                            errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
-                                errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                        ) {
-                            onError(errString?.toString().orEmpty().ifBlank { "身份验证未完成" })
-                        }
-                    }
-                },
-            )
+                    },
+                )
             return signal
         }
         @Suppress("DEPRECATION")
@@ -103,11 +73,7 @@ object AppLockAuthenticator {
             context
                 .getSystemService(KeyguardManager::class.java)
                 ?.createConfirmDeviceCredentialIntent(title, subtitle)
-        if (legacyIntent != null) {
-            onLegacyCredentialIntent(legacyIntent)
-        } else {
-            onSuccess()
-        }
+        if (legacyIntent != null) onLegacyCredentialIntent(legacyIntent) else onSuccess()
         return null
     }
 }

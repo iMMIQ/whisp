@@ -23,6 +23,27 @@ internal class ResumeCatalog(
         const val FAVORITES_ROOT = "whisp.favorites"
         const val OFFLINE_ROOT = "whisp.offline"
         private const val BROWSE_LIMIT = 12
+        val VALID_PARENTS = setOf(ROOT, RECENT_ROOT, FAVORITES_ROOT, OFFLINE_ROOT)
+        private val folderTitles =
+            mapOf(
+                ROOT to "Whisp",
+                RECENT_ROOT to "最近收听",
+                FAVORITES_ROOT to "收藏作品",
+                OFFLINE_ROOT to "离线作品",
+            )
+
+        fun folderItem(id: String, title: String = folderTitles[id] ?: "Whisp"): MediaItem =
+            MediaItem.Builder()
+                .setMediaId(id)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(title)
+                        .setIsBrowsable(true)
+                        .setIsPlayable(false)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                        .build(),
+                )
+                .build()
     }
 
     data class Snapshot(
@@ -50,52 +71,49 @@ internal class ResumeCatalog(
         return Snapshot(detail.work, tracks, position)
     }
 
-    suspend fun recentItem(snapshot: Snapshot): MediaItem {
-        val hide = settings.settingsUpdates.first().hideArtwork
-        val track = snapshot.tracks[snapshot.position.index]
-        val metadata =
-            playback.mediaMetadata(track, snapshot.work, hide).buildUpon().setArtworkUri(null)
-        return MediaItem.Builder().setMediaId(track.id).setMediaMetadata(metadata.build()).build()
-    }
+    private fun browseMediaItem(track: TrackEntity, work: WorkEntity, hide: Boolean): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(track.id)
+            .setMediaMetadata(
+                playback.mediaMetadata(track, work, hide).buildUpon().setArtworkUri(null).build(),
+            )
+            .build()
 
-    suspend fun rootChildren(): List<MediaItem> {
-        val hide = settings.settingsUpdates.first().hideArtwork
-        if (hide) {
-            val latest = snapshot() ?: return emptyList()
-            return listOf(recentItem(latest))
-        }
-        return listOf(
-            folderItem(RECENT_ROOT, "最近收听"),
-            folderItem(FAVORITES_ROOT, "收藏作品"),
-            folderItem(OFFLINE_ROOT, "离线作品"),
+    suspend fun recentItem(snapshot: Snapshot): MediaItem =
+        browseMediaItem(
+            snapshot.tracks[snapshot.position.index],
+            snapshot.work,
+            settings.settingsUpdates.first().hideArtwork,
         )
-    }
 
     suspend fun childrenFor(parentId: String): List<MediaItem> {
         val hide = settings.settingsUpdates.first().hideArtwork
         if (hide) {
             if (parentId != RECENT_ROOT && parentId != ROOT) return emptyList()
             val latest = snapshot() ?: return emptyList()
-            return listOf(recentItem(latest))
+            return listOf(
+                browseMediaItem(latest.tracks[latest.position.index], latest.work, hide = true),
+            )
         }
         return when (parentId) {
-            ROOT -> rootChildren()
+            ROOT -> listOf(RECENT_ROOT, FAVORITES_ROOT, OFFLINE_ROOT).map { folderItem(it) }
             RECENT_ROOT -> {
                 library.flushPlaybackProgress()
                 library.dao.recentProgress(BROWSE_LIMIT).mapNotNull { prog ->
-                    snapshotFor(prog.workId, prog)?.let { recentItem(it) }
+                    snapshotFor(prog.workId, prog)?.let {
+                        browseMediaItem(it.tracks[it.position.index], it.work, hide = false)
+                    }
                 }
             }
-            FAVORITES_ROOT -> {
-                library.dao.favoriteWorks(BROWSE_LIMIT).mapNotNull { work ->
-                    val prog = library.dao.progress(work.id)
-                    snapshotFor(work.id, prog)?.let { recentItem(it) }
-                }
-            }
+            FAVORITES_ROOT,
             OFFLINE_ROOT -> {
-                library.dao.offlineWorks(BROWSE_LIMIT).mapNotNull { work ->
-                    val prog = library.dao.progress(work.id)
-                    snapshotFor(work.id, prog)?.let { recentItem(it) }
+                val works =
+                    if (parentId == FAVORITES_ROOT) library.dao.favoriteWorks(BROWSE_LIMIT)
+                    else library.dao.offlineWorks(BROWSE_LIMIT)
+                works.mapNotNull { work ->
+                    snapshotFor(work.id, library.dao.progress(work.id))?.let {
+                        browseMediaItem(it.tracks[it.position.index], it.work, hide = false)
+                    }
                 }
             }
             else -> emptyList()
@@ -103,29 +121,11 @@ internal class ResumeCatalog(
     }
 
     suspend fun itemFor(mediaId: String): MediaItem? {
-        when (mediaId) {
-            ROOT -> return folderItem(ROOT, "Whisp")
-            RECENT_ROOT -> return folderItem(RECENT_ROOT, "最近收听")
-            FAVORITES_ROOT -> return folderItem(FAVORITES_ROOT, "收藏作品")
-            OFFLINE_ROOT -> return folderItem(OFFLINE_ROOT, "离线作品")
+        folderTitles[mediaId]?.let {
+            return folderItem(mediaId, it)
         }
         val track = library.dao.track(mediaId) ?: return null
         val work = library.dao.work(track.workId) ?: return null
-        val hide = settings.settingsUpdates.first().hideArtwork
-        val metadata = playback.mediaMetadata(track, work, hide).buildUpon().setArtworkUri(null)
-        return MediaItem.Builder().setMediaId(track.id).setMediaMetadata(metadata.build()).build()
+        return browseMediaItem(track, work, settings.settingsUpdates.first().hideArtwork)
     }
-
-    private fun folderItem(id: String, title: String): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(id)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                    .build(),
-            )
-            .build()
 }

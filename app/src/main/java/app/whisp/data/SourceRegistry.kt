@@ -21,6 +21,8 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okio.Buffer
+import okio.BufferedSink
 
 /**
  * Single registry owning protocol clients (Local/SMB/NFS/WebDAV/ASMR.ONE/DLsite), DLsite account
@@ -60,17 +62,9 @@ class SourceRegistry(
             .newBuilder()
             .addNetworkInterceptor { chain ->
                 val url = chain.request().url
-                val localLoopback =
-                    url.host in setOf("localhost", "127.0.0.1", "10.0.2.2") &&
-                        runCatching {
-                                android.security.NetworkSecurityPolicy.getInstance()
-                                    .isCleartextTrafficPermitted(url.host)
-                            }
-                            .getOrDefault(false)
                 if (
-                    !((url.scheme == "https" || localLoopback) &&
-                        url.username.isEmpty() &&
-                        url.password.isEmpty())
+                    !(url.hasNoUserInfo() &&
+                        (url.scheme == "https" || isCleartextLoopbackAllowed(url.host)))
                 ) {
                     throw IOException("文件地址须使用 HTTPS")
                 }
@@ -182,8 +176,7 @@ class SourceRegistry(
 
     fun headersFor(uri: String, knownSources: List<SourceEntity>): Map<String, String> {
         val url = uri.toHttpUrlOrNull() ?: return emptyMap()
-        if (listOf("dlsite.com", "dlsite.jp").any { url.host == it || url.host.endsWith(".$it") })
-            return mapOf("Referer" to "https://www.dlsite.com/")
+        if (isDlsiteHost(url.host)) return mapOf("Referer" to "https://www.dlsite.com/")
         val sources = knownSources.ifEmpty { runBlocking(Dispatchers.IO) { dao.sources() } }
         val source =
             sources
@@ -206,11 +199,11 @@ class SourceRegistry(
     }
 
     suspend fun fetchDlsiteBytes(url: String, limit: Int = 16 * 1024 * 1024): ByteArray =
-        dlsite.fetchBytes(url, limit)
+        Buffer().also { streamDlsiteToSink(url, it, limit) }.readByteArray()
 
     suspend fun streamDlsiteToSink(
         url: String,
-        sink: okio.BufferedSink,
+        sink: BufferedSink,
         limit: Int = 16 * 1024 * 1024,
     ): Long = dlsite.copyToSink(url, sink, limit)
 
@@ -218,16 +211,12 @@ class SourceRegistry(
         url: String,
         sourceId: String,
         limit: Int = 16 * 1024 * 1024,
-    ): ByteArray {
-        val source = dao.source(sourceId) ?: error("来源已移除")
-        return if (source.kindType == SourceKind.DLSITE) fetchDlsiteBytes(url, limit)
-        else asmrClient(source).bytes(url, limit)
-    }
+    ): ByteArray = Buffer().also { streamCatalogToSink(url, sourceId, it, limit) }.readByteArray()
 
     suspend fun streamCatalogToSink(
         url: String,
         sourceId: String,
-        sink: okio.BufferedSink,
+        sink: BufferedSink,
         limit: Int = 16 * 1024 * 1024,
     ): Long {
         val source = dao.source(sourceId) ?: error("来源已移除")
@@ -263,31 +252,14 @@ class SourceRegistry(
         assetId: String,
         rawUri: String,
         limit: Int,
-    ): ByteArray {
-        val parsed = rawUri.toUri()
-        if (parsed.scheme == "content" || parsed.scheme == "file") {
-            return context.contentResolver.openInputStream(parsed)?.use { boundedRead(it, limit) }
-                ?: throw IOException("文件不可读")
-        }
-        val source = sourceId?.let { dao.source(it) } ?: throw IOException("来源已移除")
-        return when (source.kindType) {
-            SourceKind.ASMRONE -> asmrClient(source).bytes(rawUri, limit)
-            SourceKind.DLSITE -> {
-                val res = dlsiteResource(source.id, assetId)
-                res.client.resourceBytes(res.workno, res.path, limit)
-            }
-            SourceKind.SMB -> smb.bytes(rawUri, source, secrets.decryptCached(source), limit)
-            SourceKind.NFS -> nfs.bytes(source, rawUri, limit)
-            SourceKind.WEBDAV -> dav.bytes(rawUri, source, secrets.decryptCached(source), limit)
-            else -> throw IOException("不支持的来源类型")
-        }
-    }
+    ): ByteArray =
+        Buffer().also { streamRemoteToSink(sourceId, assetId, rawUri, it, limit) }.readByteArray()
 
     suspend fun streamRemoteToSink(
         sourceId: String?,
         assetId: String,
         rawUri: String,
-        sink: okio.BufferedSink,
+        sink: BufferedSink,
         limit: Int,
     ): Long {
         val parsed = rawUri.toUri()
@@ -338,80 +310,44 @@ class SourceRegistry(
                         OkHttpDataSource.Factory(asmrMediaHttp)
                             .setDefaultRequestProperties(AsmrOneClient.MEDIA_HEADERS),
                     ) { spec ->
-                        val asset = spec.uri.lastPathSegment ?: throw IOException("文件标识无效")
-                        val sourceId = spec.uri.authority ?: throw IOException("来源未关联")
-                        val (targetUri, bearer) =
-                            runBlocking(Dispatchers.IO) {
-                                val source = dao.source(sourceId) ?: throw IOException("来源已移除")
-                                require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
-                                val raw =
-                                    dao.track(asset)?.uri
-                                        ?: dao.attachment(asset)?.uri
-                                        ?: throw IOException("文件已移除")
-                                val root =
-                                    source.root.toHttpUrlOrNull() ?: throw IOException("来源地址无效")
-                                val rawParsed = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
-                                val parsed = AsmrOneClient.rewriteOfficialMirror(rawParsed, root)
-                                val localTest =
-                                    root.host in setOf("localhost", "127.0.0.1", "10.0.2.2") &&
-                                        parsed.host == root.host
-                                if (
-                                    !((parsed.scheme == "https" || localTest) &&
-                                        parsed.username.isEmpty() &&
-                                        parsed.password.isEmpty())
-                                ) {
-                                    throw IOException("文件地址须使用 HTTPS")
-                                }
-                                val token =
-                                    if (source.secret.isNotBlank() && parsed.host == root.host) {
-                                        secrets.decryptCached(source)
-                                    } else ""
-                                parsed.toString() to token
+                        resolveAssetSpec(spec, SourceKind.ASMRONE) { source, raw ->
+                            val root = source.root.toHttpUrlOrNull() ?: throw IOException("来源地址无效")
+                            val rawParsed = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
+                            val parsed = AsmrOneClient.rewriteOfficialMirror(rawParsed, root)
+                            val localTest = isLoopbackHost(root.host) && parsed.host == root.host
+                            if (
+                                !((parsed.scheme == "https" || localTest) && parsed.hasNoUserInfo())
+                            ) {
+                                throw IOException("文件地址须使用 HTTPS")
                             }
-                        val nextSpec = spec.withUri(targetUri.toUri())
-                        if (bearer.isNotBlank()) {
-                            nextSpec.withRequestHeaders(
-                                spec.httpRequestHeaders +
-                                    mapOf("Authorization" to "Bearer $bearer"),
-                            )
-                        } else nextSpec
+                            val auth =
+                                if (source.secret.isNotBlank() && parsed.host == root.host) {
+                                    "Bearer ${secrets.decryptCached(source)}"
+                                } else null
+                            parsed.toString() to auth
+                        }
                     }
                     .createDataSource()
             "whisp-webdav" ->
                 ResolvingDataSource.Factory(OkHttpDataSource.Factory(webDavMediaHttp)) { spec ->
-                        val asset = spec.uri.lastPathSegment ?: throw IOException("文件标识无效")
-                        val sourceId = spec.uri.authority ?: throw IOException("来源未关联")
-                        val (targetUri, authHeader) =
-                            runBlocking(Dispatchers.IO) {
-                                val source = dao.source(sourceId) ?: throw IOException("来源已移除")
-                                require(source.kindType == SourceKind.WEBDAV) { "来源类型不匹配" }
-                                val raw =
-                                    dao.track(asset)?.uri
-                                        ?: dao.attachment(asset)?.uri
-                                        ?: throw IOException("文件已移除")
-                                val root =
-                                    (source.root.trimEnd('/') + "/").toHttpUrlOrNull()
-                                        ?: throw IOException("来源地址无效")
-                                val target = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
-                                if (!WebDavClient.insideRoot(target, root)) {
-                                    throw IOException("文件地址不属于此来源")
-                                }
-                                val header =
-                                    if (source.username.isNotBlank()) {
-                                        Credentials.basic(
-                                            source.username,
-                                            secrets.decryptCached(source),
-                                            Charsets.UTF_8,
-                                        )
-                                    } else null
-                                raw to header
+                        resolveAssetSpec(spec, SourceKind.WEBDAV) { source, raw ->
+                            val root =
+                                (source.root.trimEnd('/') + "/").toHttpUrlOrNull()
+                                    ?: throw IOException("来源地址无效")
+                            val target = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
+                            if (!WebDavClient.insideRoot(target, root)) {
+                                throw IOException("文件地址不属于此来源")
                             }
-                        val extraHeaders =
-                            if (authHeader != null) mapOf("Authorization" to authHeader)
-                            else emptyMap()
-                        spec
-                            .withUri(targetUri.toUri())
-                            .withRequestHeaders(spec.httpRequestHeaders + extraHeaders)
+                            val auth =
+                                if (source.username.isNotBlank()) {
+                                    Credentials.basic(
+                                        source.username,
+                                        secrets.decryptCached(source),
+                                        Charsets.UTF_8,
+                                    )
+                                } else null
+                            raw to auth
+                        }
                     }
                     .createDataSource()
             "whisp-dlsite" ->
@@ -442,6 +378,29 @@ class SourceRegistry(
                     }
                     .createDataSource()
         }
+
+    private fun resolveAssetSpec(
+        spec: androidx.media3.datasource.DataSpec,
+        expected: SourceKind,
+        resolve: (SourceEntity, String) -> Pair<String, String?>,
+    ): androidx.media3.datasource.DataSpec {
+        val asset = spec.uri.lastPathSegment ?: throw IOException("文件标识无效")
+        val sourceId = spec.uri.authority ?: throw IOException("来源未关联")
+        val (targetUri, authHeader) =
+            runBlocking(Dispatchers.IO) {
+                val source = dao.source(sourceId) ?: throw IOException("来源已移除")
+                require(source.kindType == expected) { "来源类型不匹配" }
+                val raw =
+                    dao.track(asset)?.uri
+                        ?: dao.attachment(asset)?.uri
+                        ?: throw IOException("文件已移除")
+                resolve(source, raw)
+            }
+        val next = spec.withUri(targetUri.toUri())
+        return if (authHeader != null) {
+            next.withRequestHeaders(spec.httpRequestHeaders + mapOf("Authorization" to authHeader))
+        } else next
+    }
 
     private fun loadSource(uri: String, expected: SourceKind): SourceEntity {
         val sourceId = uri.toUri().authority ?: throw IOException("来源未关联")

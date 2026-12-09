@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,7 +28,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.graphics.get
 import app.whisp.data.WhispImage
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -209,11 +207,7 @@ internal fun WhispImageLightbox(
                         translationY = offsetYAnim.value + dismissY.value
                     },
             )
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showChromeVisible,
-                enter = androidx.compose.animation.fadeIn(tween(if (reduced) 0 else 150)),
-                exit = androidx.compose.animation.fadeOut(tween(if (reduced) 0 else 120)),
-            ) {
+            WhispFadeVisibility(visible = showChromeVisible, enterMs = 150, exitMs = 120) {
                 Row(
                     Modifier.fillMaxWidth()
                         .background(

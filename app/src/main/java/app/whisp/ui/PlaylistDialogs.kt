@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +18,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,30 +43,22 @@ internal fun AddToPlaylistSheet(
     var creating by remember { mutableStateOf(false) }
 
     fun addTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
-        scope.launch {
-            try {
-                if (
-                    request.trackIds.size == 1 && (request.startMs != null || request.label != null)
-                ) {
-                    graph.library.addToPlaylist(
-                        playlistId = playlistId,
-                        workId = request.workId,
-                        trackId = request.trackIds.first(),
-                        startMs = request.startMs,
-                        endMs = request.endMs,
-                        label = request.label,
-                    )
-                } else {
-                    graph.library.addTracksToPlaylist(playlistId, request.workId, request.trackIds)
-                }
-                haptics.confirm()
-                graph.messages.tryEmit("已加入「$playlistName」")
-                dismiss()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                graph.messages.tryEmit(e.message ?: "加入歌单失败")
+        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: "加入歌单失败") }) {
+            if (request.trackIds.size == 1 && (request.startMs != null || request.label != null)) {
+                graph.library.addToPlaylist(
+                    playlistId = playlistId,
+                    workId = request.workId,
+                    trackId = request.trackIds.first(),
+                    startMs = request.startMs,
+                    endMs = request.endMs,
+                    label = request.label,
+                )
+            } else {
+                graph.library.addTracksToPlaylist(playlistId, request.workId, request.trackIds)
             }
+            haptics.confirm()
+            graph.messages.tryEmit("已加入「$playlistName」")
+            dismiss()
         }
     }
 
@@ -87,31 +76,23 @@ internal fun AddToPlaylistSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                WhispTextField(
                     value = newName,
                     onValueChange = { newName = it.take(80) },
-                    label = { Text("新建歌单（如：睡前助眠）") },
-                    singleLine = true,
+                    label = "新建歌单（如：睡前助眠）",
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
                 )
                 FilledTonalButton(
                     enabled = !creating && newName.isNotBlank(),
                     onClick = {
-                        creating = true
                         val title = newName.trim()
-                        scope.launch {
-                            try {
-                                val id = graph.library.createPlaylist(title)
-                                newName = ""
-                                addTo(id, title, dismiss)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                graph.messages.tryEmit(e.message ?: "创建歌单失败")
-                            } finally {
-                                creating = false
-                            }
+                        scope.launchGuarded(
+                            onBusy = { creating = it },
+                            onError = { graph.messages.tryEmit(it.message ?: "创建歌单失败") },
+                        ) {
+                            val id = graph.library.createPlaylist(title)
+                            newName = ""
+                            addTo(id, title, dismiss)
                         }
                     },
                     modifier = Modifier.height(52.dp),
@@ -152,10 +133,7 @@ internal fun AddToPlaylistSheet(
                                 )
                                 Text(
                                     "${pl.itemCount} 条",
-                                    style =
-                                        MaterialTheme.typography.bodySmall.merge(
-                                            TabularNumeralStyle,
-                                        ),
+                                    style = MaterialTheme.typography.bodySmall.tnum,
                                     color = Muted,
                                 )
                             }
@@ -192,18 +170,14 @@ internal fun PlaylistDetailSheet(
                 else
                     withContext(Dispatchers.IO) {
                         val tracks =
-                            rawItems
-                                .map { it.trackId }
-                                .distinct()
-                                .chunked(500)
-                                .flatMap { graph.library.dao.tracksByIds(it) }
+                            chunkedQuery(rawItems.map { it.trackId }.distinct()) {
+                                    graph.library.dao.tracksByIds(it)
+                                }
                                 .associateBy { it.id }
                         val works =
-                            rawItems
-                                .map { it.workId }
-                                .distinct()
-                                .chunked(500)
-                                .flatMap { graph.library.dao.worksByIds(it) }
+                            chunkedQuery(rawItems.map { it.workId }.distinct()) {
+                                    graph.library.dao.worksByIds(it)
+                                }
                                 .associateBy { it.id }
                         rawItems.map { item ->
                             ResolvedPlaylistItem(item, tracks[item.trackId], works[item.workId])
@@ -235,33 +209,16 @@ internal fun PlaylistDetailSheet(
     }
 
     if (renaming) {
-        AlertDialog(
-            onDismissRequest = { renaming = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("重命名歌单", color = Cream) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it.take(80) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                )
+        WhispTextInputDialog(
+            title = "重命名歌单",
+            value = renameText,
+            onValueChange = { renameText = it },
+            confirmLabel = "保存",
+            onConfirm = { next ->
+                renaming = false
+                scope.launch { graph.library.renamePlaylist(playlist.id, next) }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = renameText.isNotBlank(),
-                    onClick = {
-                        val next = renameText.trim()
-                        renaming = false
-                        scope.launch { graph.library.renamePlaylist(playlist.id, next) }
-                    },
-                ) {
-                    Text("保存", color = Rose)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renaming = false }) { Text("取消") }
-            },
+            onDismiss = { renaming = false },
         )
     }
 
@@ -280,7 +237,7 @@ internal fun PlaylistDetailSheet(
                 )
                 Text(
                     "${resolved.size} 条曲目/片段",
-                    style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.bodySmall.tnum,
                     color = Muted,
                 )
             }
@@ -361,23 +318,16 @@ internal fun PlaylistDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 itemsIndexed(resolved, key = { _, entry -> entry.item.id }) { idx, entry ->
-                    val shape = RoundedCornerShape(14.dp)
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(shape)
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                            .clickable {
-                                haptics.tick()
-                                graph.playback.playPlaylist(
-                                    playlist.id,
-                                    startItemId = entry.item.id,
-                                )
-                                dismiss()
-                                onPlay()
-                            }
-                            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    WhispCardRow(
+                        radius = 14.dp,
+                        padding =
+                            PaddingValues(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        onClick = {
+                            haptics.tick()
+                            graph.playback.playPlaylist(playlist.id, startItemId = entry.item.id)
+                            dismiss()
+                            onPlay()
+                        },
                     ) {
                         Artwork(
                             image = entry.work?.coverId?.let { WhispImage.Asset(it) },
@@ -407,10 +357,7 @@ internal fun PlaylistDetailSheet(
                             if (subtitleParts.isNotEmpty()) {
                                 Text(
                                     subtitleParts.joinToString(" · "),
-                                    style =
-                                        MaterialTheme.typography.bodySmall.merge(
-                                            TabularNumeralStyle,
-                                        ),
+                                    style = MaterialTheme.typography.bodySmall.tnum,
                                     color = Muted,
                                     fontSize = 12.sp,
                                     maxLines = 1,

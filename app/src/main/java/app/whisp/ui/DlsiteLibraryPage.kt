@@ -5,18 +5,15 @@ import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -67,6 +64,11 @@ internal fun DlsiteLibraryPage(
             ->
             if (result.resultCode == Activity.RESULT_OK) graph.sync.scheduleScan(sourceId)
         }
+    fun launchLogin() =
+        login.launch(
+            Intent(graph.context, DlsiteLoginActivity::class.java)
+                .putExtra(DlsiteLoginActivity.SOURCE, sourceId),
+        )
     val visible =
         remember(works, query, sortByTitle) {
             val text = query.trim()
@@ -136,10 +138,7 @@ internal fun DlsiteLibraryPage(
                         text = { Text("重新登录") },
                         onClick = {
                             menu = false
-                            login.launch(
-                                Intent(graph.context, DlsiteLoginActivity::class.java)
-                                    .putExtra(DlsiteLoginActivity.SOURCE, sourceId),
-                            )
+                            launchLogin()
                         },
                     )
                     DropdownMenuItem(
@@ -188,31 +187,17 @@ internal fun DlsiteLibraryPage(
             )
         }
         source?.error?.let { message ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            val needLogin = message.contains("登录")
+            WhispErrorBanner(
+                message = message,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
-                Text(
-                    message,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
                 TextButton(
                     onClick = {
-                        if (message.contains("登录"))
-                            login.launch(
-                                Intent(graph.context, DlsiteLoginActivity::class.java)
-                                    .putExtra(DlsiteLoginActivity.SOURCE, sourceId),
-                            )
-                        else graph.sync.scheduleScan(sourceId)
+                        if (needLogin) launchLogin() else graph.sync.scheduleScan(sourceId)
                     },
                 ) {
-                    Text(if (message.contains("登录")) "登录" else "重试")
+                    Text(if (needLogin) "登录" else "重试")
                 }
             }
         }
@@ -261,20 +246,13 @@ internal fun DlsiteLibraryPage(
         LibraryLayoutSheet(
             selected = settings.libraryLayout,
             onSelect = { nextLayout ->
-                val previousLayout = settings.libraryLayout
-                val anchorIndex =
-                    if (previousLayout == LibraryLayout.LIST) listState.firstVisibleItemIndex
-                    else gridState.firstVisibleItemIndex
-                scope.launch {
-                    if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
-                        listState.scrollToItem(anchorIndex)
-                    } else if (
-                        nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST
-                    ) {
-                        gridState.scrollToItem(anchorIndex)
-                    }
-                    graph.settings.update { it.copy(libraryLayout = nextLayout) }
-                }
+                scope.switchLayoutPreservingScroll(
+                    graph,
+                    settings.libraryLayout,
+                    nextLayout,
+                    listState,
+                    gridState,
+                )
             },
             onDismiss = { layoutSheet = false },
         )

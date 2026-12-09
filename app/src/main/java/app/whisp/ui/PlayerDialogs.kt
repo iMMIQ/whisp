@@ -3,8 +3,6 @@ package app.whisp.ui
 
 import android.content.Context
 import android.os.SystemClock
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,17 +14,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.R
 import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
 import app.whisp.playback.SleepTimer
 import app.whisp.playback.TimerStartAnchor
-import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 internal val playbackSpeeds = listOf(0.75f, 0.85f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f, 2.0f)
 
@@ -36,6 +36,26 @@ internal fun formatSpeedLabel(speed: Float): String =
         2.0f -> "2x"
         else -> "${speed}x"
     }
+
+@Composable
+internal fun rememberRemainingTimerMinutes(timerEnd: Long): Int {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var nowElapsed by remember(timerEnd) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(timerEnd, lifecycle) {
+        if (timerEnd <= 0L) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                nowElapsed = now
+                val remainingMs = timerEnd - now
+                if (remainingMs <= 0L) break
+                val delayMs = ((remainingMs - 1L) % 60_000L) + 1L
+                delay(delayMs.coerceAtLeast(1_000L))
+            }
+        }
+    }
+    return SleepTimer.remainingMinutes(timerEnd, nowElapsed)
+}
 
 internal data class BookmarkDraft(
     val trackId: String,
@@ -59,12 +79,25 @@ internal data class BookmarkDraft(
             BookmarkDraft(trackId, position.coerceAtLeast(0L), null, title)
 
         fun forLoop(trackId: String, start: Long, end: Long, title: String): BookmarkDraft =
-            BookmarkDraft(
+            BookmarkDraft(trackId, start.coerceAtLeast(0L), end.coerceAtLeast(start), title)
+
+        fun forCurrentLoop(
+            trackId: String,
+            state: PlaybackState,
+            cues: List<Cue>,
+            offsetMs: Long,
+        ): BookmarkDraft {
+            val cueIndex =
+                SubtitleTimeline.anchor(cues, (state.loopStart - offsetMs).coerceAtLeast(0L))
+            return forLoop(
                 trackId = trackId,
-                position = start.coerceAtLeast(0L),
-                end = end.coerceAtLeast(start),
-                title = title,
+                start = state.loopStart,
+                end = state.loopEnd,
+                title =
+                    cues.getOrNull(cueIndex)?.text
+                        ?: "${clock(state.loopStart)}–${clock(state.loopEnd)}",
             )
+        }
     }
 }
 
@@ -112,11 +145,7 @@ internal fun PlayerQueueSheet(
                     if (remainingDurationMs > 0L)
                         "${queueTracks.size} 曲 · 剩余 ${clock(remainingDurationMs)}"
                     else "${queueTracks.size} 曲"
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-                    color = Muted,
-                )
+                Text(summary, style = MaterialTheme.typography.bodySmall.tnum, color = Muted)
             }
             if (onToggleShuffle != null && queueTracks.size > 1) {
                 IconAction(
@@ -159,32 +188,32 @@ internal fun PlayerQueueSheet(
                         label = {
                             Text(
                                 "${section.title} (${section.tracks.size})",
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.labelMedium.tnum,
                             )
                         },
                     )
                 }
             }
         }
+        val showReorder = reorderMode && onMoveTrack != null && !shuffleEnabled
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp).navigationBarsPadding(),
         ) {
             items(queueTracks.size, key = { queueTracks[it].id }) { index ->
                 val item = queueTracks[index]
-                if (reorderMode && onMoveTrack != null && !shuffleEnabled) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.weight(1f)) {
-                            TrackRow(item, item.id == activeTrackId) {
-                                haptics.tick()
-                                onSelect(item.id)
-                                dismiss()
-                            }
+                Row(
+                    Modifier.fillMaxWidth().padding(end = if (showReorder) 10.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        TrackRow(item, item.id == activeTrackId) {
+                            haptics.tick()
+                            onSelect(item.id)
+                            dismiss()
                         }
+                    }
+                    if (showReorder) {
                         IconAction(
                             WhispIcons.Outlined.KeyboardArrowUp,
                             "上移曲目",
@@ -203,12 +232,6 @@ internal fun PlayerQueueSheet(
                         ) {
                             onMoveTrack(item.id, 1)
                         }
-                    }
-                } else {
-                    TrackRow(item, item.id == activeTrackId) {
-                        haptics.tick()
-                        onSelect(item.id)
-                        dismiss()
                     }
                 }
             }
@@ -234,8 +257,6 @@ internal fun PlayerFragmentsSheet(
     onOpenInlineAb: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val saved =
-        remember(bookmarks, detail.work.id) { bookmarks.filter { it.workId == detail.work.id } }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
             Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
@@ -265,21 +286,18 @@ internal fun PlayerFragmentsSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (state.loopStart >= 0 || markA >= 0) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Rose.copy(alpha = 0.12f))
-                                .border(0.5.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        WhispCardRow(
+                            radius = 12.dp,
+                            color = Rose.copy(alpha = 0.12f),
+                            border = Rose.copy(alpha = 0.25f),
+                            padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Text(
                                 if (state.loopStart >= 0)
                                     "${clock(state.loopStart)} — ${clock(state.loopEnd)}"
                                 else "起点 ${clock(markA)}",
                                 color = Rose,
-                                style =
-                                    MaterialTheme.typography.titleMedium.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.titleMedium.tnum,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = playback::clearLoop) { Text("取消循环") }
@@ -312,21 +330,12 @@ internal fun PlayerFragmentsSheet(
                     if (state.loopStart >= 0L && state.loopEnd > state.loopStart) {
                         FilledTonalButton(
                             onClick = {
-                                val cueIndex =
-                                    SubtitleTimeline.anchor(
-                                        cues,
-                                        (state.loopStart - trackOffsetMs).coerceAtLeast(
-                                            0,
-                                        ),
-                                    )
                                 onCreateBookmark(
-                                    BookmarkDraft.forLoop(
-                                        trackId = track.id,
-                                        start = state.loopStart,
-                                        end = state.loopEnd,
-                                        title =
-                                            cues.getOrNull(cueIndex)?.text
-                                                ?: "${clock(state.loopStart)}–${clock(state.loopEnd)}",
+                                    BookmarkDraft.forCurrentLoop(
+                                        track.id,
+                                        state,
+                                        cues,
+                                        trackOffsetMs,
                                     ),
                                 )
                                 dismiss()
@@ -368,7 +377,7 @@ internal fun PlayerFragmentsSheet(
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            if (saved.isEmpty()) {
+            if (bookmarks.isEmpty()) {
                 item(key = "empty-fragments") {
                     Text(
                         "暂无片段",
@@ -378,7 +387,7 @@ internal fun PlayerFragmentsSheet(
                     )
                 }
             }
-            items(saved, key = { it.id }) { item ->
+            items(bookmarks, key = { it.id }) { item ->
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable {
@@ -393,14 +402,13 @@ internal fun PlayerFragmentsSheet(
                         Text(
                             clock(item.positionMs),
                             color = Rose,
-                            style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
+                            style = MaterialTheme.typography.labelLarge.tnum,
                         )
-                        if (item.endMs != null) {
+                        item.endMs?.let { end ->
                             Text(
-                                "→ ${clock(item.endMs)}",
+                                "→ ${clock(end)}",
                                 color = Muted,
-                                style =
-                                    MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.labelSmall.tnum,
                             )
                         }
                     }
@@ -423,7 +431,7 @@ internal fun PlayerFragmentsSheet(
                             dismiss()
                         }
                     }
-                    if (onAddBookmarkToPlaylist != null) {
+                    onAddBookmarkToPlaylist?.let { addToPlaylist ->
                         IconAction(
                             WhispIcons.AutoMirrored.Outlined.QueueMusic,
                             "加入歌单",
@@ -431,7 +439,7 @@ internal fun PlayerFragmentsSheet(
                             haptic = HapticKind.Tick,
                         ) {
                             dismiss()
-                            onAddBookmarkToPlaylist(item)
+                            addToPlaylist(item)
                         }
                     }
                     IconAction(
@@ -447,6 +455,9 @@ internal fun PlayerFragmentsSheet(
         }
     }
 }
+
+private val TimerPresets = listOf(10, 15, 30, 45, 60, 90)
+private val TimerExtendOptions = listOf(5, 10)
 
 @Composable
 internal fun SleepTimerDialog(
@@ -464,17 +475,7 @@ internal fun SleepTimerDialog(
     onJumpToStartAnchor: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    var nowElapsed by remember(timerEnd) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(timerEnd) {
-        if (timerEnd <= 0L) return@LaunchedEffect
-        while (true) {
-            nowElapsed = SystemClock.elapsedRealtime()
-            val left = timerEnd - nowElapsed
-            if (left <= 0L) break
-            kotlinx.coroutines.delay(minOf(15_000L, left.coerceAtLeast(500L)))
-        }
-    }
-    val remainingMin = SleepTimer.remainingMinutes(timerEnd, nowElapsed)
+    val remainingMin = rememberRemainingTimerMinutes(timerEnd)
     val hasActiveTimer = remainingMin > 0 || stopAfterTrack
     var submitted by remember { mutableStateOf(false) }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
@@ -492,56 +493,31 @@ internal fun SleepTimerDialog(
                 if (remainingMin > 0) {
                     Text(
                         "剩余约 $remainingMin 分钟",
-                        style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
+                        style = MaterialTheme.typography.labelLarge.tnum,
                         color = Rose,
                     )
                 } else if (stopAfterTrack) {
-                    Text(
-                        "播完当前曲目后停",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Rose,
-                    )
+                    Text("播完当前曲目后停", style = MaterialTheme.typography.labelLarge, color = Rose)
                 }
             }
             if (remainingMin > 0) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            onExtendMinutes(5)
-                            haptics.tick()
-                        },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            "+5 分钟",
-                            style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onExtendMinutes(10)
-                            haptics.tick()
-                        },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            "+10 分钟",
-                            style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
-                        )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TimerExtendOptions.forEach { mins ->
+                        OutlinedButton(
+                            onClick = {
+                                onExtendMinutes(mins)
+                                haptics.tick()
+                            },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("+$mins 分钟", style = MaterialTheme.typography.labelLarge.tnum)
+                        }
                     }
                 }
             }
-            val presets = listOf(10, 15, 30, 45, 60, 90)
-            presets.chunked(3).forEach { rowItems ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+            TimerPresets.chunked(3).forEach { rowItems ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rowItems.forEach { minutes ->
                         FilledTonalButton(
                             onClick = {
@@ -552,38 +528,27 @@ internal fun SleepTimerDialog(
                             modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text(
-                                "$minutes 分钟",
-                                style =
-                                    MaterialTheme.typography.titleSmall.merge(TabularNumeralStyle),
-                            )
+                            Text("$minutes 分钟", style = MaterialTheme.typography.titleSmall.tnum)
                         }
                     }
                 }
             }
-            val trackStopShape = RoundedCornerShape(14.dp)
-            Row(
-                Modifier.fillMaxWidth()
-                    .clip(trackStopShape)
-                    .background(
-                        if (stopAfterTrack) Rose.copy(alpha = 0.16f)
-                        else MaterialTheme.colorScheme.surfaceContainerLow,
-                    )
-                    .border(
-                        0.5.dp,
-                        if (stopAfterTrack) Rose.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.outlineVariant,
-                        trackStopShape,
-                    )
-                    .clickable {
-                        if (submitted) return@clickable
-                        submitted = true
-                        onStopAfterTrack(!stopAfterTrack)
-                        haptics.confirm()
-                        dismiss()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            WhispCardRow(
+                radius = 14.dp,
+                color =
+                    if (stopAfterTrack) Rose.copy(alpha = 0.16f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                border =
+                    if (stopAfterTrack) Rose.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                onClick = {
+                    if (submitted) return@WhispCardRow
+                    submitted = true
+                    onStopAfterTrack(!stopAfterTrack)
+                    haptics.confirm()
+                    dismiss()
+                },
             ) {
                 Icon(
                     WhispIcons.Outlined.MusicOff,
@@ -607,41 +572,21 @@ internal fun SleepTimerDialog(
                     )
                 }
             }
-            if (onSelectFadeSeconds != null) {
+            onSelectFadeSeconds?.let { selectFade ->
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        "淡出时长",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Muted,
+                    Text("淡出时长", style = MaterialTheme.typography.labelLarge, color = Muted)
+                    WhispSegmentedRow(
+                        options = SupportedSleepFadeSeconds,
+                        selected = sleepFadeSeconds,
+                        onSelect = selectFade,
+                        label = { "${it}秒" },
+                        modifier = Modifier.weight(1f),
+                        tnum = true,
                     )
-                    SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
-                        SupportedSleepFadeSeconds.forEachIndexed { index, sec ->
-                            SegmentedButton(
-                                selected = sleepFadeSeconds == sec,
-                                onClick = {
-                                    haptics.tick()
-                                    onSelectFadeSeconds(sec)
-                                },
-                                shape =
-                                    SegmentedButtonDefaults.itemShape(
-                                        index,
-                                        SupportedSleepFadeSeconds.size,
-                                    ),
-                            ) {
-                                Text(
-                                    "${sec}秒",
-                                    style =
-                                        MaterialTheme.typography.labelMedium.merge(
-                                            TabularNumeralStyle,
-                                        ),
-                                )
-                            }
-                        }
-                    }
                 }
             }
             if (timerStartAnchor != null && onJumpToStartAnchor != null) {
@@ -658,16 +603,16 @@ internal fun SleepTimerDialog(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "回到定时起点（${clock(timerStartAnchor.positionMs)}）",
-                        style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
+                        style = MaterialTheme.typography.labelLarge.tnum,
                     )
                 }
             }
-            if (onToggleShakeExtend != null) {
+            onToggleShakeExtend?.let { toggleShake ->
                 WhispToggleRow(
                     label = "摇一摇延长 15 分钟",
                     subtitle = "仅定时期间开启低功耗检测，黑暗中闭眼轻晃延长",
                     checked = shakeExtendTimer,
-                    onCheckedChange = onToggleShakeExtend,
+                    onCheckedChange = toggleShake,
                 )
             }
             Text(
@@ -720,43 +665,22 @@ internal fun SaveBookmarkDialog(
                 Text(
                     if (draft.end != null) "${clock(draft.position)}–${clock(draft.end)}"
                     else clock(draft.position),
-                    style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.labelLarge.tnum,
                     color = Rose,
                 )
             }
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("名称") },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                maxLines = 3,
+            WhispTextField(title, { title = it }, label = "名称", singleLine = false, maxLines = 3)
+            WhispSheetFooter(
+                confirmLabel = "保存",
+                onCancel = dismiss,
+                onConfirm = {
+                    if (submitted) return@WhispSheetFooter
+                    submitted = true
+                    onSave(title)
+                    haptics.confirm()
+                    dismiss()
+                },
             )
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = dismiss,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
-                    onClick = {
-                        if (submitted) return@Button
-                        submitted = true
-                        onSave(title)
-                        haptics.confirm()
-                        dismiss()
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("保存", fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
     }
 }
@@ -768,20 +692,25 @@ internal fun PlayerMoreSheet(
     audioOutputLabel: String = "切换蓝牙耳机或系统输出设备",
     bedsideDimMode: Boolean = false,
     hasSubtitles: Boolean,
-    hasSubtitleCandidates: Boolean = false,
     onSpeedChange: (Float) -> Unit,
-    onToggleBedsideDim: (() -> Unit)? = null,
+    onToggleBedsideDim: () -> Unit,
     onOpenDetail: () -> Unit,
     onSubtitleTune: () -> Unit,
-    onSubtitlePicker: () -> Unit = {},
-    onSubtitleSearch: () -> Unit = {},
+    onSubtitlePicker: () -> Unit,
+    onSubtitleSearch: () -> Unit,
     onPreciseSeek: () -> Unit,
     onPreferences: () -> Unit,
     onRestart: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val haptics = rememberWhispHaptics()
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
+        @Composable
+        fun actionRow(icon: ImageVector, title: String, subtitle: String, action: () -> Unit) {
+            WhispSheetRow(icon = icon, title = title, subtitle = subtitle) {
+                action()
+                dismiss()
+            }
+        }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -791,116 +720,52 @@ internal fun PlayerMoreSheet(
                 style = MaterialTheme.typography.labelLarge,
                 color = Muted,
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(playbackSpeeds, key = { it }) { speed ->
-                    FilterChip(
-                        selected = abs(currentSpeed - speed) < 0.01f,
-                        onClick = {
-                            haptics.tick()
-                            onSpeedChange(speed)
-                        },
-                        label = {
-                            Text(
-                                formatSpeedLabel(speed),
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                            )
-                        },
-                    )
-                }
-            }
+            PlaybackSpeedChips(currentSpeed, onSpeedChange)
         }
         Spacer(Modifier.height(4.dp))
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.Info,
-            title = "查看作品详情",
-            subtitle = "简介、声优、标签、台本与特典",
-            onClick = {
-                dismiss()
-                onOpenDetail()
-            },
-        )
+        actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", onOpenDetail)
         if (hasSubtitles) {
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.Search,
-                title = "搜索台词",
-                subtitle = "按关键词定位当前曲目字幕",
-                onClick = {
-                    onSubtitleSearch()
-                    dismiss()
-                },
-            )
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.Subtitles,
-                title = "字幕微调",
-                subtitle = "边看实时字幕边调本曲偏移、字号与编码",
-                onClick = {
-                    onSubtitleTune()
-                    dismiss()
-                },
+            actionRow(WhispIcons.Outlined.Search, "搜索台词", "按关键词定位当前曲目字幕", onSubtitleSearch)
+            actionRow(
+                WhispIcons.Outlined.Subtitles,
+                "字幕微调",
+                "边看实时字幕边调本曲偏移、字号与编码",
+                onSubtitleTune,
             )
         }
-        if (hasSubtitleCandidates) {
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.Translate,
-                title = "字幕轨与双语对照",
-                subtitle = "切换字幕文件或叠加第二语言字幕",
-                onClick = {
-                    onSubtitlePicker()
-                    dismiss()
-                },
-            )
+        actionRow(
+            WhispIcons.Outlined.Translate,
+            "字幕轨与双语对照",
+            "切换字幕文件或叠加第二语言字幕",
+            onSubtitlePicker,
+        )
+        actionRow(
+            WhispIcons.Outlined.Tune,
+            stringResource(R.string.label_playback_settings),
+            "音效增强、倍速、步长、字幕与隐私",
+            onPreferences,
+        )
+        actionRow(WhispIcons.Outlined.AvTimer, "精确跳转", "在当前位置前后 30 秒内按秒微调", onPreciseSeek)
+        actionRow(
+            WhispIcons.Outlined.Headphones,
+            "音频输出",
+            "当前：$audioOutputLabel · 点击切换输出设备",
+        ) {
+            openAudioOutput(context)
         }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.Tune,
-            title = stringResource(R.string.label_playback_settings),
-            subtitle = "音效增强、倍速、步长、字幕与隐私",
-            onClick = {
-                onPreferences()
-                dismiss()
-            },
+        actionRow(
+            WhispIcons.Outlined.Bedtime,
+            if (bedsideDimMode) "退出床头微光模式" else "床头微光模式",
+            "压低屏幕亮度并保持字幕常亮，退出自动恢复",
+            onToggleBedsideDim,
         )
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.AvTimer,
-            title = "精确跳转",
-            subtitle = "在当前位置前后 30 秒内按秒微调",
-            onClick = {
-                onPreciseSeek()
-                dismiss()
-            },
-        )
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.Headphones,
-            title = "音频输出",
-            subtitle = "当前：$audioOutputLabel · 点击切换输出设备",
-            onClick = {
-                openAudioOutput(context)
-                dismiss()
-            },
-        )
-        if (onToggleBedsideDim != null) {
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.Bedtime,
-                title = if (bedsideDimMode) "退出床头微光模式" else "床头微光模式",
-                subtitle = "压低屏幕亮度并保持字幕常亮，退出自动恢复",
-                onClick = {
-                    onToggleBedsideDim()
-                    dismiss()
-                },
-            )
-        }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.Replay,
-            title = "从头播放",
-            subtitle = "回到作品首曲开头重新收听",
-            onClick = {
-                onRestart()
-                dismiss()
-            },
-        )
+        actionRow(WhispIcons.Outlined.Replay, "从头播放", "回到作品首曲开头重新收听", onRestart)
         Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
+
+private val PreciseSeekSteps =
+    listOf(-5_000L to "−5 秒", -1_000L to "−1 秒", 1_000L to "+1 秒", 5_000L to "+5 秒")
 
 @Composable
 internal fun PreciseSeekDialog(
@@ -935,67 +800,37 @@ internal fun PreciseSeekDialog(
                 )
                 Text(
                     "${clock(start)} – ${clock(end)}",
-                    style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.labelMedium.tnum,
                     color = Muted,
                 )
             }
-            Text(
-                clock(target),
-                style = MaterialTheme.typography.headlineLarge.merge(TabularNumeralStyle),
-                color = Rose,
-            )
-            SyncedSlider(
-                target.toFloat(),
-                start.toFloat()..end.toFloat(),
-                onValueChange = { target = it.toLong() },
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(-5_000L to "−5 秒", -1_000L to "−1 秒", 1_000L to "+1 秒", 5_000L to "+5 秒")
-                    .forEach { (delta, label) ->
-                        FilledTonalButton(
-                            onClick = {
-                                target = (target + delta).coerceIn(start, end)
-                                haptics.tick()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(
-                                label,
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                            )
-                        }
+            Text(clock(target), style = MaterialTheme.typography.headlineLarge.tnum, color = Rose)
+            SyncedSlider(target.toFloat(), start.toFloat()..end.toFloat()) { target = it.toLong() }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PreciseSeekSteps.forEach { (delta, label) ->
+                    FilledTonalButton(
+                        onClick = {
+                            target = (target + delta).coerceIn(start, end)
+                            haptics.tick()
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelMedium.tnum)
                     }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = dismiss,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
-                    onClick = {
-                        onSeek(target)
-                        haptics.confirm()
-                        dismiss()
-                    },
-                    enabled = canSeek && duration > 0,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("跳转", fontWeight = FontWeight.SemiBold)
                 }
             }
+            WhispSheetFooter(
+                confirmLabel = "跳转",
+                confirmEnabled = canSeek && duration > 0,
+                onCancel = dismiss,
+                onConfirm = {
+                    onSeek(target)
+                    haptics.confirm()
+                    dismiss()
+                },
+            )
         }
     }
 }

@@ -47,26 +47,29 @@ private data class NavTabItem(
 )
 
 @Composable
+private fun rememberNavTabs(): List<NavTabItem> =
+    listOf(
+        NavTabItem(
+            WhispIcons.Filled.LibraryMusic,
+            WhispIcons.Outlined.LibraryMusic,
+            stringResource(R.string.nav_library),
+        ),
+        NavTabItem(
+            WhispIcons.Filled.Folder,
+            WhispIcons.Outlined.FolderOpen,
+            stringResource(R.string.nav_sources),
+        ),
+        NavTabItem(
+            WhispIcons.Filled.Settings,
+            WhispIcons.Outlined.Settings,
+            stringResource(R.string.nav_settings),
+        ),
+    )
+
+@Composable
 internal fun WhispNavRail(activeTabIndex: Int, onSelect: (Int) -> Unit) {
     val haptics = rememberWhispHaptics()
-    val tabs =
-        listOf(
-            NavTabItem(
-                WhispIcons.Filled.LibraryMusic,
-                WhispIcons.Outlined.LibraryMusic,
-                stringResource(R.string.nav_library),
-            ),
-            NavTabItem(
-                WhispIcons.Filled.Folder,
-                WhispIcons.Outlined.FolderOpen,
-                stringResource(R.string.nav_sources),
-            ),
-            NavTabItem(
-                WhispIcons.Filled.Settings,
-                WhispIcons.Outlined.Settings,
-                stringResource(R.string.nav_settings),
-            ),
-        )
+    val tabs = rememberNavTabs()
     Row(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
         NavigationRail(
             containerColor = MaterialTheme.colorScheme.background,
@@ -107,24 +110,7 @@ internal fun WhispNavRail(activeTabIndex: Int, onSelect: (Int) -> Unit) {
 internal fun WhispBottomNav(activeTabIndex: Int, onSelect: (Int) -> Unit) {
     val reduced = LocalReducedMotion.current
     val haptics = rememberWhispHaptics()
-    val tabs =
-        listOf(
-            NavTabItem(
-                WhispIcons.Filled.LibraryMusic,
-                WhispIcons.Outlined.LibraryMusic,
-                stringResource(R.string.nav_library),
-            ),
-            NavTabItem(
-                WhispIcons.Filled.Folder,
-                WhispIcons.Outlined.FolderOpen,
-                stringResource(R.string.nav_sources),
-            ),
-            NavTabItem(
-                WhispIcons.Filled.Settings,
-                WhispIcons.Outlined.Settings,
-                stringResource(R.string.nav_settings),
-            ),
-        )
+    val tabs = rememberNavTabs()
     Row(
         Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -252,6 +238,16 @@ internal fun MiniPlayer(
                     var totalDx = 0f
                     var totalDy = 0f
                     var crossed = false
+                    fun canSwipeLeft() = currentState.trackId != null && currentState.hasNext
+                    fun canSwipeRight() =
+                        currentState.trackId != null &&
+                            (currentState.hasPrevious || playback.currentPosition() > 3000L)
+                    fun updateCrossed(nowCrossed: Boolean) {
+                        if (nowCrossed && !crossed) {
+                            crossed = true
+                            haptics.tick()
+                        } else if (!nowCrossed) crossed = false
+                    }
                     while (true) {
                         val event = awaitPointerEvent()
                         val change =
@@ -266,15 +262,9 @@ internal fun MiniPlayer(
                             if (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx)) {
                                 if (totalDy < 0f) axis = MiniDragAxis.Vertical
                             } else if (abs(totalDx) > slopPx && abs(totalDx) > abs(totalDy)) {
-                                val canSwipeLeft =
-                                    currentState.trackId != null && currentState.hasNext
-                                val canSwipeRight =
-                                    currentState.trackId != null &&
-                                        (currentState.hasPrevious ||
-                                            playback.currentPosition() > 3000L)
                                 if (
-                                    (totalDx < 0f && canSwipeLeft) ||
-                                        (totalDx > 0f && canSwipeRight)
+                                    (totalDx < 0f && canSwipeLeft()) ||
+                                        (totalDx > 0f && canSwipeRight())
                                 ) {
                                     axis = MiniDragAxis.Horizontal
                                 }
@@ -286,29 +276,16 @@ internal fun MiniPlayer(
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 val nextY = totalDy.coerceIn(-expandThresholdPx * 1.5f, 0f)
                                 scope.launch { offsetY.snapTo(nextY) }
-                                val nowCrossed = nextY <= -expandThresholdPx
-                                if (nowCrossed && !crossed) {
-                                    crossed = true
-                                    haptics.tick()
-                                } else if (!nowCrossed) crossed = false
+                                updateCrossed(nextY <= -expandThresholdPx)
                             }
                             MiniDragAxis.Horizontal -> {
                                 change.consume()
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                val canLeft = currentState.trackId != null && currentState.hasNext
-                                val canRight =
-                                    currentState.trackId != null &&
-                                        (currentState.hasPrevious ||
-                                            playback.currentPosition() > 3000L)
-                                val minX = if (canLeft) -swipeTrackThresholdPx * 1.2f else 0f
-                                val maxX = if (canRight) swipeTrackThresholdPx * 1.2f else 0f
+                                val minX = if (canSwipeLeft()) -swipeTrackThresholdPx * 1.2f else 0f
+                                val maxX = if (canSwipeRight()) swipeTrackThresholdPx * 1.2f else 0f
                                 val nextX = totalDx.coerceIn(minX, maxX)
                                 scope.launch { offsetX.snapTo(nextX) }
-                                val nowCrossed = abs(nextX) >= swipeTrackThresholdPx
-                                if (nowCrossed && !crossed) {
-                                    crossed = true
-                                    haptics.tick()
-                                } else if (!nowCrossed) crossed = false
+                                updateCrossed(abs(nextX) >= swipeTrackThresholdPx)
                             }
                             MiniDragAxis.None -> Unit
                         }
@@ -330,9 +307,7 @@ internal fun MiniPlayer(
                             ) {
                                 playback.next()
                             } else if (
-                                (cur >= swipeTrackThresholdPx || vx > 1000f) &&
-                                    currentState.trackId != null &&
-                                    (currentState.hasPrevious || playback.currentPosition() > 3000L)
+                                (cur >= swipeTrackThresholdPx || vx > 1000f) && canSwipeRight()
                             ) {
                                 playback.previous()
                             }

@@ -2,7 +2,6 @@
 package app.whisp.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -17,32 +16,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.AppGraph
 import app.whisp.R
 import app.whisp.data.StorageUsage
-import java.util.Locale
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
-
-private fun storageSize(bytes: Long): String =
-    when {
-        bytes >= 1024L * 1024 * 1024 ->
-            String.format(Locale.ROOT, "%.1f GiB", bytes / (1024.0 * 1024 * 1024))
-        bytes >= 1024L * 1024 -> String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024))
-        bytes > 0 -> "${(bytes + 1023) / 1024} KiB"
-        else -> "0"
-    }
+import kotlinx.coroutines.launch
 
 private val SegmentOffline = Rose
 private val SegmentStreaming = Color(0xFFC59CE6)
 private val SegmentImages = Color(0xFF8AAEE0)
 private val SegmentLibrary = Color(0xFF756885)
+private val CacheLimitOptions = listOf(64, 128, 256, 512)
+private val StorageLegend =
+    listOf(
+        "离线" to SegmentOffline,
+        "播放缓存" to SegmentStreaming,
+        "图片" to SegmentImages,
+        "资料" to SegmentLibrary,
+    )
 
-@OptIn(FlowPreview::class)
 @Composable
 internal fun StoragePage(
     graph: AppGraph,
@@ -50,34 +42,17 @@ internal fun StoragePage(
     back: () -> Unit,
 ) {
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    var usage by remember { mutableStateOf<StorageUsage?>(null) }
+    var usage by rememberStorageUsage(graph)
     var clearing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(graph, lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            merge(
-                    flowOf(Unit),
-                    graph.storageChanges,
-                    graph.media.downloads.map { Unit },
-                    graph.settings.streamingCacheMiBUpdates.map { Unit },
-                )
-                .debounce(300)
-                .collect { usage = graph.images.storageUsage() }
-        }
-    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(
-                WhispIcons.AutoMirrored.Outlined.ArrowBack,
-                backLabel,
-                Cream,
-                action = back,
-            )
+            IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, backLabel, Cream, action = back)
             Text(
                 stringResource(R.string.title_storage),
                 style = MaterialTheme.typography.headlineLarge,
@@ -90,19 +65,9 @@ internal fun StoragePage(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item(key = "storage-overview") {
-                StorageOverviewCard(usage)
-            }
+            item(key = "storage-overview") { StorageOverviewCard(usage) }
             item(key = "storage-cache") {
-                val shape = RoundedCornerShape(20.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(shape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
+                WhispCard(spacing = 14.dp) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "缓存",
@@ -111,9 +76,9 @@ internal fun StoragePage(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            usage?.let { storageSize(it.cache) } ?: "—",
+                            usage?.let { formatBytesCompact(it.cache) } ?: "—",
                             color = Rose,
-                            style = MaterialTheme.typography.titleLarge.merge(TabularNumeralStyle),
+                            style = MaterialTheme.typography.titleLarge.tnum,
                         )
                     }
                     StorageRow("在线播放", usage?.streaming, SegmentStreaming)
@@ -123,20 +88,14 @@ internal fun StoragePage(
                         modifier = Modifier.fillMaxWidth().testTag("clear-cache"),
                         shape = RoundedCornerShape(14.dp),
                         onClick = {
-                            clearing = true
-                            scope.launch {
-                                try {
-                                    graph.images.clearCaches(graph.media::clearStreamingCache)
-                                    usage = graph.images.storageUsage()
-                                    haptics.confirm()
-                                    graph.messages.tryEmit("缓存已清理")
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    graph.messages.tryEmit(e.message ?: "清理失败")
-                                } finally {
-                                    clearing = false
-                                }
+                            scope.launchGuarded(
+                                onBusy = { clearing = it },
+                                onError = { graph.messages.tryEmit(it.message ?: "清理失败") },
+                            ) {
+                                graph.images.clearCaches(graph.media::clearStreamingCache)
+                                usage = graph.images.storageUsage()
+                                haptics.confirm()
+                                graph.messages.tryEmit("缓存已清理")
                             }
                         },
                     ) {
@@ -145,7 +104,6 @@ internal fun StoragePage(
                 }
             }
             item(key = "storage-limit") {
-                val limits = listOf(64, 128, 256, 512)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "在线播放上限（MiB）",
@@ -153,43 +111,24 @@ internal fun StoragePage(
                         color = Cream,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        limits.forEachIndexed { index, limit ->
-                            SegmentedButton(
-                                selected = settings.streamingCacheMiB == limit,
-                                onClick = {
-                                    scope.launch {
-                                        graph.settings.update {
-                                            it.copy(streamingCacheMiB = limit)
-                                        }
-                                    }
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index, limits.size),
-                                modifier = Modifier.testTag("cache-limit-$limit"),
-                            ) {
-                                Text(
-                                    "$limit",
-                                    style =
-                                        MaterialTheme.typography.labelLarge.merge(
-                                            TabularNumeralStyle,
-                                        ),
-                                    maxLines = 1,
-                                )
+                    WhispSegmentedRow(
+                        options = CacheLimitOptions,
+                        selected = settings.streamingCacheMiB,
+                        onSelect = { limit ->
+                            scope.launch {
+                                graph.settings.update { it.copy(streamingCacheMiB = limit) }
                             }
-                        }
-                    }
+                        },
+                        label = { "$it" },
+                        tickHaptic = false,
+                        tnum = true,
+                        textStyle = MaterialTheme.typography.labelLarge,
+                        tag = { "cache-limit-$it" },
+                    )
                 }
             }
             item(key = "storage-durable") {
-                val shape = RoundedCornerShape(20.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(shape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
+                WhispCard(spacing = 14.dp) {
                     StorageRow("离线下载", usage?.offline, SegmentOffline)
                     StorageRow("自定义封面", usage?.customArtwork, SegmentLibrary)
                     StorageRow("作品资料与设置", usage?.library, SegmentLibrary)
@@ -202,27 +141,19 @@ internal fun StoragePage(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageOverviewCard(usage: StorageUsage?) {
-    val shape = RoundedCornerShape(20.dp)
     val total = usage?.let { it.offline + it.streaming + it.images + it.customArtwork + it.library }
     val segments =
         if (usage != null && total != null && total > 0L) {
             listOf(
-                    Triple("离线", usage.offline, SegmentOffline),
-                    Triple("播放缓存", usage.streaming, SegmentStreaming),
-                    Triple("图片", usage.images, SegmentImages),
-                    Triple("资料", usage.customArtwork + usage.library, SegmentLibrary),
+                    usage.offline to SegmentOffline,
+                    usage.streaming to SegmentStreaming,
+                    usage.images to SegmentImages,
+                    (usage.customArtwork + usage.library) to SegmentLibrary,
                 )
-                .filter { it.second > 0L }
+                .filter { it.first > 0L }
         } else emptyList()
 
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    WhispCard(spacing = 12.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Text(
                 "已占用空间",
@@ -231,8 +162,8 @@ private fun StorageOverviewCard(usage: StorageUsage?) {
                 modifier = Modifier.weight(1f),
             )
             Text(
-                total?.let(::storageSize) ?: "—",
-                style = MaterialTheme.typography.headlineSmall.merge(TabularNumeralStyle),
+                total?.let(::formatBytesCompact) ?: "—",
+                style = MaterialTheme.typography.headlineSmall.tnum,
                 color = Cream,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -244,7 +175,7 @@ private fun StorageOverviewCard(usage: StorageUsage?) {
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            segments.forEach { (_, bytes, color) ->
+            segments.forEach { (bytes, color) ->
                 val weight = (bytes.toFloat() / total!!.toFloat()).coerceAtLeast(0.03f)
                 Box(Modifier.weight(weight).fillMaxHeight().background(color))
             }
@@ -253,19 +184,13 @@ private fun StorageOverviewCard(usage: StorageUsage?) {
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf(
-                    "离线" to SegmentOffline,
-                    "播放缓存" to SegmentStreaming,
-                    "图片" to SegmentImages,
-                    "资料" to SegmentLibrary,
-                )
-                .forEach { (name, color) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-                        Spacer(Modifier.width(6.dp))
-                        Text(name, style = MaterialTheme.typography.labelSmall, color = Muted)
-                    }
+            StorageLegend.forEach { (name, color) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                    Spacer(Modifier.width(6.dp))
+                    Text(name, style = MaterialTheme.typography.labelSmall, color = Muted)
                 }
+            }
         }
     }
 }
@@ -284,8 +209,8 @@ private fun StorageRow(label: String, bytes: Long?, dotColor: Color? = null) {
             modifier = Modifier.weight(1f),
         )
         Text(
-            bytes?.let { storageSize(it) } ?: "—",
-            style = MaterialTheme.typography.bodyMedium.merge(TabularNumeralStyle),
+            bytes?.let(::formatBytesCompact) ?: "—",
+            style = MaterialTheme.typography.bodyMedium.tnum,
             color = Muted,
         )
     }

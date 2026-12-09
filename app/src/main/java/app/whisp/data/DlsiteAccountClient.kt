@@ -4,8 +4,6 @@ package app.whisp.data
 import java.io.IOException
 import java.time.Instant
 import java.time.OffsetDateTime
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -100,19 +98,11 @@ class DlsiteAccountClient(
                 try {
                     chain.proceed(chain.request()).also { response ->
                         status = response.code
-                        response.header("Date")?.let { rawDate ->
-                            runCatching {
-                                ZonedDateTime.parse(
-                                        rawDate,
-                                        DateTimeFormatter.RFC_1123_DATE_TIME,
-                                    )
-                                    .toInstant()
-                                    .toEpochMilli()
-                            }
-                                .getOrNull()
-                                ?.takeIf { it > 0 }
-                                ?.let { latestServerDateMs.set(it) }
-                        }
+                        response
+                            .header("Date")
+                            ?.let(::parseRfc1123Millis)
+                            ?.takeIf { it > 0 }
+                            ?.let { latestServerDateMs.set(it) }
                     }
                 } finally {
                     diagnostic(
@@ -381,12 +371,7 @@ class DlsiteAccountClient(
                     ?.takeIf { value ->
                         runCatching { value.toHttpUrl() }
                             .getOrNull()
-                            ?.let {
-                                it.scheme == "https" &&
-                                    (it.host == "img.dlsite.jp" ||
-                                        it.host.endsWith(".dlsite.jp") ||
-                                        it.host.endsWith(".dlsite.com"))
-                            } == true
+                            ?.let { it.scheme == "https" && isDlsiteHost(it.host) } == true
                     }
             return DlsiteOwnedWork(
                 workno,

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,16 +13,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -59,6 +53,28 @@ internal fun AsmrReviewSheet(
 
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
+
+    fun runSave(
+        fallbackError: String,
+        resetAuth: Boolean = false,
+        handleAuth: Boolean = false,
+        block: suspend () -> Unit,
+    ) {
+        errorMessage = null
+        if (resetAuth) authRequired = false
+        scope.launchGuarded(
+            onBusy = { saving = it },
+            onError = { e ->
+                if (handleAuth && e is AsmrAuthRequiredException) {
+                    authRequired = true
+                    errorMessage = "登录已过期，请重新登录"
+                } else {
+                    errorMessage = e.message ?: fallbackError
+                }
+            },
+            block = block,
+        )
+    }
 
     LaunchedEffect(sourceId, workId) {
         if (initialReview == null) {
@@ -109,11 +125,7 @@ internal fun AsmrReviewSheet(
                     modifier = Modifier.weight(1f),
                 )
                 if (rjCode.isNotBlank()) {
-                    Text(
-                        rjCode,
-                        style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
-                        color = Muted,
-                    )
+                    Text(rjCode, style = MaterialTheme.typography.labelLarge.tnum, color = Muted)
                 }
             }
             Text(
@@ -123,7 +135,6 @@ internal fun AsmrReviewSheet(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-
             if (loadingRemote) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth(),
@@ -153,10 +164,7 @@ internal fun AsmrReviewSheet(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "我的评分",
                     style = MaterialTheme.typography.labelLarge,
@@ -192,23 +200,22 @@ internal fun AsmrReviewSheet(
                 }
                 rating?.let { score ->
                     Text(
-                        "${score} / 5",
-                        style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                        "$score / 5",
+                        style = MaterialTheme.typography.labelMedium.tnum,
                         color = Rose,
                         modifier = Modifier.padding(start = 6.dp),
                     )
                 }
             }
 
-            OutlinedTextField(
+            WhispTextField(
                 value = reviewText,
                 onValueChange = { reviewText = it.take(500) },
-                label = { Text("评价备注（可选）") },
+                label = "评价备注（可选）",
                 enabled = !saving,
+                singleLine = false,
                 minLines = 2,
                 maxLines = 4,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
             )
 
             if (playlists.isNotEmpty() && rjCode.isNotBlank()) {
@@ -218,19 +225,9 @@ internal fun AsmrReviewSheet(
                         AssistChip(
                             enabled = !saving,
                             onClick = {
-                                saving = true
-                                errorMessage = null
-                                scope.launch {
-                                    try {
-                                        graph.sync.addWorkToAsmrPlaylist(sourceId, pl.id, rjCode)
-                                        graph.messages.tryEmit("已加入云端歌单「${pl.displayName}」")
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        errorMessage = e.message ?: "加入云端歌单失败"
-                                    } finally {
-                                        saving = false
-                                    }
+                                runSave("加入云端歌单失败") {
+                                    graph.sync.addWorkToAsmrPlaylist(sourceId, pl.id, rjCode)
+                                    graph.messages.tryEmit("已加入云端歌单「${pl.displayName}」")
                                 }
                             },
                             leadingIcon = {
@@ -246,36 +243,21 @@ internal fun AsmrReviewSheet(
                 OutlinedButton(
                     enabled = !saving,
                     onClick = {
-                        saving = true
-                        errorMessage = null
-                        scope.launch {
-                            try {
-                                graph.sync.removeWorkFromAsmrPlaylist(
-                                    sourceId,
-                                    activePlaylistId,
-                                    workId,
-                                )
-                                graph.messages.tryEmit(
-                                    "已从「${activePlaylistName ?: "云端歌单"}」移除",
-                                )
-                                onRemovedFromPlaylist()
-                                close()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                errorMessage = e.message ?: "移出云端歌单失败"
-                            } finally {
-                                saving = false
-                            }
+                        runSave("移出云端歌单失败") {
+                            graph.sync.removeWorkFromAsmrPlaylist(
+                                sourceId,
+                                activePlaylistId,
+                                workId,
+                            )
+                            graph.messages.tryEmit("已从「${activePlaylistName ?: "云端歌单"}」移除")
+                            onRemovedFromPlaylist()
+                            close()
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(
-                        "从当前云端歌单移除",
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    Text("从当前云端歌单移除", color = MaterialTheme.colorScheme.error)
                 }
             }
 
@@ -308,24 +290,11 @@ internal fun AsmrReviewSheet(
                 OutlinedButton(
                     enabled = !saving,
                     onClick = {
-                        saving = true
-                        errorMessage = null
-                        scope.launch {
-                            try {
-                                graph.sync.deleteAsmrReview(sourceId, workId)
-                                onUpdated(null)
-                                graph.messages.tryEmit("已从 ASMR.ONE 个人列表移除")
-                                close()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: AsmrAuthRequiredException) {
-                                authRequired = true
-                                errorMessage = "登录已过期，请重新登录"
-                            } catch (e: Exception) {
-                                errorMessage = e.message ?: "移除失败"
-                            } finally {
-                                saving = false
-                            }
+                        runSave("移除失败", handleAuth = true) {
+                            graph.sync.deleteAsmrReview(sourceId, workId)
+                            onUpdated(null)
+                            graph.messages.tryEmit("已从 ASMR.ONE 个人列表移除")
+                            close()
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -335,60 +304,31 @@ internal fun AsmrReviewSheet(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    enabled = !saving,
-                    onClick = close,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
-                    enabled = canSubmit,
-                    onClick = {
-                        saving = true
-                        errorMessage = null
-                        authRequired = false
-                        scope.launch {
-                            try {
-                                val updated =
-                                    graph.sync.submitAsmrReview(
-                                        sourceId = sourceId,
-                                        workId = workId,
-                                        progress = progress.ifBlank { null },
-                                        rating = rating,
-                                        reviewText = reviewText,
-                                        previousRating = serverBaseline?.rating,
-                                        previousReviewText = serverBaseline?.reviewText,
-                                    )
-                                onUpdated(updated.takeIf { it.hasAny })
-                                val label = updated.progressLabel
-                                graph.messages.tryEmit(
-                                    if (label != null) "已更新为「$label」" else "已保存评价更新",
-                                )
-                                close()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: AsmrAuthRequiredException) {
-                                authRequired = true
-                                errorMessage = "登录已过期，请重新登录"
-                            } catch (e: Exception) {
-                                errorMessage = e.message ?: "保存失败"
-                            } finally {
-                                saving = false
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("asmr-review-save"),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(if (saving) "保存中" else "保存更新", fontWeight = FontWeight.SemiBold)
-                }
-            }
+            WhispSheetFooter(
+                confirmLabel = if (saving) "保存中" else "保存更新",
+                busy = saving,
+                confirmEnabled = canSubmit,
+                confirmTag = "asmr-review-save",
+                onCancel = close,
+                onConfirm = {
+                    runSave("保存失败", resetAuth = true, handleAuth = true) {
+                        val updated =
+                            graph.sync.submitAsmrReview(
+                                sourceId = sourceId,
+                                workId = workId,
+                                progress = progress.ifBlank { null },
+                                rating = rating,
+                                reviewText = reviewText,
+                                previousRating = serverBaseline?.rating,
+                                previousReviewText = serverBaseline?.reviewText,
+                            )
+                        onUpdated(updated.takeIf { it.hasAny })
+                        val label = updated.progressLabel
+                        graph.messages.tryEmit(if (label != null) "已更新为「$label」" else "已保存评价更新")
+                        close()
+                    }
+                },
+            )
         }
     }
 }
@@ -431,15 +371,11 @@ internal fun AsmrPlaylistPickerSheet(
         ) {
             Text("云端歌单", style = MaterialTheme.typography.headlineSmall, color = Cream)
             when {
-                loading -> {
-                    Box(
-                        Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                loading ->
+                    Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), Alignment.Center) {
                         CircularProgressIndicator(color = Rose)
                     }
-                }
-                error != null -> {
+                error != null ->
                     Column(
                         Modifier.fillMaxWidth().padding(vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -457,41 +393,28 @@ internal fun AsmrPlaylistPickerSheet(
                             }
                         }
                     }
-                }
-                playlists.isEmpty() -> {
-                    Text(
-                        "当前账号暂无云端歌单",
-                        color = Muted,
-                        modifier = Modifier.padding(vertical = 20.dp),
-                    )
-                }
-                else -> {
+                playlists.isEmpty() ->
+                    Text("当前账号暂无云端歌单", color = Muted, modifier = Modifier.padding(vertical = 20.dp))
+                else ->
                     LazyColumn(
                         Modifier.fillMaxWidth().heightIn(max = 380.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(playlists, key = { it.id }) { pl ->
                             val isSelected = pl.id == selectedPlaylistId
-                            val shape = RoundedCornerShape(14.dp)
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(shape)
-                                    .background(
-                                        if (isSelected) Rose.copy(alpha = 0.14f)
-                                        else MaterialTheme.colorScheme.surface,
-                                    )
-                                    .border(
-                                        0.5.dp,
-                                        if (isSelected) Rose.copy(alpha = 0.35f)
-                                        else MaterialTheme.colorScheme.outlineVariant,
-                                        shape,
-                                    )
-                                    .clickable {
-                                        onSelect(pl)
-                                        close()
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            WhispCardRow(
+                                radius = 14.dp,
+                                color =
+                                    if (isSelected) Rose.copy(alpha = 0.14f)
+                                    else MaterialTheme.colorScheme.surface,
+                                border =
+                                    if (isSelected) Rose.copy(alpha = 0.35f)
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                onClick = {
+                                    onSelect(pl)
+                                    close()
+                                },
                             ) {
                                 Icon(
                                     WhispIcons.AutoMirrored.Outlined.QueueMusic,
@@ -509,10 +432,7 @@ internal fun AsmrPlaylistPickerSheet(
                                     )
                                     Text(
                                         "${pl.worksCount} 部作品",
-                                        style =
-                                            MaterialTheme.typography.bodySmall.merge(
-                                                TabularNumeralStyle,
-                                            ),
+                                        style = MaterialTheme.typography.bodySmall.tnum,
                                         color = Muted,
                                     )
                                 }
@@ -527,7 +447,6 @@ internal fun AsmrPlaylistPickerSheet(
                             }
                         }
                     }
-                }
             }
             Spacer(Modifier.height(12.dp))
         }

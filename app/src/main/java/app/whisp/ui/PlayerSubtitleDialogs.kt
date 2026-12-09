@@ -15,12 +15,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.whisp.data.*
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun SubtitleActionSheet(
@@ -35,20 +37,18 @@ internal fun SubtitleActionSheet(
     onDismiss: () -> Unit,
 ) {
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
-        Column(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-                .padding(16.dp),
+        WhispCard(
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            radius = 16.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            padding = PaddingValues(16.dp),
+            spacing = 6.dp,
         ) {
             Text(
                 clock(cue.startMs),
-                style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.labelMedium.tnum,
                 color = Rose,
             )
-            Spacer(Modifier.height(6.dp))
             Text(
                 cue.text,
                 color = Cream,
@@ -58,51 +58,18 @@ internal fun SubtitleActionSheet(
             )
         }
         Spacer(Modifier.height(6.dp))
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.PlayArrow,
-            title = "从这里播放",
-            enabled = canSeek,
-            onClick = {
-                onPlayFromHere()
+        @Composable
+        fun row(icon: ImageVector, title: String, enabled: Boolean = true, action: () -> Unit) {
+            WhispSheetRow(icon = icon, title = title, enabled = enabled) {
+                action()
                 dismiss()
-            },
-        )
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.BookmarkAdd,
-            title = "保存这句",
-            onClick = {
-                onSaveCue()
-                dismiss()
-            },
-        )
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.Flag,
-            title = "设为 A–B 起点",
-            enabled = canSeek,
-            onClick = {
-                onMarkLoopStart()
-                dismiss()
-            },
-        )
-        if (onLoopCue != null) {
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.RepeatOne,
-                title = "单句循环",
-                enabled = canSeek,
-                onClick = {
-                    onLoopCue()
-                    dismiss()
-                },
-            )
+            }
         }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.ContentCopy,
-            title = "复制台词",
-            onClick = {
-                onCopyCue()
-                dismiss()
-            },
-        )
+        row(WhispIcons.Outlined.PlayArrow, "从这里播放", canSeek, onPlayFromHere)
+        row(WhispIcons.Outlined.BookmarkAdd, "保存这句", action = onSaveCue)
+        row(WhispIcons.Outlined.Flag, "设为 A–B 起点", canSeek, onMarkLoopStart)
+        onLoopCue?.let { row(WhispIcons.Outlined.RepeatOne, "单句循环", canSeek, it) }
+        row(WhispIcons.Outlined.ContentCopy, "复制台词", action = onCopyCue)
         Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
@@ -155,55 +122,7 @@ internal fun LiveSubtitleTuneOverlay(
             }
             TextButton(onClick = onClose) { Text("完成", fontWeight = FontWeight.SemiBold) }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("本曲偏移", style = MaterialTheme.typography.labelLarge, color = Muted)
-                Text(
-                    "${trackOffsetMs} ms",
-                    style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-                    color = if (trackOffsetMs != 0L) Rose else Muted,
-                )
-            }
-            OutlinedButton(
-                onClick = {
-                    haptics.tick()
-                    onTrackOffsetChange(trackOffsetMs - 250L)
-                },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    "−250",
-                    style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                )
-            }
-            if (trackOffsetMs != 0L) {
-                TextButton(
-                    onClick = {
-                        haptics.tick()
-                        onTrackOffsetChange(0L)
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Text("归零")
-                }
-            }
-            OutlinedButton(
-                onClick = {
-                    haptics.tick()
-                    onTrackOffsetChange(trackOffsetMs + 250L)
-                },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    "+250",
-                    style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                )
-            }
-        }
+        SubtitleOffsetStepper(trackOffsetMs, onTrackOffsetChange, label = "本曲偏移")
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "字号",
@@ -212,18 +131,13 @@ internal fun LiveSubtitleTuneOverlay(
                 modifier = Modifier.width(44.dp),
             )
             Box(Modifier.weight(1f)) {
-                SyncedSlider(
-                    settings.subtitleSize.toFloat(),
-                    16f..30f,
-                    steps = 13,
-                    onValueChange = { value ->
-                        onUpdateSettings { it.copy(subtitleSize = value.roundToInt()) }
-                    },
-                )
+                SyncedSlider(settings.subtitleSize.toFloat(), 16f..30f, steps = 13) { value ->
+                    onUpdateSettings { it.copy(subtitleSize = value.roundToInt()) }
+                }
             }
             Text(
                 "${settings.subtitleSize}sp",
-                style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.labelMedium.tnum,
                 color = Rose,
                 modifier = Modifier.padding(start = 8.dp),
             )
@@ -362,6 +276,8 @@ internal fun SubtitlePickerSheet(
     }
 }
 
+private val SearchScopeOptions = listOf(false to "当前曲目", true to "整部作品")
+
 @Composable
 internal fun SubtitleSearchSheet(
     cues: List<DisplayCue>,
@@ -387,19 +303,14 @@ internal fun SubtitleSearchSheet(
                 }
         }
     LaunchedEffect(searchAllTracks, query, onSearchWork) {
-        if (!searchAllTracks || onSearchWork == null) {
-            workMatches = emptyList()
-            searchingWork = false
-            return@LaunchedEffect
-        }
         val q = query.trim()
-        if (q.isEmpty()) {
+        if (!searchAllTracks || onSearchWork == null || q.isEmpty()) {
             workMatches = emptyList()
             searchingWork = false
             return@LaunchedEffect
         }
         searchingWork = true
-        kotlinx.coroutines.delay(220L)
+        delay(220L)
         workMatches = runCatching { onSearchWork(q) }.getOrDefault(emptyList())
         searchingWork = false
     }
@@ -417,24 +328,14 @@ internal fun SubtitleSearchSheet(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
             if (onSearchWork != null && onJumpTrack != null) {
-                SingleChoiceSegmentedButtonRow(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                ) {
-                    SegmentedButton(
-                        selected = !searchAllTracks,
-                        onClick = { searchAllTracks = false },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    ) {
-                        Text("当前曲目")
-                    }
-                    SegmentedButton(
-                        selected = searchAllTracks,
-                        onClick = { searchAllTracks = true },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    ) {
-                        Text("整部作品")
-                    }
-                }
+                WhispSegmentedRow(
+                    options = SearchScopeOptions,
+                    selected = SearchScopeOptions.first { it.first == searchAllTracks },
+                    onSelect = { (all, _) -> searchAllTracks = all },
+                    label = { it.second },
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    tickHaptic = false,
+                )
             }
             WhispSearchBar(
                 value = query,
@@ -442,33 +343,27 @@ internal fun SubtitleSearchSheet(
                 placeholder = if (searchAllTracks) "输入关键词搜索整部作品字幕" else "输入台词关键词",
                 modifier = Modifier.padding(vertical = 6.dp),
             )
+            @Composable
+            fun EmptyMessage(text: String) {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Muted,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
+                )
+            }
             if (searchAllTracks) {
                 when {
-                    query.isBlank() ->
-                        Text(
-                            "输入关键词即可跨曲检索整部作品的字幕",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Muted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
-                        )
+                    query.isBlank() -> EmptyMessage("输入关键词即可跨曲检索整部作品的字幕")
                     searchingWork ->
-                        Box(
-                            Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), Alignment.Center) {
                             CircularProgressIndicator(
                                 Modifier.size(24.dp),
                                 color = Rose,
                                 strokeWidth = 2.dp,
                             )
                         }
-                    workMatches.isEmpty() ->
-                        Text(
-                            "整部作品中未找到匹配台词",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Muted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
-                        )
+                    workMatches.isEmpty() -> EmptyMessage("整部作品中未找到匹配台词")
                     else ->
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                             items(
@@ -478,101 +373,90 @@ internal fun SubtitleSearchSheet(
                                 },
                             ) { idx ->
                                 val hit = workMatches[idx]
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            haptics.tick()
-                                            onJumpTrack?.invoke(hit.track, hit.cue)
-                                            dismiss()
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.Top,
+                                SubtitleHitRow(
+                                    timeMs = hit.cue.startMs,
+                                    primaryText = hit.cue.text,
+                                    eyebrow = hit.track.title,
                                 ) {
-                                    Text(
-                                        clock(hit.cue.startMs),
-                                        style =
-                                            MaterialTheme.typography.labelMedium.merge(
-                                                TabularNumeralStyle,
-                                            ),
-                                        color = Rose,
-                                        modifier = Modifier.width(58.dp).padding(top = 2.dp),
-                                    )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            hit.track.title,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            hit.cue.text,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = Cream,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 2.dp),
-                                        )
-                                    }
+                                    haptics.tick()
+                                    onJumpTrack?.invoke(hit.track, hit.cue)
+                                    dismiss()
                                 }
                             }
                         }
                 }
             } else if (matches.isEmpty()) {
-                Text(
-                    "未找到匹配台词",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Muted,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
-                )
+                EmptyMessage("未找到匹配台词")
             } else {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                     items(matches.size, key = { "${matches[it].startMs}_$it" }) { idx ->
                         val item = matches[idx]
-                        val displayTime = (item.startMs + offsetMs).coerceAtLeast(0L)
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    haptics.tick()
-                                    onJump(item.toCue())
-                                    dismiss()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.Top,
+                        SubtitleHitRow(
+                            timeMs = (item.startMs + offsetMs).coerceAtLeast(0L),
+                            primaryText = item.text,
+                            secondaryText = item.secondaryText,
                         ) {
-                            Text(
-                                clock(displayTime),
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                                color = Rose,
-                                modifier = Modifier.width(58.dp).padding(top = 2.dp),
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    item.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Cream,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                item.secondaryText?.let { sub ->
-                                    Text(
-                                        sub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Muted,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
-                            }
+                            haptics.tick()
+                            onJump(item.toCue())
+                            dismiss()
                         }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SubtitleHitRow(
+    timeMs: Long,
+    primaryText: String,
+    eyebrow: String? = null,
+    secondaryText: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            clock(timeMs),
+            style = MaterialTheme.typography.labelMedium.tnum,
+            color = Rose,
+            modifier = Modifier.width(58.dp).padding(top = 2.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            eyebrow?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                primaryText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Cream,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (eyebrow != null) Modifier.padding(top = 2.dp) else Modifier,
+            )
+            secondaryText?.let { sub ->
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
     }
 }

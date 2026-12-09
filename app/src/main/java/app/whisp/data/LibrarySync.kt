@@ -139,19 +139,12 @@ class LibrarySync(
                 val incomingIds = indexed.works.mapTo(HashSet()) { it.id }
                 val allWorkIds = (existingSourceWorks.map { it.id } + incomingIds).distinct()
                 val existingWorksById =
-                    allWorkIds
-                        .chunked(500)
-                        .flatMap { library.dao.worksByIds(it) }
-                        .associateBy { it.id }
+                    chunkedQuery(allWorkIds) { library.dao.worksByIds(it) }.associateBy { it.id }
                 val existingTracksByWork =
-                    allWorkIds
-                        .chunked(500)
-                        .flatMap { library.dao.tracksForWorks(it) }
+                    chunkedQuery(allWorkIds) { library.dao.tracksForWorks(it) }
                         .groupBy { it.workId }
                 val existingAttachmentsByWork =
-                    allWorkIds
-                        .chunked(500)
-                        .flatMap { library.dao.attachmentsForWorks(it) }
+                    chunkedQuery(allWorkIds) { library.dao.attachmentsForWorks(it) }
                         .groupBy { it.workId }
                 val tracksByWork = indexed.tracks.groupBy { it.workId }
                 val attachmentsByWork = indexed.attachments.groupBy { it.workId }
@@ -496,69 +489,59 @@ class LibrarySync(
     internal var officialMirrorCandidates: List<String> = AsmrOneClient.MIRROR_PRESETS
 
     private fun isRetriableAsmrMirrorError(error: Throwable): Boolean {
-        if (error is CancellationException || error is AsmrAuthRequiredException) return false
-        var cur: Throwable? = error
-        var depth = 0
-        while (cur != null && depth++ < 6) {
-            if (cur is AsmrAuthRequiredException) return false
-            if (
-                cur is java.net.SocketTimeoutException ||
-                    cur is java.net.UnknownHostException ||
-                    cur is java.net.ConnectException ||
-                    cur is javax.net.ssl.SSLException
-            ) {
-                return true
-            }
-            if (
-                cur is OnlineHttpException &&
-                    cur.code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 525, 526)
-            ) {
-                return true
-            }
-            cur = cur.cause
+        if (error is CancellationException) return false
+        val chain = generateSequence(error) { it.cause }.take(6).toList()
+        if (chain.any { it is AsmrAuthRequiredException }) return false
+        return chain.any {
+            it is java.net.SocketTimeoutException ||
+                it is java.net.UnknownHostException ||
+                it is java.net.ConnectException ||
+                it is javax.net.ssl.SSLException ||
+                (it is OnlineHttpException &&
+                    it.code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 525, 526))
         }
-        return false
     }
 
     private suspend fun <T> withAsmrMirrorFallback(
         sourceId: String,
         block: suspend (SourceEntity, AsmrOneClient) -> T,
-    ): T {
-        val source = library.dao.source(sourceId) ?: error("来源已移除")
-        require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
-        return try {
-            block(source, sources.asmrClient(source))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val currentUrl = source.root.toHttpUrlOrNull()
-            val normalizedCurrent = currentUrl?.let {
-                AsmrOneClient.normalizeRootUrl(it.toString()).toString()
-            }
-            val customTestPool = officialMirrorCandidates !== AsmrOneClient.MIRROR_PRESETS
-            val eligibleCluster =
-                currentUrl != null &&
-                    (AsmrOneClient.isOfficialMirrorHost(currentUrl.host) ||
-                        (customTestPool && normalizedCurrent in officialMirrorCandidates))
-            if (!eligibleCluster || !isRetriableAsmrMirrorError(e)) throw e
-            val candidates = officialMirrorCandidates.filter {
-                it.trim().trimEnd('/') != source.root.trim().trimEnd('/')
-            }
-            val fastest =
-                AsmrOneClient.probeMirrors(sources.onlineHttp, candidates, timeoutMs = 4_000L)
-                    .firstOrNull { it.reachable } ?: throw e
-            if (customTestPool) {
-                library.dao.source(sourceId)?.let { latest ->
-                    library.dao.putSource(latest.copy(root = fastest.root, error = null))
+    ): T =
+        withContext(Dispatchers.IO) {
+            val source = library.dao.source(sourceId) ?: error("来源已移除")
+            require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+            try {
+                block(source, sources.asmrClient(source))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val currentUrl = source.root.toHttpUrlOrNull()
+                val normalizedCurrent = currentUrl?.let {
+                    AsmrOneClient.normalizeRootUrl(it.toString()).toString()
                 }
-            } else {
-                library.switchAsmrMirror(sourceId, fastest.root)
+                val customTestPool = officialMirrorCandidates !== AsmrOneClient.MIRROR_PRESETS
+                val eligibleCluster =
+                    currentUrl != null &&
+                        (AsmrOneClient.isOfficialMirrorHost(currentUrl.host) ||
+                            (customTestPool && normalizedCurrent in officialMirrorCandidates))
+                if (!eligibleCluster || !isRetriableAsmrMirrorError(e)) throw e
+                val candidates = officialMirrorCandidates.filter {
+                    it.trim().trimEnd('/') != source.root.trim().trimEnd('/')
+                }
+                val fastest =
+                    AsmrOneClient.probeMirrors(sources.onlineHttp, candidates, timeoutMs = 4_000L)
+                        .firstOrNull { it.reachable } ?: throw e
+                if (customTestPool) {
+                    library.dao.source(sourceId)?.let { latest ->
+                        library.dao.putSource(latest.copy(root = fastest.root, error = null))
+                    }
+                } else {
+                    library.switchAsmrMirror(sourceId, fastest.root)
+                }
+                messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
+                val refreshed = library.dao.source(sourceId) ?: error("来源已移除")
+                block(refreshed, sources.asmrClient(refreshed))
             }
-            messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
-            val refreshed = library.dao.source(sourceId) ?: error("来源已移除")
-            block(refreshed, sources.asmrClient(refreshed))
         }
-    }
 
     suspend fun asmrPage(query: AsmrQuery, page: Int): AsmrPage =
         withAsmrMirrorFallback(query.sourceId) { _, client ->
@@ -588,13 +571,8 @@ class LibrarySync(
             }
         }
 
-    suspend fun asmrWork(sourceId: String, id: Long): AsmrWork =
-        withAsmrMirrorFallback(sourceId) { _, client -> client.work(id) }
-
     suspend fun asmrWorkReviewState(sourceId: String, workId: Long): AsmrReviewState =
-        withContext(Dispatchers.IO) {
-            withAsmrMirrorFallback(sourceId) { _, client -> client.workReviewState(workId) }
-        }
+        withAsmrMirrorFallback(sourceId) { _, client -> client.workReviewState(workId) }
 
     suspend fun submitAsmrReview(
         sourceId: String,
@@ -604,47 +582,39 @@ class LibrarySync(
         reviewText: String?,
         previousRating: Int? = null,
         previousReviewText: String? = null,
-    ): AsmrReviewState =
-        withContext(Dispatchers.IO) {
-            withAsmrMirrorFallback(sourceId) { src, client ->
-                client.submitReview(
-                    workId = workId,
-                    progress = progress,
-                    rating = rating,
-                    reviewText = reviewText,
-                    previousRating = previousRating,
-                    previousReviewText = previousReviewText,
-                    userName = src.username,
-                )
-            }
-            val cleanProgress = progress?.trim()?.takeIf { it in AsmrReviewProgress.VALID }
-            val cleanRating = rating?.takeIf { it in 1..5 }
-            val cleanText = reviewText?.trim().orEmpty()
-            AsmrReviewState(progress = cleanProgress, rating = cleanRating, reviewText = cleanText)
+    ): AsmrReviewState {
+        withAsmrMirrorFallback(sourceId) { src, client ->
+            client.submitReview(
+                workId = workId,
+                progress = progress,
+                rating = rating,
+                reviewText = reviewText,
+                previousRating = previousRating,
+                previousReviewText = previousReviewText,
+                userName = src.username,
+            )
         }
+        return AsmrReviewState(
+            progress = progress?.trim()?.takeIf { it in AsmrReviewProgress.VALID },
+            rating = rating?.takeIf { it in 1..5 },
+            reviewText = reviewText?.trim().orEmpty(),
+        )
+    }
 
     suspend fun deleteAsmrReview(sourceId: String, workId: Long) =
-        withContext(Dispatchers.IO) {
-            withAsmrMirrorFallback(sourceId) { _, client -> client.deleteReview(workId) }
-        }
+        withAsmrMirrorFallback(sourceId) { _, client -> client.deleteReview(workId) }
 
     suspend fun asmrPlaylists(sourceId: String): List<AsmrPlaylist> =
-        withContext(Dispatchers.IO) {
-            withAsmrMirrorFallback(sourceId) { _, client -> client.allPlaylists() }
-        }
+        withAsmrMirrorFallback(sourceId) { _, client -> client.allPlaylists() }
 
     suspend fun addWorkToAsmrPlaylist(sourceId: String, playlistId: String, rjCode: String) =
-        withContext(Dispatchers.IO) {
-            withAsmrMirrorFallback(sourceId) { _, client ->
-                client.addWorksToRemotePlaylist(playlistId, listOf(rjCode))
-            }
+        withAsmrMirrorFallback(sourceId) { _, client ->
+            client.addWorksToRemotePlaylist(playlistId, listOf(rjCode))
         }
 
     suspend fun removeWorkFromAsmrPlaylist(sourceId: String, playlistId: String, workId: Long) =
-        withContext(Dispatchers.IO) {
-            withAsmrMirrorFallback(sourceId) { _, client ->
-                client.removeWorksFromRemotePlaylist(playlistId, listOf(workId))
-            }
+        withAsmrMirrorFallback(sourceId) { _, client ->
+            client.removeWorksFromRemotePlaylist(playlistId, listOf(workId))
         }
 
     suspend fun previewAsmrWork(
@@ -819,10 +789,7 @@ class LibrarySync(
             val affectedWorks = library.dao.sourceWorks(id)
             val affectedIds = affectedWorks.mapTo(LinkedHashSet()) { it.id }
             val tracksByWork =
-                affectedIds
-                    .chunked(500)
-                    .flatMap { library.dao.tracksForWorks(it) }
-                    .groupBy { it.workId }
+                chunkedQuery(affectedIds) { library.dao.tracksForWorks(it) }.groupBy { it.workId }
             val completedDownloads = media.snapshotCompletedDownloads()
             val tracksToDetach = mutableSetOf<String>()
             for (workId in affectedIds) {
@@ -847,16 +814,12 @@ class LibrarySync(
                     val currentCompleted = media.snapshotCompletedDownloads()
                     val currentSourceWorks = library.dao.sourceWorks(id)
                     val allIds = (affectedIds + currentSourceWorks.map { it.id }).distinct()
-                    val latestWorks = allIds.chunked(500).flatMap { library.dao.worksByIds(it) }
+                    val latestWorks = chunkedQuery(allIds) { library.dao.worksByIds(it) }
                     val latestTracks =
-                        allIds
-                            .chunked(500)
-                            .flatMap { library.dao.tracksForWorks(it) }
+                        chunkedQuery(allIds) { library.dao.tracksForWorks(it) }
                             .groupBy { it.workId }
                     val latestAttachments =
-                        allIds
-                            .chunked(500)
-                            .flatMap { library.dao.attachmentsForWorks(it) }
+                        chunkedQuery(allIds) { library.dao.attachmentsForWorks(it) }
                             .groupBy { it.workId }
                     for (work in latestWorks) {
                         val workTracks = latestTracks[work.id].orEmpty()
@@ -1033,13 +996,7 @@ class LibrarySync(
         plan.staleAttachments.chunked(500).forEach { library.dao.deleteAttachments(it) }
         library.dao.putAttachments(plan.attachments)
         metadata?.let { fresh ->
-            val previous = decodeDlsiteDetails(library.dao.dlsiteMetadata(freshWork.id)?.snapshot)
-            val merged = fresh.preserving(previous)
-            library.dao.putDlsiteMetadata(DlsiteMetadataEntity(freshWork.id, merged.encode()))
-            val searchMeta = buildSearchMetadata(merged)
-            if (searchMeta != plan.work.searchMetadata) {
-                library.dao.updateWorkSearchMetadata(freshWork.id, searchMeta)
-            }
+            library.saveDlsiteDetailsInTx(freshWork.id, fresh, plan.work.searchMetadata)
         }
         return plan.obsoleteTracks
     }

@@ -24,8 +24,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.BufferedSink
@@ -78,7 +76,6 @@ class WhispImages(
     private val sources: SourceRegistry,
     private val offlineDir: File,
     private val customArtworkDir: File,
-    private val readAsset: suspend (String, Int) -> ByteArray,
     private val streamAsset: suspend (String, BufferedSink, Int) -> Long,
     private val streamingCacheBytes: () -> Long,
     private val downloadCacheBytes: () -> Long,
@@ -87,28 +84,7 @@ class WhispImages(
     val cacheEpoch = MutableStateFlow(0)
 
     private val thumbnailCache = LruCache<String, ByteArray>(32)
-
-    private class FetchLockEntry {
-        val mutex = Mutex()
-        var waiters = 0
-    }
-
-    private val fetchLocks = mutableMapOf<String, FetchLockEntry>()
-
-    private suspend fun <T> withFetchLock(key: String, block: suspend () -> T): T {
-        val entry =
-            synchronized(fetchLocks) {
-                fetchLocks.getOrPut(key) { FetchLockEntry() }.also { it.waiters++ }
-            }
-        return try {
-            entry.mutex.withLock { block() }
-        } finally {
-            synchronized(fetchLocks) {
-                entry.waiters--
-                if (entry.waiters == 0 && fetchLocks[key] === entry) fetchLocks.remove(key)
-            }
-        }
-    }
+    private val fetchLocks = KeyedMutex<String>()
 
     val diskCache: DiskCache by lazy {
         DiskCache.Builder()
@@ -271,28 +247,22 @@ class WhispImages(
                 fetch(data)
             }
 
-        private suspend fun fetch(data: WhispImage): FetchResult {
+        private fun existingFetch(data: WhispImage): SourceFetchResult? =
             durableFile(data.id)?.let { file ->
-                return SourceFetchResult(
+                SourceFetchResult(
                     source = ImageSource(file = file.toOkioPath(), fileSystem = FileSystem.SYSTEM),
                     mimeType = null,
                     dataSource = DataSource.DISK,
                 )
-            }
-            openCached(data.diskKey)?.let {
+            } ?: openCached(data.diskKey)
+
+        private suspend fun fetch(data: WhispImage): FetchResult {
+            existingFetch(data)?.let {
                 return it
             }
-            return withFetchLock(data.diskKey) {
-                durableFile(data.id)?.let { file ->
-                    return@withFetchLock SourceFetchResult(
-                        source =
-                            ImageSource(file = file.toOkioPath(), fileSystem = FileSystem.SYSTEM),
-                        mimeType = null,
-                        dataSource = DataSource.DISK,
-                    )
-                }
-                openCached(data.diskKey)?.let {
-                    return@withFetchLock it
+            return fetchLocks.withLock(data.diskKey) {
+                existingFetch(data)?.let {
+                    return@withLock it
                 }
                 val editor = diskCache.openEditor(data.diskKey)
                 if (editor != null) {
@@ -312,51 +282,39 @@ class WhispImages(
                         }
                     if (snapshot != null) {
                         storageChanged()
-                        return@withFetchLock SourceFetchResult(
-                            source =
-                                ImageSource(
-                                    file = snapshot.data,
-                                    fileSystem = diskCache.fileSystem,
-                                    diskCacheKey = data.diskKey,
-                                    closeable = snapshot,
-                                ),
-                            mimeType = null,
-                            dataSource = DataSource.NETWORK,
-                        )
+                        return@withLock snapshotResult(data.diskKey, snapshot, DataSource.NETWORK)
                     }
                 }
-                val bytes =
-                    when (data) {
-                        is WhispImage.Official ->
-                            sources.fetchDlsiteBytes(data.url, 16 * 1024 * 1024)
-                        is WhispImage.Catalog ->
-                            sources.fetchCatalogBytes(data.url, data.sourceId, 16 * 1024 * 1024)
-                        is WhispImage.Asset -> readAsset(data.id, 64 * 1024 * 1024)
-                    }
-                if (bytes.isEmpty()) throw IOException("图片不可读")
+                val buffer = Buffer()
+                val written = streamDataToSink(data, buffer)
+                if (written <= 0L) throw IOException("图片不可读")
                 SourceFetchResult(
-                    source =
-                        ImageSource(source = Buffer().write(bytes), fileSystem = FileSystem.SYSTEM),
+                    source = ImageSource(source = buffer, fileSystem = FileSystem.SYSTEM),
                     mimeType = null,
                     dataSource = DataSource.NETWORK,
                 )
             }
         }
 
+        private fun snapshotResult(
+            diskKey: String,
+            snapshot: DiskCache.Snapshot,
+            source: DataSource,
+        ): SourceFetchResult =
+            SourceFetchResult(
+                source =
+                    ImageSource(
+                        file = snapshot.data,
+                        fileSystem = diskCache.fileSystem,
+                        diskCacheKey = diskKey,
+                        closeable = snapshot,
+                    ),
+                mimeType = null,
+                dataSource = source,
+            )
+
         private fun openCached(diskKey: String): SourceFetchResult? =
-            diskCache.openSnapshot(diskKey)?.let { snapshot ->
-                SourceFetchResult(
-                    source =
-                        ImageSource(
-                            file = snapshot.data,
-                            fileSystem = diskCache.fileSystem,
-                            diskCacheKey = diskKey,
-                            closeable = snapshot,
-                        ),
-                    mimeType = null,
-                    dataSource = DataSource.DISK,
-                )
-            }
+            diskCache.openSnapshot(diskKey)?.let { snapshotResult(diskKey, it, DataSource.DISK) }
 
         private suspend fun streamDataToSink(data: WhispImage, sink: BufferedSink): Long =
             when (data) {

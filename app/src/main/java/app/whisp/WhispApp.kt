@@ -107,7 +107,6 @@ class AppGraph(val context: Context) {
             sources = sources,
             offlineDir = offlineDir,
             customArtworkDir = customArtworkDir,
-            readAsset = { id, limit -> library.readAsset(id, limit) },
             streamAsset = { id, sink, limit -> library.streamAssetToSink(id, sink, limit) },
             streamingCacheBytes = { media.streamingCache.cacheSpace },
             downloadCacheBytes = { media.downloadCache.cacheSpace },

@@ -25,64 +25,60 @@ class WhispWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_TOGGLE_PLAY = "app.whisp.widget.TOGGLE_PLAY"
         const val ACTION_EXTEND_TIMER = "app.whisp.widget.EXTEND_TIMER"
+        private const val PI_FLAGS =
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
         fun requestUpdate(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids =
                 manager.getAppWidgetIds(ComponentName(context, WhispWidgetProvider::class.java))
-            if (ids.isEmpty()) return
-            updateWidgetsAsync(context, manager, ids)
+            if (ids.isNotEmpty()) updateWidgetsAsync(context, manager, ids)
         }
+
+        private fun broadcastIntent(context: Context, requestCode: Int, action: String) =
+            PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                Intent(context, WhispWidgetProvider::class.java).setAction(action),
+                PI_FLAGS,
+            )
 
         private fun updateWidgetsAsync(
             context: Context,
             manager: AppWidgetManager,
             appWidgetIds: IntArray,
         ) {
-            val app = context.applicationContext as? WhispApp ?: return
-            val graph = app.graph
+            val graph = (context.applicationContext as? WhispApp)?.graph ?: return
             graph.scope.launch {
                 val settings = graph.settings.settings.value
                 val state = graph.playback.state.value
                 val privateMode = settings.hideArtwork || settings.appLockEnabled
                 val remaining = SleepTimer.remainingMinutes(state.timerEnd)
-
-                val (title, subtitle) =
-                    if (privateMode) {
-                        val t = if (state.playWhenReady) "正在收听" else "Whisp"
-                        val s =
-                            when {
-                                remaining > 0 -> "助眠定时剩余约 $remaining 分钟"
-                                state.timerStopAfterTrack -> "播完当前曲目后停止"
-                                state.playWhenReady -> "点击控制播放"
-                                else -> "轻触继续收听"
-                            }
-                        t to s
-                    } else {
-                        val resolved =
-                            withContext(Dispatchers.IO) {
-                                val activeTrack = state.trackId?.let { graph.library.dao.track(it) }
-                                val work =
-                                    activeTrack?.let { graph.library.dao.work(it.workId) }
-                                        ?: graph.library.dao.latestProgress()?.let {
-                                            graph.library.dao.work(it.workId)
-                                        }
-                                work?.let {
+                val resolved =
+                    if (privateMode) null
+                    else
+                        withContext(Dispatchers.IO) {
+                            val workId =
+                                state.trackId?.let { graph.library.dao.track(it)?.workId }
+                                    ?: graph.library.dao.latestProgress()?.workId
+                            workId
+                                ?.let { graph.library.dao.work(it) }
+                                ?.let {
                                     shortTitle(it.title).ifBlank { it.title } to it.artist
                                 }
-                            }
-                        val t = resolved?.first ?: "Whisp"
-                        val s =
-                            when {
-                                remaining > 0 -> "助眠剩余约 $remaining 分钟"
-                                state.timerStopAfterTrack -> "播完当前曲目后停止"
-                                !resolved?.second.isNullOrBlank() -> resolved.second
-                                state.playWhenReady -> "正在播放"
-                                else -> "轻触继续收听"
-                            }
-                        t to s
+                        }
+                val title =
+                    if (privateMode) if (state.playWhenReady) "正在收听" else "Whisp"
+                    else resolved?.first ?: "Whisp"
+                val subtitle =
+                    when {
+                        remaining > 0 ->
+                            if (privateMode) "助眠定时剩余约 $remaining 分钟" else "助眠剩余约 $remaining 分钟"
+                        state.timerStopAfterTrack -> "播完当前曲目后停止"
+                        !privateMode && !resolved?.second.isNullOrBlank() -> resolved.second
+                        state.playWhenReady -> if (privateMode) "点击控制播放" else "正在播放"
+                        else -> "轻触继续收听"
                     }
-
                 val openPending =
                     PendingIntent.getActivity(
                         context,
@@ -92,24 +88,10 @@ class WhispWidgetProvider : AppWidgetProvider() {
                             .addFlags(
                                 Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
                             ),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        PI_FLAGS,
                     )
-                val togglePending =
-                    PendingIntent.getBroadcast(
-                        context,
-                        202,
-                        Intent(context, WhispWidgetProvider::class.java)
-                            .setAction(ACTION_TOGGLE_PLAY),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
-                val timerPending =
-                    PendingIntent.getBroadcast(
-                        context,
-                        203,
-                        Intent(context, WhispWidgetProvider::class.java)
-                            .setAction(ACTION_EXTEND_TIMER),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
+                val togglePending = broadcastIntent(context, 202, ACTION_TOGGLE_PLAY)
+                val timerPending = broadcastIntent(context, 203, ACTION_EXTEND_TIMER)
 
                 withContext(Dispatchers.Main.immediate) {
                     appWidgetIds.forEach { widgetId ->
@@ -144,17 +126,16 @@ class WhispWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        val app = context.applicationContext as? WhispApp ?: return
+        val graph = (context.applicationContext as? WhispApp)?.graph ?: return
         when (intent.action) {
             ACTION_TOGGLE_PLAY -> {
-                app.graph.playback.togglePlayFromSystem()
+                graph.playback.togglePlayFromSystem()
                 requestUpdate(context)
             }
             ACTION_EXTEND_TIMER -> {
-                val state = app.graph.playback.state.value
-                val remaining = SleepTimer.remainingMinutes(state.timerEnd)
-                if (remaining > 0) app.graph.playback.extendTimer(15)
-                else app.graph.playback.startSleepTimerFromSystem(30)
+                val remaining = SleepTimer.remainingMinutes(graph.playback.state.value.timerEnd)
+                if (remaining > 0) graph.playback.extendTimer(15)
+                else graph.playback.startSleepTimerFromSystem(30)
                 requestUpdate(context)
             }
         }

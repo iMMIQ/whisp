@@ -82,59 +82,17 @@ internal fun LibraryLayoutSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val haptics = rememberWhispHaptics()
-    WhispSheet(onDismissRequest = onDismiss) { dismiss ->
-        Text(
-            "作品布局",
-            style = MaterialTheme.typography.headlineSmall,
-            color = Cream,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-        )
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            libraryLayoutOptions.forEach { option ->
-                val isSelected = selected == option.value
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable {
-                            haptics.tick()
-                            onSelect(option.value)
-                            dismiss()
-                        }
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        libraryLayoutIcon(option.value),
-                        null,
-                        tint = if (isSelected) Rose else Muted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                        Text(
-                            option.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (isSelected) Rose else Cream,
-                        )
-                        Text(
-                            option.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Muted,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    if (isSelected) {
-                        Icon(
-                            WhispIcons.Outlined.Check,
-                            null,
-                            tint = Rose,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
+    WhispSelectionSheet(
+        title = "作品布局",
+        options = libraryLayoutOptions,
+        selected =
+            libraryLayoutOptions.firstOrNull { it.value == selected } ?: libraryLayoutOptions[0],
+        label = { it.label },
+        subtitle = { it.subtitle },
+        icon = { libraryLayoutIcon(it.value) },
+        onSelect = { onSelect(it.value) },
+        onDismiss = onDismiss,
+    )
 }
 
 private val librarySortOptions =
@@ -223,6 +181,14 @@ internal fun LibraryPage(
             filterSubtitlesOnly ||
             filterArtist.isNotBlank() ||
             filterTag.isNotBlank()
+
+    fun clearFilters() {
+        filterSourceId = null
+        filterListen = ListenFilter.ALL
+        filterSubtitlesOnly = false
+        filterArtist = ""
+        filterTag = ""
+    }
 
     // Intercept system back for in-page series drilldown and search bar expansion.
     BackHandler(enabled = series != null) { series = null }
@@ -422,74 +388,31 @@ internal fun LibraryPage(
                 } else null,
         )
         AnimatedVisibility(visible = hasAdvancedFilter && tab != "歌单") {
-            LazyRow(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val activeChips = buildList {
                 filterSourceId?.let { srcId ->
                     val label = sourceList.firstOrNull { it.id == srcId }?.name ?: "指定来源"
-                    item(key = "chip-src") {
-                        InputChip(
-                            selected = true,
-                            onClick = { filterSourceId = null },
-                            label = { Text(label) },
-                            trailingIcon = {
-                                Icon(WhispIcons.Outlined.Close, null, Modifier.size(15.dp))
-                            },
-                        )
-                    }
+                    add(Triple("chip-src", label) { filterSourceId = null })
                 }
                 if (filterListen != ListenFilter.ALL) {
                     val label =
                         listenFilterOptions.firstOrNull { it.first == filterListen }?.second
                             ?: filterListen
-                    item(key = "chip-listen") {
-                        InputChip(
-                            selected = true,
-                            onClick = { filterListen = ListenFilter.ALL },
-                            label = { Text(label) },
-                            trailingIcon = {
-                                Icon(WhispIcons.Outlined.Close, null, Modifier.size(15.dp))
-                            },
-                        )
-                    }
+                    add(Triple("chip-listen", label) { filterListen = ListenFilter.ALL })
                 }
-                if (filterSubtitlesOnly) {
-                    item(key = "chip-sub") {
-                        InputChip(
-                            selected = true,
-                            onClick = { filterSubtitlesOnly = false },
-                            label = { Text("有字幕") },
-                            trailingIcon = {
-                                Icon(WhispIcons.Outlined.Close, null, Modifier.size(15.dp))
-                            },
-                        )
-                    }
-                }
-                if (filterArtist.isNotBlank()) {
-                    item(key = "chip-artist") {
-                        InputChip(
-                            selected = true,
-                            onClick = { filterArtist = "" },
-                            label = { Text("声优：$filterArtist") },
-                            trailingIcon = {
-                                Icon(WhispIcons.Outlined.Close, null, Modifier.size(15.dp))
-                            },
-                        )
-                    }
-                }
-                if (filterTag.isNotBlank()) {
-                    item(key = "chip-tag") {
-                        InputChip(
-                            selected = true,
-                            onClick = { filterTag = "" },
-                            label = { Text("标签：$filterTag") },
-                            trailingIcon = {
-                                Icon(WhispIcons.Outlined.Close, null, Modifier.size(15.dp))
-                            },
-                        )
-                    }
+                if (filterSubtitlesOnly)
+                    add(Triple("chip-sub", "有字幕") { filterSubtitlesOnly = false })
+                if (filterArtist.isNotBlank())
+                    add(Triple("chip-artist", "声优：$filterArtist") { filterArtist = "" })
+                if (filterTag.isNotBlank())
+                    add(Triple("chip-tag", "标签：$filterTag") { filterTag = "" })
+            }
+            LazyRow(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(activeChips, key = { it.first }) { (_, label, clear) ->
+                    RemovableFilterChip(label = label, onRemove = clear)
                 }
             }
         }
@@ -563,17 +486,7 @@ internal fun LibraryPage(
                                 subtitle = "尝试调整筛选条件或更换关键词、声优、标签与编号",
                             ) {
                                 if (hasAdvancedFilter) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            filterSourceId = null
-                                            filterListen = ListenFilter.ALL
-                                            filterSubtitlesOnly = false
-                                            filterArtist = ""
-                                            filterTag = ""
-                                        },
-                                    ) {
-                                        Text("清除筛选")
-                                    }
+                                    FilledTonalButton(onClick = ::clearFilters) { Text("清除筛选") }
                                 }
                             }
                         tab == "收藏" ->
@@ -649,37 +562,20 @@ internal fun LibraryPage(
     }
 
     if (creatingPlaylist) {
-        AlertDialog(
-            onDismissRequest = { creatingPlaylist = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("新建歌单", color = Cream) },
-            text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it.take(80) },
-                    label = { Text("歌单名称（如：睡前助眠）") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newPlaylistName.isNotBlank(),
-                    onClick = {
-                        val name = newPlaylistName.trim()
-                        creatingPlaylist = false
-                        scope.launch {
-                            runCatching { graph.library.createPlaylist(name) }
-                                .onFailure { graph.messages.tryEmit(it.message ?: "创建失败") }
-                        }
-                    },
-                ) {
-                    Text("创建", color = Rose)
+        WhispTextInputDialog(
+            title = "新建歌单",
+            value = newPlaylistName,
+            onValueChange = { newPlaylistName = it },
+            confirmLabel = "创建",
+            label = "歌单名称（如：睡前助眠）",
+            onConfirm = { name ->
+                creatingPlaylist = false
+                scope.launch {
+                    runCatching { graph.library.createPlaylist(name) }
+                        .onFailure { graph.messages.tryEmit(it.message ?: "创建失败") }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { creatingPlaylist = false }) { Text("取消") }
-            },
+            onDismiss = { creatingPlaylist = false },
         )
     }
 
@@ -712,17 +608,7 @@ internal fun LibraryPage(
                         modifier = Modifier.weight(1f),
                     )
                     if (hasAdvancedFilter) {
-                        TextButton(
-                            onClick = {
-                                filterSourceId = null
-                                filterListen = ListenFilter.ALL
-                                filterSubtitlesOnly = false
-                                filterArtist = ""
-                                filterTag = ""
-                            },
-                        ) {
-                            Text("重置")
-                        }
+                        TextButton(onClick = ::clearFilters) { Text("重置") }
                     }
                     TextButton(onClick = dismiss) { Text("完成", fontWeight = FontWeight.SemiBold) }
                 }
@@ -770,21 +656,15 @@ internal fun LibraryPage(
                     checked = filterSubtitlesOnly,
                     onCheckedChange = { filterSubtitlesOnly = it },
                 )
-                OutlinedTextField(
+                WhispTextField(
                     value = filterArtist,
                     onValueChange = { filterArtist = it.take(80) },
-                    label = { Text("声优 / 社团关键词") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    label = "声优 / 社团关键词",
                 )
-                OutlinedTextField(
+                WhispTextField(
                     value = filterTag,
                     onValueChange = { filterTag = it.take(80) },
-                    label = { Text("标签关键词（官方标签或个人标签）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    label = "标签关键词（官方标签或个人标签）",
                 )
                 Spacer(Modifier.height(8.dp))
             }
@@ -795,67 +675,31 @@ internal fun LibraryPage(
         LibraryLayoutSheet(
             selected = settings.libraryLayout,
             onSelect = { nextLayout ->
-                val previousLayout = settings.libraryLayout
-                val anchorIndex =
-                    if (previousLayout == LibraryLayout.LIST) activeWorksList.firstVisibleItemIndex
-                    else activeWorksGrid.firstVisibleItemIndex
-                scope.launch {
-                    if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
-                        activeWorksList.scrollToItem(anchorIndex)
-                    } else if (
-                        nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST
-                    ) {
-                        activeWorksGrid.scrollToItem(anchorIndex)
-                    }
-                    graph.settings.update { it.copy(libraryLayout = nextLayout) }
-                }
+                scope.switchLayoutPreservingScroll(
+                    graph,
+                    settings.libraryLayout,
+                    nextLayout,
+                    activeWorksList,
+                    activeWorksGrid,
+                )
             },
             onDismiss = { layoutSheet = false },
         )
     }
 
     if (sortSheet) {
-        WhispSheet(onDismissRequest = { sortSheet = false }) { dismiss ->
-            Text(
-                "排序方式",
-                style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            )
-            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                librarySortOptions.forEach { (key, label) ->
-                    val selected = settings.librarySort == key
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable {
-                                haptics.tick()
-                                scope.launch {
-                                    graph.settings.update { it.copy(librarySort = key) }
-                                }
-                                dismiss()
-                            }
-                            .padding(horizontal = 24.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (selected) Rose else Cream,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selected) {
-                            Icon(
-                                WhispIcons.Outlined.Check,
-                                null,
-                                tint = Rose,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-        }
+        WhispSelectionSheet(
+            title = "排序方式",
+            options = librarySortOptions,
+            selected =
+                librarySortOptions.firstOrNull { it.first == settings.librarySort }
+                    ?: librarySortOptions[0],
+            label = { it.second },
+            onSelect = { (key, _) ->
+                scope.launch { graph.settings.update { it.copy(librarySort = key) } }
+            },
+            onDismiss = { sortSheet = false },
+        )
     }
 }
 
@@ -901,15 +745,9 @@ private fun PlaylistTabContent(
             }
         }
         items(playlists, key = { it.id }) { pl ->
-            val shape = RoundedCornerShape(18.dp)
-            Row(
-                Modifier.fillMaxWidth()
-                    .clip(shape)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                    .clickable { onOpen(pl) }
-                    .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            WhispCardRow(
+                padding = PaddingValues(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+                onClick = { onOpen(pl) },
             ) {
                 Artwork(
                     image = pl.coverId?.let { WhispImage.Asset(it) },
@@ -926,7 +764,7 @@ private fun PlaylistTabContent(
                     )
                     Text(
                         "${pl.itemCount} 条曲目/片段",
-                        style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                        style = MaterialTheme.typography.bodySmall.tnum,
                         color = Muted,
                         modifier = Modifier.padding(top = 2.dp),
                     )
@@ -953,16 +791,13 @@ private fun ContinueListeningBanner(
     onOpenDetail: () -> Unit,
     onResumePlay: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(20.dp)
     val haptics = rememberWhispHaptics()
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(0.5.dp, Rose.copy(alpha = 0.24f), shape)
-            .clickable(onClick = onOpenDetail)
-            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    WhispCardRow(
+        radius = 20.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = Rose.copy(alpha = 0.24f),
+        padding = PaddingValues(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 10.dp),
+        onClick = onOpenDetail,
     ) {
         Artwork(
             image = work.coverId?.let { WhispImage.Asset(it) },
@@ -981,7 +816,7 @@ private fun ContinueListeningBanner(
                 if (progress.positionMs > 0L) {
                     Text(
                         " · ${clock(progress.positionMs)}",
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                        style = MaterialTheme.typography.labelSmall.tnum,
                         color = Muted,
                     )
                 }
@@ -1024,16 +859,7 @@ private fun ContinueListeningBanner(
 
 @Composable
 private fun SeriesSummaryCard(summary: SeriesSummary, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    WhispCardRow(onClick = onClick) {
         Artwork(
             image = summary.coverId?.let { WhispImage.Asset(it) },
             description = null,
@@ -1056,7 +882,7 @@ private fun SeriesSummaryCard(summary: SeriesSummary, onClick: () -> Unit) {
             )
             Text(
                 "${summary.workCount} 部作品",
-                style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.bodySmall.tnum,
                 color = Muted,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 3.dp),

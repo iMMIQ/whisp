@@ -21,6 +21,8 @@ import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import app.whisp.MainActivity
 import app.whisp.WhispApp
 import app.whisp.data.ProgressEntity
+import app.whisp.data.Settings
+import app.whisp.data.chunkedQuery
 import app.whisp.system.SleepShakeDetector
 import app.whisp.system.WhispShortcuts
 import app.whisp.system.WhispWidgetProvider
@@ -68,37 +70,29 @@ class PlaybackService : MediaLibraryService() {
     private var videoTrackEnabled: Boolean = false
     private var textTrackEnabled: Boolean = false
     private var currentSkipMs: Long = 10_000L
-    private var dspEffectsActive: Boolean = false
-    private var gaplessPriority: Boolean = false
-    private var softFadePauseEnabled: Boolean = true
-    private var smartResumeRewindEnabled: Boolean = true
-    private var shakeExtendTimerEnabled: Boolean = false
-    private var autoDeviceProfileEnabled: Boolean = false
     private var applyingDeviceProfile: Boolean = false
     private var lastAppliedDeviceKey: String? = null
-    private var configuredVolumeGain: Float = 1f
     private var lastAppliedGain: Float = 1f
     private var pausedAtElapsedMs: Long = 0L
 
+    private val currentSettings: Settings
+        get() = graph.settings.settings.value
+
+    private fun syncAudioProcessor(s: Settings) {
+        audioProcessor.swapChannels = s.swapChannels
+        audioProcessor.monoAudio = s.monoAudio
+        audioProcessor.nightDynamics = s.nightDynamics
+        audioProcessor.nightDynamicsStrength = s.nightDynamicsStrength
+        audioProcessor.stereoBalance = s.stereoBalance
+        audioProcessor.highPassFilter = s.highPassFilter
+    }
+
     override fun onCreate() {
         super.onCreate()
-        val initialSettings = graph.settings.settings.value
+        val initialSettings = currentSettings
         currentSkipMs = initialSettings.skipSeconds * 1000L
-        dspEffectsActive = initialSettings.hasDspEffects
-        gaplessPriority = initialSettings.gaplessPriority
-        softFadePauseEnabled = initialSettings.softFadePause
-        smartResumeRewindEnabled = initialSettings.smartResumeRewind
-        shakeExtendTimerEnabled = initialSettings.shakeExtendTimer
-        autoDeviceProfileEnabled = initialSettings.autoDeviceAudioProfile
-        configuredVolumeGain = initialSettings.volumeGain
         lastAppliedGain = initialSettings.volumeGain
-        audioProcessor.swapChannels = initialSettings.swapChannels
-        audioProcessor.monoAudio = initialSettings.monoAudio
-        audioProcessor.nightDynamics = initialSettings.nightDynamics
-        audioProcessor.nightDynamicsStrength = initialSettings.nightDynamicsStrength
-        audioProcessor.stereoBalance = initialSettings.stereoBalance
-        audioProcessor.highPassFilter = initialSettings.highPassFilter
-        dspEffectsActive = audioProcessor.hasActiveEffects
+        syncAudioProcessor(initialSettings)
 
         val renderersFactory =
             object : DefaultRenderersFactory(this) {
@@ -134,9 +128,7 @@ class PlaybackService : MediaLibraryService() {
                 .setSeekBackIncrementMs(currentSkipMs)
                 .setSeekForwardIncrementMs(currentSkipMs)
                 .build()
-        if (configuredVolumeGain < 0.999f) {
-            player.volume = configuredVolumeGain
-        }
+        if (initialSettings.volumeGain < 0.999f) player.volume = initialSettings.volumeGain
         applyTrackDisables(videoEnabled = false, textEnabled = false, force = true)
         loop = AbLoopController(player, ::publishSessionState)
         val persistedAnchor =
@@ -219,8 +211,8 @@ class PlaybackService : MediaLibraryService() {
             player = player,
             loop = loop,
             timer = timer,
-            dspEffectsActive = dspEffectsActive,
-            gaplessRequired = gaplessPriority,
+            dspEffectsActive = audioProcessor.hasActiveEffects,
+            gaplessRequired = currentSettings.gaplessPriority,
         )
     }
 
@@ -228,7 +220,7 @@ class PlaybackService : MediaLibraryService() {
         softFadeJob?.cancel()
         softFadeJob = null
         timer.restorePendingVolumeIfNeeded()
-        if (!softFadePauseEnabled || timer.fading) return
+        if (!currentSettings.softFadePause || timer.fading) return
         val target = player.volume
         // Respect external mute (e.g. integration tests or intentional 0 volume).
         if (target <= 0.01f) return
@@ -248,7 +240,7 @@ class PlaybackService : MediaLibraryService() {
     private fun applySmartResumeRewindIfNeeded() {
         val pausedAt = pausedAtElapsedMs
         pausedAtElapsedMs = 0L
-        if (!smartResumeRewindEnabled || pausedAt <= 0L || loop.active) return
+        if (!currentSettings.smartResumeRewind || pausedAt <= 0L || loop.active) return
         val pauseDuration = SystemClock.elapsedRealtime() - pausedAt
         if (pauseDuration < LONG_PAUSE_REWIND_THRESHOLD_MS) return
         val pos = player.currentPosition
@@ -532,7 +524,11 @@ class PlaybackService : MediaLibraryService() {
                     ): ListenableFuture<LibraryResult<MediaItem>> =
                         Futures.immediateFuture(
                             LibraryResult.ofItem(
-                                if (params?.isRecent == true) recentRoot() else libraryRoot(),
+                                ResumeCatalog.folderItem(
+                                    if (params?.isRecent == true) RECENT_ROOT
+                                    else ResumeCatalog.ROOT,
+                                    "Whisp",
+                                ),
                                 params,
                             ),
                         )
@@ -545,15 +541,7 @@ class PlaybackService : MediaLibraryService() {
                         pageSize: Int,
                         params: LibraryParams?,
                     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                        if (
-                            parentId !in
-                                setOf(
-                                    ResumeCatalog.ROOT,
-                                    ResumeCatalog.RECENT_ROOT,
-                                    ResumeCatalog.FAVORITES_ROOT,
-                                    ResumeCatalog.OFFLINE_ROOT,
-                                )
-                        ) {
+                        if (parentId !in ResumeCatalog.VALID_PARENTS) {
                             return Futures.immediateFuture(
                                 LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
                             )
@@ -649,168 +637,120 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun observeSettings() {
+        var prev: Settings? = null
         scope.launch {
-            graph.settings.settingsUpdates
-                .map { it.playbackSpeed }
-                .distinctUntilChanged()
-                .collect { speed ->
-                    if (abs(player.playbackParameters.speed - speed) > 0.005f) {
-                        player.setPlaybackSpeed(speed)
+            graph.settings.settingsUpdates.collect { s ->
+                val old = prev
+                prev = s
+                if (abs(player.playbackParameters.speed - s.playbackSpeed) > 0.005f) {
+                    player.setPlaybackSpeed(s.playbackSpeed)
+                }
+                val nextSkipMs = s.skipSeconds * 1000L
+                if (currentSkipMs != nextSkipMs) {
+                    currentSkipMs = nextSkipMs
+                    updateMediaButtonPreferences()
+                }
+                val desiredAttrs = buildAudioAttributes(s.duckOnInterrupt, s.preserveBinaural)
+                if (player.audioAttributes != desiredAttrs) {
+                    player.setAudioAttributes(desiredAttrs, true)
+                }
+                val gainChanged = abs(lastAppliedGain - s.volumeGain) > 0.005f
+                if (gainChanged) {
+                    lastAppliedGain = s.volumeGain
+                    if (!timer.fading) {
+                        softFadeJob?.cancel()
+                        softFadeJob = null
+                        player.volume = s.volumeGain
                     }
                 }
-        }
-        scope.launch {
-            graph.settings.settingsUpdates
-                .map { it.skipSeconds }
-                .distinctUntilChanged()
-                .collect { seconds ->
-                    val nextMs = seconds * 1000L
-                    if (currentSkipMs != nextMs) {
-                        currentSkipMs = nextMs
-                        updateMediaButtonPreferences()
-                    }
-                }
-        }
-        scope.launch {
-            graph.settings.settingsUpdates
-                .map {
-                    listOf(
-                        it.swapChannels,
-                        it.monoAudio,
-                        it.nightDynamics,
-                        it.nightDynamicsStrength,
-                        it.stereoBalance,
-                        it.highPassFilter,
-                        it.gaplessPriority,
-                        it.softFadePause,
-                        it.smartResumeRewind,
-                        it.sleepFadeSeconds,
-                        it.shakeExtendTimer,
-                        it.autoDeviceAudioProfile,
-                    )
-                }
-                .distinctUntilChanged()
-                .collect {
-                    val s = graph.settings.settings.value
-                    audioProcessor.swapChannels = s.swapChannels
-                    audioProcessor.monoAudio = s.monoAudio
-                    audioProcessor.nightDynamics = s.nightDynamics
-                    audioProcessor.nightDynamicsStrength = s.nightDynamicsStrength
-                    audioProcessor.stereoBalance = s.stereoBalance
-                    audioProcessor.highPassFilter = s.highPassFilter
-                    dspEffectsActive = audioProcessor.hasActiveEffects
-                    gaplessPriority = s.gaplessPriority
-                    softFadePauseEnabled = s.softFadePause
-                    smartResumeRewindEnabled = s.smartResumeRewind
-                    shakeExtendTimerEnabled = s.shakeExtendTimer
-                    autoDeviceProfileEnabled = s.autoDeviceAudioProfile
+                val dspOrProfileChanged =
+                    old == null ||
+                        old.swapChannels != s.swapChannels ||
+                        old.monoAudio != s.monoAudio ||
+                        old.nightDynamics != s.nightDynamics ||
+                        old.nightDynamicsStrength != s.nightDynamicsStrength ||
+                        old.stereoBalance != s.stereoBalance ||
+                        old.highPassFilter != s.highPassFilter ||
+                        old.gaplessPriority != s.gaplessPriority ||
+                        old.sleepFadeSeconds != s.sleepFadeSeconds ||
+                        old.shakeExtendTimer != s.shakeExtendTimer ||
+                        old.autoDeviceAudioProfile != s.autoDeviceAudioProfile
+                if (dspOrProfileChanged) {
+                    syncAudioProcessor(s)
                     timer.fadeDurationMs = s.sleepFadeSeconds * 1000L
                     applyAudioOffload()
                     reconcileShakeDetector()
-                    persistActiveDeviceProfileIfNeeded(s)
                 }
-        }
-        scope.launch {
-            graph.settings.settingsUpdates
-                .map { it.duckOnInterrupt to it.preserveBinaural }
-                .distinctUntilChanged()
-                .collect { (duck, preserveBinaural) ->
-                    val desired = buildAudioAttributes(duck, preserveBinaural)
-                    if (player.audioAttributes != desired) {
-                        player.setAudioAttributes(desired, true)
-                    }
+                if (dspOrProfileChanged || gainChanged) persistActiveDeviceProfileIfNeeded(s)
+                if (old == null || old.hideArtwork != s.hideArtwork) {
+                    applyHideArtworkChange(s.hideArtwork)
                 }
+            }
         }
-        scope.launch {
-            graph.settings.settingsUpdates
-                .map { it.volumeGain }
-                .distinctUntilChanged()
-                .collect { gain ->
-                    configuredVolumeGain = gain
-                    if (abs(lastAppliedGain - gain) > 0.005f) {
-                        lastAppliedGain = gain
-                        // Respect explicit external mute (0f) unless the user adjusts volume gain.
-                        if (!timer.fading) {
-                            softFadeJob?.cancel()
-                            softFadeJob = null
-                            player.volume = gain
+    }
+
+    private suspend fun applyHideArtworkChange(hide: Boolean) {
+        val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+        if (items.isNotEmpty()) {
+            val metadataByTrack =
+                withContext(Dispatchers.IO) {
+                    val tracks =
+                        chunkedQuery(items.map { it.mediaId }.distinct()) {
+                            graph.library.dao.tracksByIds(it)
                         }
-                    }
-                    persistActiveDeviceProfileIfNeeded(graph.settings.settings.value)
-                }
-        }
-        scope.launch {
-            graph.settings.settingsUpdates
-                .map { it.hideArtwork }
-                .distinctUntilChanged()
-                .collect { hide ->
-                    val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
-                    if (items.isNotEmpty()) {
-                        val metadataByTrack =
-                            withContext(Dispatchers.IO) {
-                                val ids = items.map { it.mediaId }.distinct()
-                                val tracks =
-                                    ids.chunked(500).flatMap { graph.library.dao.tracksByIds(it) }
-                                val works =
-                                    tracks
-                                        .map { it.workId }
-                                        .distinct()
-                                        .chunked(500)
-                                        .flatMap { graph.library.dao.worksByIds(it) }
-                                        .associateBy { it.id }
-                                val artworkByCover =
-                                    if (hide) emptyMap()
-                                    else
-                                        works.values
-                                            .mapNotNull { it.coverId }
-                                            .distinct()
-                                            .mapNotNull { coverId ->
-                                                graph.images.thumbnailBytes(coverId)?.let {
-                                                    coverId to it
-                                                }
-                                            }
-                                            .toMap()
-                                tracks
-                                    .mapNotNull { track ->
-                                        works[track.workId]?.let { work ->
-                                            track.id to
-                                                graph.playback.mediaMetadata(
-                                                    track,
-                                                    work,
-                                                    hide,
-                                                    work.coverId?.let(artworkByCover::get),
-                                                )
-                                        }
-                                    }
-                                    .toMap()
+                    val works =
+                        chunkedQuery(tracks.map { it.workId }.distinct()) {
+                                graph.library.dao.worksByIds(it)
                             }
-                        for ((index, old) in items.withIndex()) {
-                            val metadata = metadataByTrack[old.mediaId] ?: continue
-                            if (
-                                index < player.mediaItemCount &&
-                                    player.getMediaItemAt(index).mediaId == old.mediaId
-                            ) {
-                                val current = player.getMediaItemAt(index)
-                                player.replaceMediaItem(
-                                    index,
-                                    current.buildUpon().setMediaMetadata(metadata).build(),
-                                )
+                            .associateBy { it.id }
+                    val artworkByCover =
+                        if (hide) emptyMap()
+                        else
+                            works.values
+                                .mapNotNull { it.coverId }
+                                .distinct()
+                                .mapNotNull { id ->
+                                    graph.images.thumbnailBytes(id)?.let { id to it }
+                                }
+                                .toMap()
+                    tracks
+                        .mapNotNull { track ->
+                            works[track.workId]?.let { work ->
+                                track.id to
+                                    graph.playback.mediaMetadata(
+                                        track,
+                                        work,
+                                        hide,
+                                        work.coverId?.let(artworkByCover::get),
+                                    )
                             }
                         }
-                    }
-                    val hasRecent =
-                        withContext(Dispatchers.IO) { graph.library.dao.latestProgress() != null }
-                    session?.notifyChildrenChanged(RECENT_ROOT, if (hasRecent) 1 else 0, null)
-                    session?.notifyChildrenChanged(ResumeCatalog.ROOT, if (hide) 1 else 3, null)
-                    refreshSystemSurfaces()
+                        .toMap()
                 }
+            for ((index, old) in items.withIndex()) {
+                val metadata = metadataByTrack[old.mediaId] ?: continue
+                if (
+                    index < player.mediaItemCount &&
+                        player.getMediaItemAt(index).mediaId == old.mediaId
+                ) {
+                    val current = player.getMediaItemAt(index)
+                    player.replaceMediaItem(
+                        index,
+                        current.buildUpon().setMediaMetadata(metadata).build(),
+                    )
+                }
+            }
         }
+        val hasRecent = withContext(Dispatchers.IO) { graph.library.dao.latestProgress() != null }
+        session?.notifyChildrenChanged(RECENT_ROOT, if (hasRecent) 1 else 0, null)
+        session?.notifyChildrenChanged(ResumeCatalog.ROOT, if (hide) 1 else 3, null)
+        refreshSystemSurfaces()
     }
 
     private fun observeAudioOutputProfiles() {
         scope.launch {
             graph.audioDevices.output.collect { output ->
-                if (!autoDeviceProfileEnabled || !output.hasExternalOutput) {
+                if (!currentSettings.autoDeviceAudioProfile || !output.hasExternalOutput) {
                     if (!output.hasExternalOutput) lastAppliedDeviceKey = null
                     return@collect
                 }
@@ -825,14 +765,14 @@ class PlaybackService : MediaLibraryService() {
                         applyingDeviceProfile = false
                     }
                 } else {
-                    persistActiveDeviceProfileIfNeeded(graph.settings.settings.value)
+                    persistActiveDeviceProfileIfNeeded(currentSettings)
                 }
             }
         }
     }
 
-    private fun persistActiveDeviceProfileIfNeeded(settings: app.whisp.data.Settings) {
-        if (!autoDeviceProfileEnabled || applyingDeviceProfile) return
+    private fun persistActiveDeviceProfileIfNeeded(settings: Settings) {
+        if (!settings.autoDeviceAudioProfile || applyingDeviceProfile) return
         val output = graph.audioDevices.output.value
         if (!output.hasExternalOutput) return
         lastAppliedDeviceKey = output.deviceKey
@@ -847,7 +787,6 @@ class PlaybackService : MediaLibraryService() {
         workVolumeJob = null
         if (workId.isNullOrBlank()) {
             audioProcessor.workGainLinear = 1f
-            dspEffectsActive = audioProcessor.hasActiveEffects
             applyAudioOffload()
             return
         }
@@ -858,7 +797,6 @@ class PlaybackService : MediaLibraryService() {
                 .distinctUntilChanged()
                 .collect { db ->
                     audioProcessor.workGainLinear = WhispAudioProcessor.dbToLinear(db)
-                    dspEffectsActive = audioProcessor.hasActiveEffects
                     applyAudioOffload()
                 }
         }
@@ -866,7 +804,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun reconcileShakeDetector() {
         if (::shakeDetector.isInitialized) {
-            shakeDetector.setActive(shakeExtendTimerEnabled && timer.deadlineMs > 0L)
+            shakeDetector.setActive(currentSettings.shakeExtendTimer && timer.deadlineMs > 0L)
         }
     }
 
@@ -982,32 +920,6 @@ class PlaybackService : MediaLibraryService() {
             graph.scope.launch { graph.library.rememberTrackPosition(id, clamped) }
         }
     }
-
-    private fun libraryRoot(): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(ResumeCatalog.ROOT)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle("Whisp")
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                    .build(),
-            )
-            .build()
-
-    private fun recentRoot(): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(RECENT_ROOT)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle("Whisp")
-                    .setIsBrowsable(true)
-                    .setIsPlayable(false)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                    .build(),
-            )
-            .build()
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         session

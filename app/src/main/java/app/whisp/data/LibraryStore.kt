@@ -15,34 +15,9 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
-/** Per-work mutex registry so slow operations on one work never stall unrelated works. */
-internal class WorkLocks {
-    private class Entry {
-        val mutex = Mutex()
-        var waiters = 0
-    }
-
-    private val entries = mutableMapOf<String, Entry>()
-
-    suspend fun <T> withLock(workId: String, block: suspend () -> T): T {
-        val entry =
-            synchronized(entries) {
-                entries.getOrPut(workId) { Entry() }.also { it.waiters++ }
-            }
-        return try {
-            entry.mutex.withLock { block() }
-        } finally {
-            synchronized(entries) {
-                entry.waiters--
-                if (entry.waiters == 0 && entries[workId] === entry) entries.remove(workId)
-            }
-        }
-    }
-}
+import okio.Buffer
+import okio.BufferedSink
 
 data class LibraryQueryFilter(
     val favoriteOnly: Boolean = false,
@@ -72,7 +47,7 @@ class LibraryStore(
     val storageChanged: () -> Unit,
 ) {
     val dao: LibraryDao = database.library()
-    private val workLocks = WorkLocks()
+    private val workLocks = KeyedMutex<String>()
 
     val sourceList: StateFlow<List<SourceEntity>> by lazy {
         dao.observeSources().stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -150,19 +125,9 @@ class LibraryStore(
             }
         }
 
-    private val resumeWorkCache =
-        object : LinkedHashMap<String, WorkEntity>(6, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, WorkEntity>?,
-            ): Boolean = size > 4
-        }
+    private val resumeWorkCache = lruMap<String, WorkEntity>(4)
 
-    private val dlsitePurchasesCache =
-        object : LinkedHashMap<String, StateFlow<List<DlsiteOwnedWork>?>>(4, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, StateFlow<List<DlsiteOwnedWork>?>>?,
-            ): Boolean = size > 4
-        }
+    private val dlsitePurchasesCache = lruMap<String, StateFlow<List<DlsiteOwnedWork>?>>(4)
 
     fun cachedResumeWork(workId: String): WorkEntity? =
         synchronized(resumeWorkCache) { resumeWorkCache[workId] }
@@ -278,10 +243,6 @@ class LibraryStore(
 
     fun offlineFile(id: String): File? = File(offlineDir, id).takeIf { it.isFile }
 
-    fun offlineFilesPresent(work: WorkEntity, attachments: List<AttachmentEntity>): Boolean =
-        attachments.all { offlineFile(it.id) != null } &&
-            (work.coverId == null || offlineFile(work.coverId) != null)
-
     fun savePlaybackProgress(entity: ProgressEntity) = progressWriter.save(entity)
 
     fun savePlaybackProgressImmediate(entity: ProgressEntity) = progressWriter.saveImmediate(entity)
@@ -335,9 +296,6 @@ class LibraryStore(
 
     suspend fun loadSubtitleSelection(trackId: String): TrackSubtitleSelection? =
         withContext(Dispatchers.IO) { dao.trackState(trackId)?.subtitleSelectionOrNull() }
-
-    suspend fun loadSavedTrackPosition(trackId: String): Long =
-        withContext(Dispatchers.IO) { dao.trackState(trackId)?.positionMs ?: 0L }
 
     fun savedTrackPosition(trackId: String?): Long =
         trackId?.let { trackStates.value[it]?.positionMs } ?: 0L
@@ -398,6 +356,18 @@ class LibraryStore(
 
     suspend fun deletePlaylist(id: String) = withContext(Dispatchers.IO) { dao.deletePlaylist(id) }
 
+    private suspend fun appendPlaylistItems(
+        playlistId: String,
+        build: (now: Long, startPos: Int) -> List<PlaylistItemEntity>,
+    ) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val now = System.currentTimeMillis()
+                dao.putPlaylistItems(build(now, dao.maxPlaylistPosition(playlistId) + 1))
+                dao.touchPlaylist(playlistId, now)
+            }
+        }
+
     suspend fun addToPlaylist(
         playlistId: String,
         workId: String,
@@ -406,49 +376,37 @@ class LibraryStore(
         endMs: Long? = null,
         label: String? = null,
     ) =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val now = System.currentTimeMillis()
-                val nextPos = dao.maxPlaylistPosition(playlistId) + 1
-                dao.putPlaylistItems(
-                    listOf(
-                        PlaylistItemEntity(
-                            id = UUID.randomUUID().toString(),
-                            playlistId = playlistId,
-                            workId = workId,
-                            trackId = trackId,
-                            position = nextPos,
-                            startMs = startMs,
-                            endMs = endMs,
-                            label = label,
-                            addedAt = now,
-                        ),
-                    ),
-                )
-                dao.touchPlaylist(playlistId, now)
-            }
+        appendPlaylistItems(playlistId) { now, pos ->
+            listOf(
+                PlaylistItemEntity(
+                    id = UUID.randomUUID().toString(),
+                    playlistId = playlistId,
+                    workId = workId,
+                    trackId = trackId,
+                    position = pos,
+                    startMs = startMs,
+                    endMs = endMs,
+                    label = label,
+                    addedAt = now,
+                ),
+            )
         }
 
-    suspend fun addTracksToPlaylist(playlistId: String, workId: String, trackIds: List<String>) =
-        withContext(Dispatchers.IO) {
-            if (trackIds.isEmpty()) return@withContext
-            database.withTransaction {
-                val now = System.currentTimeMillis()
-                var pos = dao.maxPlaylistPosition(playlistId) + 1
-                val entities = trackIds.map { trackId ->
-                    PlaylistItemEntity(
-                        id = UUID.randomUUID().toString(),
-                        playlistId = playlistId,
-                        workId = workId,
-                        trackId = trackId,
-                        position = pos++,
-                        addedAt = now,
-                    )
-                }
-                dao.putPlaylistItems(entities)
-                dao.touchPlaylist(playlistId, now)
+    suspend fun addTracksToPlaylist(playlistId: String, workId: String, trackIds: List<String>) {
+        if (trackIds.isEmpty()) return
+        appendPlaylistItems(playlistId) { now, startPos ->
+            trackIds.mapIndexed { idx, trackId ->
+                PlaylistItemEntity(
+                    id = UUID.randomUUID().toString(),
+                    playlistId = playlistId,
+                    workId = workId,
+                    trackId = trackId,
+                    position = startPos + idx,
+                    addedAt = now,
+                )
             }
         }
+    }
 
     suspend fun removePlaylistItem(playlistId: String, itemId: String) =
         withContext(Dispatchers.IO) {
@@ -482,18 +440,24 @@ class LibraryStore(
     suspend fun readDlsiteDetails(id: String): DlsiteDetails? =
         withContext(Dispatchers.Default) { decodeDlsiteDetails(dao.dlsiteMetadata(id)?.snapshot) }
 
+    internal suspend fun saveDlsiteDetailsInTx(
+        id: String,
+        details: DlsiteDetails,
+        currentSearchMetadata: String? = null,
+    ) {
+        val previous = decodeDlsiteDetails(dao.dlsiteMetadata(id)?.snapshot)
+        val merged = details.preserving(previous)
+        dao.putDlsiteMetadata(DlsiteMetadataEntity(id, merged.encode()))
+        val meta = buildSearchMetadata(merged)
+        if (meta != currentSearchMetadata) dao.updateWorkSearchMetadata(id, meta)
+    }
+
     suspend fun saveDlsiteDetails(id: String, details: DlsiteDetails) =
         withContext(Dispatchers.IO) {
             database.withTransaction {
                 val work = dao.work(id)
                 if (work != null && work.rj.equals(details.rj, ignoreCase = true)) {
-                    val previous = decodeDlsiteDetails(dao.dlsiteMetadata(id)?.snapshot)
-                    val merged = details.preserving(previous)
-                    dao.putDlsiteMetadata(DlsiteMetadataEntity(id, merged.encode()))
-                    val meta = buildSearchMetadata(merged)
-                    if (meta != work.searchMetadata) {
-                        dao.updateWorkSearchMetadata(id, meta)
-                    }
+                    saveDlsiteDetailsInTx(id, details, work.searchMetadata)
                 }
             }
         }
@@ -584,63 +548,26 @@ class LibraryStore(
         }
 
     suspend fun readAsset(id: String, limit: Int = 8 * 1024 * 1024): ByteArray =
-        withContext(Dispatchers.IO) {
-            offlineFile(id)?.let {
-                return@withContext it.inputStream().use { stream -> boundedRead(stream, limit) }
-            }
-            File(customArtworkDir, id)
-                .takeIf { it.isFile }
-                ?.let {
-                    return@withContext it.inputStream().use { stream -> boundedRead(stream, limit) }
-                }
-            dao.workByCover(id)?.coverUrl?.let { url ->
-                return@withContext sources.fetchDlsiteBytes(url, limit)
-            }
-            val attachment = dao.attachment(id)
-            if (attachment != null) {
-                val work = dao.work(attachment.workId) ?: throw IOException("作品已移除")
-                return@withContext sources.readRemoteBytes(work.sourceId, id, attachment.uri, limit)
-            }
-            val track = dao.track(id) ?: throw IOException("文件已移动或来源已移除")
-            val work = dao.work(track.workId) ?: throw IOException("作品已移除")
-            sources.readRemoteBytes(work.sourceId, id, track.uri, limit)
-        }
+        Buffer().also { streamAssetToSink(id, it, limit) }.readByteArray()
 
     suspend fun streamAssetToSink(
         id: String,
-        sink: okio.BufferedSink,
+        sink: BufferedSink,
         limit: Int = 64 * 1024 * 1024,
     ): Long =
         withContext(Dispatchers.IO) {
-            offlineFile(id)?.let {
-                return@withContext it.inputStream().use { stream ->
-                    copyBounded(stream, sink, limit)
-                }
+            (offlineFile(id) ?: File(customArtworkDir, id).takeIf { it.isFile })?.let { file ->
+                return@withContext file.inputStream().use { copyBounded(it, sink, limit) }
             }
-            File(customArtworkDir, id)
-                .takeIf { it.isFile }
-                ?.let {
-                    return@withContext it.inputStream().use { stream ->
-                        copyBounded(stream, sink, limit)
-                    }
-                }
             dao.workByCover(id)?.coverUrl?.let { url ->
                 return@withContext sources.streamDlsiteToSink(url, sink, limit)
             }
-            val attachment = dao.attachment(id)
-            if (attachment != null) {
-                val work = dao.work(attachment.workId) ?: throw IOException("作品已移除")
-                return@withContext sources.streamRemoteToSink(
-                    work.sourceId,
-                    id,
-                    attachment.uri,
-                    sink,
-                    limit,
-                )
-            }
-            val track = dao.track(id) ?: throw IOException("文件已移动或来源已移除")
-            val work = dao.work(track.workId) ?: throw IOException("作品已移除")
-            sources.streamRemoteToSink(work.sourceId, id, track.uri, sink, limit)
+            val (workId, uri) =
+                dao.attachment(id)?.let { it.workId to it.uri }
+                    ?: dao.track(id)?.let { it.workId to it.uri }
+                    ?: throw IOException("文件已移动或来源已移除")
+            val work = dao.work(workId) ?: throw IOException("作品已移除")
+            sources.streamRemoteToSink(work.sourceId, id, uri, sink, limit)
         }
 
     suspend fun addLocal(root: String, name: String): String {
@@ -651,17 +578,8 @@ class LibraryStore(
 
     suspend fun addWebDav(name: String, root: String, username: String, password: String): String {
         val url = root.trim().toHttpUrlOrNull() ?: error("请输入有效的 HTTPS 地址")
-        require(url.scheme == "https" || url.host in setOf("localhost", "127.0.0.1", "10.0.2.2")) {
-            "请使用 HTTPS 连接 NAS"
-        }
-        require(
-            url.username.isEmpty() &&
-                url.password.isEmpty() &&
-                url.query == null &&
-                url.fragment == null,
-        ) {
-            "账号请填写在账号栏"
-        }
+        require(url.scheme == "https" || isLoopbackHost(url.host)) { "请使用 HTTPS 连接 NAS" }
+        require(url.hasNoUserInfo() && url.query == null && url.fragment == null) { "账号请填写在账号栏" }
         val normalized =
             url.newBuilder()
                 .apply { if (!url.encodedPath.endsWith('/')) addPathSegment("") }
@@ -758,14 +676,19 @@ class LibraryStore(
         return id
     }
 
+    private suspend fun requireAsmrSource(sourceId: String): SourceEntity {
+        val source = dao.source(sourceId) ?: error("来源已移除")
+        require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        return source
+    }
+
     suspend fun updateAsmrOneConfig(
         sourceId: String,
         name: String,
         root: String,
         token: String? = null,
     ): Boolean {
-        val existing = dao.source(sourceId) ?: error("来源已移除")
-        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val existing = requireAsmrSource(sourceId)
         val url = AsmrOneClient.normalizeRootUrl(root)
         val normalized = url.toString()
         val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
@@ -799,8 +722,7 @@ class LibraryStore(
     }
 
     suspend fun switchAsmrMirror(sourceId: String, newRoot: String): Boolean {
-        val existing = dao.source(sourceId) ?: error("来源已移除")
-        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val existing = requireAsmrSource(sourceId)
         return updateAsmrOneConfig(sourceId, existing.name, newRoot, token = null)
     }
 
@@ -810,16 +732,14 @@ class LibraryStore(
         password: String,
         rootOverride: String? = null,
     ): AsmrSession {
-        val existing = dao.source(sourceId) ?: error("来源已移除")
-        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val existing = requireAsmrSource(sourceId)
         val targetUrl = AsmrOneClient.normalizeRootUrl(rootOverride ?: existing.root)
         val session =
             withContext(Dispatchers.IO) {
                 AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
             }
         val encrypted = sources.secrets.encrypt(session.token)
-        val latest = dao.source(sourceId) ?: error("来源已移除")
-        require(latest.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val latest = requireAsmrSource(sourceId)
         dao.putSource(
             latest.copy(
                 root = targetUrl.toString(),
@@ -833,8 +753,7 @@ class LibraryStore(
     }
 
     suspend fun verifyAsmrSession(sourceId: String): AsmrSession {
-        val existing = dao.source(sourceId) ?: error("来源已移除")
-        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        val existing = requireAsmrSource(sourceId)
         val session = withContext(Dispatchers.IO) { sources.asmrClient(existing).verifySession() }
         if (
             session.username.isNotBlank() &&

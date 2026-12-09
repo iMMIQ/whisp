@@ -53,6 +53,7 @@ val clangFormatExecutable =
     providers.environmentVariable("WHISP_CLANG_FORMAT").orElse("clang-format-19")
 val cppFiles =
     listOf(
+        "core/native/src/main/cpp/native_fs_bridge.hpp",
         "core/native/src/main/cpp/nfs_bridge.cpp",
         "core/native/src/main/cpp/nfs_bridge_test.cpp",
         "core/native/src/main/cpp/smb_bridge.cpp",

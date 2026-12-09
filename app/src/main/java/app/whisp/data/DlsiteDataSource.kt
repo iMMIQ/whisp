@@ -3,7 +3,8 @@ package app.whisp.data
 
 import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.*
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -16,18 +17,11 @@ data class DlsiteMediaResource(
 )
 
 @androidx.annotation.OptIn(UnstableApi::class)
-class DlsiteDataSource(
+internal class DlsiteDataSource(
     private val resolve: suspend (String, String) -> DlsiteMediaResource,
     private val loginRequired: (String, DlsiteAccountClient?) -> Unit = { _, _ -> },
-) : DataSource {
-    private var active: DataSource? = null
+) : DelegatingDataSource() {
     private var account: DlsiteAccountClient? = null
-    private val listeners = mutableListOf<TransferListener>()
-
-    override fun addTransferListener(listener: TransferListener) {
-        listeners += listener
-        active?.addTransferListener(listener)
-    }
 
     override fun open(spec: DataSpec): Long {
         account = null
@@ -50,22 +44,20 @@ class DlsiteDataSource(
                     resource.client.signedUrl(resource.workno, resource.path, force = attempt > 0)
                 }
             val upstream =
-                OkHttpDataSource.Factory(resource.client.http)
-                    .setDefaultRequestProperties(mapOf("Referer" to "https://play.dlsite.com/"))
-                    .createDataSource()
-            listeners.forEach(upstream::addTransferListener)
-            active = upstream
+                attachActive(
+                    OkHttpDataSource.Factory(resource.client.http)
+                        .setDefaultRequestProperties(mapOf("Referer" to "https://play.dlsite.com/"))
+                        .createDataSource(),
+                )
             try {
                 return upstream.open(spec.withUri(url.toString().toUri()))
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
-                upstream.close()
-                active = null
+                super.close()
                 if (e.responseCode !in setOf(401, 403))
                     throw IOException("DLsite 音频读取失败（${e.responseCode}）", e)
                 if (attempt == 1) throw DlsiteLoginRequired()
             } catch (e: Exception) {
-                upstream.close()
-                active = null
+                super.close()
                 throw IOException("DLsite 音频连接失败", e)
             }
         }
@@ -75,14 +67,8 @@ class DlsiteDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int) =
         active?.read(buffer, offset, length) ?: throw IOException("音频尚未打开")
 
-    override fun getUri() = active?.uri
-
-    override fun getResponseHeaders() = active?.responseHeaders ?: emptyMap()
-
     override fun close() {
-        val upstream = active
-        active = null
         account = null
-        upstream?.close()
+        super.close()
     }
 }

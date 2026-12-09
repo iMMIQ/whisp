@@ -4,8 +4,6 @@ package app.whisp.data
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -13,7 +11,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -25,8 +22,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -34,7 +29,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 
 @Serializable private data class AsmrNamedDto(val name: String = "")
 
@@ -178,14 +172,8 @@ class AsmrOneClient(
 
         fun normalizeRootUrl(raw: String): HttpUrl {
             val url = raw.trim().toHttpUrlOrNull() ?: error("请输入有效的 Kikoeru / ASMR.ONE 地址")
-            val isLocal = url.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
-            require(url.scheme == "https" || isLocal) { "在线目录地址须使用 HTTPS" }
-            require(
-                url.username.isEmpty() &&
-                    url.password.isEmpty() &&
-                    url.query == null &&
-                    url.fragment == null,
-            ) {
+            require(url.scheme == "https" || isLoopbackHost(url.host)) { "在线目录地址须使用 HTTPS" }
+            require(url.hasNoUserInfo() && url.query == null && url.fragment == null) {
                 "地址不能包含凭据或查询参数"
             }
             return url.newBuilder()
@@ -269,17 +257,34 @@ class AsmrOneClient(
         }
     }
 
+    private fun requireAuth(message: String = "请先登录 ASMR.ONE 账号") {
+        if (bearerToken.isBlank()) throw AsmrAuthRequiredException(message)
+    }
+
+    private fun apiUrl(
+        path: String,
+        segment: String? = null,
+        vararg query: Pair<String, String?>,
+    ): HttpUrl =
+        root
+            .newBuilder()
+            .addPathSegments(path)
+            .apply {
+                if (segment != null) addPathSegment(segment)
+                for ((k, v) in query) if (v != null) addQueryParameter(k, v)
+            }
+            .build()
+
     suspend fun login(name: String, password: String): AsmrSession {
         val cleanName = name.trim()
         require(cleanName.isNotBlank() && password.isNotEmpty()) { "请输入账号和密码" }
-        val url = root.newBuilder().addPathSegments("api/auth/me").build()
         val payload = buildJsonObject {
             put("name", JsonPrimitive(cleanName))
             put("password", JsonPrimitive(password))
         }
         val raw =
             try {
-                sendJson(url, "POST", payload, authEndpoint = true)
+                sendJson(apiUrl("api/auth/me"), "POST", payload, authEndpoint = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AsmrApiHttpException) {
@@ -309,16 +314,14 @@ class AsmrOneClient(
     }
 
     suspend fun verifySession(): AsmrSession {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("尚未登录 ASMR.ONE")
-        val url = root.newBuilder().addPathSegments("api/auth/me").build()
-        val dto = decode<AsmrAuthDto>(url, authEndpoint = true)
+        requireAuth("尚未登录 ASMR.ONE")
+        val dto = decode<AsmrAuthDto>(apiUrl("api/auth/me"), authEndpoint = true)
         if (dto.user?.loggedIn == false) {
             throw AsmrAuthRequiredException("ASMR.ONE 登录已失效，请重新登录")
         }
-        val resolvedName = dto.user?.name?.trim().orEmpty()
         return AsmrSession(
             token = bearerToken,
-            username = resolvedName,
+            username = dto.user?.name?.trim().orEmpty(),
             group = dto.user?.group?.trim().orEmpty(),
         )
     }
@@ -330,15 +333,17 @@ class AsmrOneClient(
         subtitlesOnly: Boolean = false,
     ): AsmrPage {
         require(page > 0 && order in setOf("create_date", "dl_count"))
-        val url = root.newBuilder().addPathSegment("api")
-        if (query.isBlank()) url.addPathSegment("works")
-        else url.addPathSegment("search").addPathSegment(query.trim())
-        url.addQueryParameter("page", page.toString())
-            .addQueryParameter("pageSize", "20")
-            .addQueryParameter("order", order)
-            .addQueryParameter("sort", "desc")
-            .addQueryParameter("subtitle", if (subtitlesOnly) "1" else "0")
-        return parseCatalogPage(decode<AsmrCatalogDto>(url.build()), page, 20)
+        val url =
+            apiUrl(
+                path = if (query.isBlank()) "api/works" else "api/search",
+                segment = query.trim().takeIf(String::isNotEmpty),
+                "page" to page.toString(),
+                "pageSize" to "20",
+                "order" to order,
+                "sort" to "desc",
+                "subtitle" to if (subtitlesOnly) "1" else "0",
+            )
+        return parseCatalogPage(decode<AsmrCatalogDto>(url), page, 20)
     }
 
     suspend fun reviews(
@@ -347,70 +352,50 @@ class AsmrOneClient(
         order: String = "updated_at",
         sort: String = "desc",
     ): AsmrPage {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(page > 0)
         val cleanFilter = filter.trim()
         require(cleanFilter.isEmpty() || cleanFilter in AsmrReviewProgress.VALID) { "无效的筛选状态" }
         val url =
-            root
-                .newBuilder()
-                .addPathSegments("api/review")
-                .addQueryParameter("page", page.toString())
-                .addQueryParameter("pageSize", "20")
-                .addQueryParameter("order", order)
-                .addQueryParameter("sort", sort)
-                .apply {
-                    if (cleanFilter.isNotEmpty()) addQueryParameter("filter", cleanFilter)
-                }
-                .build()
+            apiUrl(
+                "api/review",
+                null,
+                "page" to page.toString(),
+                "pageSize" to "20",
+                "order" to order,
+                "sort" to sort,
+                "filter" to cleanFilter.takeIf(String::isNotEmpty),
+            )
         return parseCatalogPage(decode<AsmrCatalogDto>(url), page, 20)
     }
 
     suspend fun work(id: Long): AsmrWork {
         require(id > 0)
-        val url =
-            root.newBuilder().addPathSegments("api/workInfo").addPathSegment(id.toString()).build()
-        return toWork(decode<AsmrWorkDto>(url))
+        return toWork(decode<AsmrWorkDto>(apiUrl("api/workInfo", id.toString())))
     }
 
     suspend fun workReviewState(id: Long): AsmrReviewState {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(id > 0)
-        val url =
-            root
-                .newBuilder()
-                .addPathSegments("api/work")
-                .addPathSegment(id.toString())
-                .addQueryParameter("v", "2")
-                .build()
+        val url = apiUrl("api/work", id.toString(), "v" to "2")
         return toReviewState(decode<AsmrWorkDto>(url)) ?: AsmrReviewState()
     }
 
-    suspend fun updateReviewProgress(
-        workId: Long,
-        progress: String?,
-        userName: String = "",
-    ) {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+    suspend fun updateReviewProgress(workId: Long, progress: String?, userName: String = "") {
+        requireAuth()
         require(workId > 0)
         val cleanProgress = progress?.trim()?.takeIf(String::isNotEmpty)
         require(cleanProgress == null || cleanProgress in AsmrReviewProgress.VALID) { "无效的标记状态" }
-        val url =
-            root
-                .newBuilder()
-                .addPathSegments("api/review")
-                .addQueryParameter("starOnly", "false")
-                .addQueryParameter("progressOnly", "true")
-                .build()
         val payload = buildJsonObject {
             put("work_id", JsonPrimitive(workId))
-            put(
-                "progress",
-                if (cleanProgress != null) JsonPrimitive(cleanProgress) else JsonNull,
-            )
+            put("progress", cleanProgress?.let(::JsonPrimitive) ?: JsonNull)
             if (userName.isNotBlank()) put("user_name", JsonPrimitive(userName.trim()))
         }
-        executeMutation(url, "PUT", payload)
+        executeMutation(
+            apiUrl("api/review", null, "starOnly" to "false", "progressOnly" to "true"),
+            "PUT",
+            payload,
+        )
     }
 
     suspend fun submitReview(
@@ -422,7 +407,7 @@ class AsmrOneClient(
         previousReviewText: String? = null,
         userName: String = "",
     ) {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(workId > 0)
         val cleanProgress = progress?.trim()?.takeIf(String::isNotEmpty)
         require(cleanProgress == null || cleanProgress in AsmrReviewProgress.VALID) { "无效的标记状态" }
@@ -440,27 +425,17 @@ class AsmrOneClient(
             return
         }
         if (previousRating != null && rating == null) {
-            val clearStarUrl =
-                root
-                    .newBuilder()
-                    .addPathSegments("api/review")
-                    .addQueryParameter("starOnly", "true")
-                    .addQueryParameter("progressOnly", "false")
-                    .build()
             val clearPayload = buildJsonObject {
                 put("work_id", JsonPrimitive(workId))
                 put("rating", JsonNull)
             }
-            executeMutation(clearStarUrl, "PUT", clearPayload)
+            executeMutation(
+                apiUrl("api/review", null, "starOnly" to "true", "progressOnly" to "false"),
+                "PUT",
+                clearPayload,
+            )
             if (cleanProgress == null && cleanText.isEmpty() && !hadReviewText) return
         }
-        val url =
-            root
-                .newBuilder()
-                .addPathSegments("api/review")
-                .addQueryParameter("starOnly", "false")
-                .addQueryParameter("progressOnly", "false")
-                .build()
         val payload = buildJsonObject {
             put("work_id", JsonPrimitive(workId))
             if (cleanProgress != null) put("progress", JsonPrimitive(cleanProgress))
@@ -468,19 +443,17 @@ class AsmrOneClient(
             put("review_text", JsonPrimitive(cleanText))
             if (userName.isNotBlank()) put("user_name", JsonPrimitive(userName.trim()))
         }
-        executeMutation(url, "PUT", payload)
+        executeMutation(
+            apiUrl("api/review", null, "starOnly" to "false", "progressOnly" to "false"),
+            "PUT",
+            payload,
+        )
     }
 
     suspend fun deleteReview(workId: Long) {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(workId > 0)
-        val url =
-            root
-                .newBuilder()
-                .addPathSegments("api/review")
-                .addQueryParameter("work_id", workId.toString())
-                .build()
-        executeMutation(url, "DELETE", null)
+        executeMutation(apiUrl("api/review", null, "work_id" to workId.toString()), "DELETE", null)
     }
 
     suspend fun playlists(
@@ -494,20 +467,15 @@ class AsmrOneClient(
         filterBy: String = "all",
         maxPages: Int = 20,
     ): List<AsmrPlaylist> {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(pageSize in 1..100 && maxPages > 0)
         val merged = LinkedHashMap<String, AsmrPlaylist>()
         for (page in 1..maxPages) {
             currentCoroutineContext().ensureActive()
             val result = fetchPlaylistPage(page, pageSize, filterBy)
-            var newlyAdded = 0
-            for (item in result.items) {
-                if (!merged.containsKey(item.id)) {
-                    merged[item.id] = item
-                    newlyAdded++
-                }
-            }
-            if (result.isLegacyRest || result.rawCount == 0 || newlyAdded == 0) break
+            val before = merged.size
+            for (item in result.items) merged.putIfAbsent(item.id, item)
+            if (result.isLegacyRest || result.rawCount == 0 || merged.size == before) break
             val total = result.totalCount
             if (total != null) {
                 if (page.toLong() * pageSize >= total) break
@@ -523,16 +491,16 @@ class AsmrOneClient(
         pageSize: Int,
         filterBy: String,
     ): PlaylistPageResult {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(page > 0 && pageSize in 1..100)
         val rpcUrl =
-            root
-                .newBuilder()
-                .addPathSegments("api/playlist/get-playlists")
-                .addQueryParameter("page", page.toString())
-                .addQueryParameter("pageSize", pageSize.toString())
-                .addQueryParameter("filterBy", filterBy)
-                .build()
+            apiUrl(
+                "api/playlist/get-playlists",
+                null,
+                "page" to page.toString(),
+                "pageSize" to pageSize.toString(),
+                "filterBy" to filterBy,
+            )
         var isLegacyRest = false
         val dto =
             try {
@@ -540,16 +508,8 @@ class AsmrOneClient(
             } catch (e: IOException) {
                 if ((e.cause as? OnlineHttpException)?.code != 404) throw e
                 isLegacyRest = true
-                if (page > 1) {
-                    return PlaylistPageResult(
-                        items = emptyList(),
-                        rawCount = 0,
-                        totalCount = 0L,
-                        isLegacyRest = true,
-                    )
-                }
-                val restUrl = root.newBuilder().addPathSegments("api/playlists").build()
-                decode<AsmrPlaylistPageDto>(restUrl)
+                if (page > 1) return PlaylistPageResult(emptyList(), 0, 0L, isLegacyRest = true)
+                decode<AsmrPlaylistPageDto>(apiUrl("api/playlists"))
             }
         val rawPlaylists = dto.playlists.orEmpty()
         val items =
@@ -560,14 +520,7 @@ class AsmrOneClient(
                         item.mainCoverUrl.ifBlank {
                             item.latestWorkId
                                 ?.takeIf { it > 0 }
-                                ?.let { wid ->
-                                    root
-                                        .newBuilder()
-                                        .addPathSegments("api/cover")
-                                        .addPathSegment("$wid.jpg")
-                                        .build()
-                                        .toString()
-                                }
+                                ?.let { apiUrl("api/cover", "$it.jpg").toString() }
                                 .orEmpty()
                         }
                     val validCover =
@@ -586,10 +539,10 @@ class AsmrOneClient(
                     )
                 }
         return PlaylistPageResult(
-            items = items,
-            rawCount = rawPlaylists.size,
-            totalCount = dto.pagination?.totalCount,
-            isLegacyRest = isLegacyRest,
+            items,
+            rawPlaylists.size,
+            dto.pagination?.totalCount,
+            isLegacyRest,
         )
     }
 
@@ -598,64 +551,49 @@ class AsmrOneClient(
         page: Int = 1,
         pageSize: Int = 20,
     ): AsmrPage {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(playlistId.isNotBlank() && page > 0 && pageSize in 1..50)
         val rpcUrl =
-            root
-                .newBuilder()
-                .addPathSegments("api/playlist/get-playlist-works")
-                .addQueryParameter("id", playlistId)
-                .addQueryParameter("page", page.toString())
-                .addQueryParameter("pageSize", pageSize.toString())
-                .build()
+            apiUrl(
+                "api/playlist/get-playlist-works",
+                null,
+                "id" to playlistId,
+                "page" to page.toString(),
+                "pageSize" to pageSize.toString(),
+            )
         return try {
             parseCatalogPage(decode<AsmrCatalogDto>(rpcUrl), page, pageSize)
         } catch (e: IOException) {
             if ((e.cause as? OnlineHttpException)?.code != 404) throw e
             if (page > 1) return AsmrPage(emptyList(), false, 0)
-            val restUrl =
-                root
-                    .newBuilder()
-                    .addPathSegments("api/playlists")
-                    .addPathSegment(playlistId)
-                    .build()
-            val full = decode<AsmrCatalogDto>(restUrl)
+            val full = decode<AsmrCatalogDto>(apiUrl("api/playlists", playlistId))
             val works = full.works.orEmpty().map(::toWork).distinctBy { it.id }
             AsmrPage(works, hasMore = false, totalCount = works.size)
         }
     }
 
     suspend fun addWorksToRemotePlaylist(playlistId: String, rjCodes: List<String>) {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(playlistId.isNotBlank() && rjCodes.isNotEmpty())
-        val rpcUrl = root.newBuilder().addPathSegments("api/playlist/add-works-to-playlist").build()
         val payload = buildJsonObject {
             put("id", JsonPrimitive(playlistId))
             put("works", JsonArray(rjCodes.map { JsonPrimitive(it.trim().uppercase()) }))
         }
-        executeMutation(rpcUrl, "POST", payload)
+        executeMutation(apiUrl("api/playlist/add-works-to-playlist"), "POST", payload)
     }
 
     suspend fun removeWorksFromRemotePlaylist(playlistId: String, workIds: List<Long>) {
-        if (bearerToken.isBlank()) throw AsmrAuthRequiredException("请先登录 ASMR.ONE 账号")
+        requireAuth()
         require(playlistId.isNotBlank() && workIds.isNotEmpty())
-        val rpcUrl =
-            root.newBuilder().addPathSegments("api/playlist/remove-works-from-playlist").build()
         val payload = buildJsonObject {
             put("id", JsonPrimitive(playlistId))
             put("works", JsonArray(workIds.map { JsonPrimitive(it) }))
         }
-        executeMutation(rpcUrl, "POST", payload)
+        executeMutation(apiUrl("api/playlist/remove-works-from-playlist"), "POST", payload)
     }
 
     suspend fun index(work: AsmrWork, sourceId: String): IndexedLibrary {
-        val url =
-            root
-                .newBuilder()
-                .addPathSegments("api/tracks")
-                .addPathSegment(work.id.toString())
-                .build()
-        val tree = decode<List<AsmrTreeNodeDto>>(url)
+        val tree = decode<List<AsmrTreeNodeDto>>(apiUrl("api/tracks", work.id.toString()))
         val files = mutableListOf<FileEntry>()
         val durations = mutableMapOf<String, Long>()
         val paths = mutableSetOf<String>()
@@ -785,36 +723,10 @@ class AsmrOneClient(
                 .header("Accept", "application/json")
                 .method(method, body)
                 .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(req)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (continuation.isActive) continuation.resumeWithException(e)
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        try {
-                            val text = response.use { res ->
-                                val raw =
-                                    boundedRead(res.body.byteStream(), 1024 * 1024)
-                                        .toString(Charsets.UTF_8)
-                                if (!res.isSuccessful) {
-                                    throw AsmrApiHttpException(
-                                        res.code,
-                                        extractServerError(raw),
-                                    )
-                                }
-                                raw
-                            }
-                            if (continuation.isActive) continuation.resume(text)
-                        } catch (e: Exception) {
-                            if (continuation.isActive) continuation.resumeWithException(e)
-                        }
-                    }
-                },
-            )
+        return http.executeCancellable(req) { res ->
+            val raw = boundedRead(res.body.byteStream(), 1024 * 1024).toString(Charsets.UTF_8)
+            if (!res.isSuccessful) throw AsmrApiHttpException(res.code, extractServerError(raw))
+            raw
         }
     }
 
@@ -829,14 +741,10 @@ class AsmrOneClient(
 
     private fun resourceUrl(value: String): HttpUrl {
         val url = value.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
-        val localTest =
-            root.host in setOf("localhost", "127.0.0.1", "10.0.2.2") && url.host == root.host
-        if (
-            !((url.scheme == "https" || localTest) &&
-                url.username.isEmpty() &&
-                url.password.isEmpty())
-        )
+        val localTest = isLoopbackHost(root.host) && url.host == root.host
+        if (!((url.scheme == "https" || localTest) && url.hasNoUserInfo())) {
             throw IOException("文件地址须使用 HTTPS")
+        }
         return url
     }
 
@@ -845,17 +753,11 @@ class AsmrOneClient(
 
     private fun requestBuilder(url: HttpUrl, authEndpoint: Boolean = false): Request.Builder =
         Request.Builder().url(url).apply {
-            val dlsite =
-                listOf("dlsite.com", "dlsite.jp").any {
-                    url.host == it || url.host.endsWith(".$it")
-                }
-            if (dlsite) {
+            if (isDlsiteHost(url.host)) {
                 header("Referer", "https://www.dlsite.com/")
             } else {
                 val skipSiteHeaders = authEndpoint && !isOfficialMirrorHost(root.host)
-                if (!skipSiteHeaders) {
-                    MEDIA_HEADERS.forEach { (k, v) -> header(k, v) }
-                }
+                if (!skipSiteHeaders) MEDIA_HEADERS.forEach { (k, v) -> header(k, v) }
                 if (bearerToken.isNotBlank() && url.host == root.host) {
                     header("Authorization", "Bearer $bearerToken")
                 }

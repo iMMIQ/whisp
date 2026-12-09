@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -36,6 +33,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,14 +44,11 @@ import app.whisp.R
 import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
 import java.util.UUID
-import kotlin.math.abs
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Subtitle auto-scroll policy: animate only single-step transitions while visible. */
 @Composable
 internal fun PlayerPage(
     detail: WorkDetails?,
@@ -125,28 +120,16 @@ internal fun PlayerPage(
 
     DisposableEffect(activity, view, settings.bedsideDimMode, fullscreen) {
         val window = activity?.window
+        val activeDim = settings.bedsideDimMode && !fullscreen && window != null
         val originalBrightness = window?.attributes?.screenBrightness
         val previousKeepOn = view.keepScreenOn
-        if (settings.bedsideDimMode && !fullscreen && window != null) {
-            val lp = window.attributes
-            lp.screenBrightness = 0.01f
-            window.attributes = lp
+        if (activeDim) {
+            window.setScreenBrightness(0.01f)
             view.keepScreenOn = true
         }
         onDispose {
-            if (
-                window != null &&
-                    originalBrightness != null &&
-                    settings.bedsideDimMode &&
-                    !fullscreen
-            ) {
-                val lp = window.attributes
-                if (lp.screenBrightness != originalBrightness) {
-                    lp.screenBrightness = originalBrightness
-                    window.attributes = lp
-                }
-            }
-            if (settings.bedsideDimMode && !fullscreen) {
+            if (activeDim) {
+                if (originalBrightness != null) window.setScreenBrightness(originalBrightness)
                 view.keepScreenOn = previousKeepOn
             }
         }
@@ -184,7 +167,6 @@ internal fun PlayerPage(
             LibraryIndexer.subtitleCandidates(track, detail.attachments)
         }
     val hasSubtitleOverride = trackState?.subtitleSelectionOrNull() != null
-
     val scripts =
         remember(detail.attachments) {
             detail.attachments.filter { it.kind == "script" }.sortedBy { it.relativePath }
@@ -195,37 +177,38 @@ internal fun PlayerPage(
                 ?: scripts.firstOrNull()?.id
         }
 
+    fun updateSettings(transform: (Settings) -> Settings) {
+        scope.launch { graph.settings.update(transform) }
+    }
+
     val onRefreshOnlineWork: (() -> Unit)? =
         if (detail.work.originKind == SourceKind.ASMRONE && detail.work.sourceId != null) {
             {
                 if (!refreshingSource) {
-                    refreshingSource = true
-                    scope.launch {
-                        try {
-                            val sourceId = detail.work.sourceId
-                            val asmrId = detail.work.rj?.let(::asmrWorkNumber)
-                            if (asmrId != null) {
-                                graph.sync.importAsmrWork(sourceId, asmrId, existingOnly = true)
-                                val updated =
-                                    withContext(Dispatchers.IO) {
-                                        graph.library.workDetails(detail.work.id)
-                                    }
-                                if (updated != null) {
-                                    playback.playWork(
-                                        updated,
-                                        track.id,
-                                        startPosition = playback.currentPosition(),
-                                    )
+                    scope.launchGuarded(
+                        onBusy = { refreshingSource = it },
+                        onError = { graph.messages.tryEmit(it.message ?: "刷新作品地址失败") },
+                    ) {
+                        val asmrId = detail.work.rj?.let(::asmrWorkNumber)
+                        if (asmrId != null) {
+                            graph.sync.importAsmrWork(
+                                detail.work.sourceId,
+                                asmrId,
+                                existingOnly = true,
+                            )
+                            val updated =
+                                withContext(Dispatchers.IO) {
+                                    graph.library.workDetails(detail.work.id)
                                 }
-                            } else {
-                                playback.retryPlayback()
+                            if (updated != null) {
+                                playback.playWork(
+                                    updated,
+                                    track.id,
+                                    startPosition = playback.currentPosition(),
+                                )
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            graph.messages.tryEmit(e.message ?: "刷新作品地址失败")
-                        } finally {
-                            refreshingSource = false
+                        } else {
+                            playback.retryPlayback()
                         }
                     }
                 }
@@ -266,42 +249,33 @@ internal fun PlayerPage(
         Modifier.pointerInput(back, dismissThresholdPx, reduced, haptics) {
             val velocityTracker = VelocityTracker()
             var crossed = false
+            fun settleDismiss() {
+                scope.launch {
+                    dismissOffsetY.animateTo(
+                        0f,
+                        if (reduced) snap()
+                        else
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                    )
+                }
+            }
             detectVerticalDragGestures(
                 onDragStart = {
                     velocityTracker.resetTracking()
                     crossed = false
                 },
                 onDragEnd = {
-                    val velocityY = velocityTracker.calculateVelocity().y
-                    if (dismissOffsetY.value >= dismissThresholdPx || velocityY > 1100f) {
+                    if (
+                        dismissOffsetY.value >= dismissThresholdPx ||
+                            velocityTracker.calculateVelocity().y > 1100f
+                    ) {
                         back()
-                    } else {
-                        scope.launch {
-                            dismissOffsetY.animateTo(
-                                0f,
-                                if (reduced) snap()
-                                else
-                                    spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                            )
-                        }
-                    }
+                    } else settleDismiss()
                 },
-                onDragCancel = {
-                    scope.launch {
-                        dismissOffsetY.animateTo(
-                            0f,
-                            if (reduced) snap()
-                            else
-                                spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                ),
-                        )
-                    }
-                },
+                onDragCancel = ::settleDismiss,
                 onVerticalDrag = { change, delta ->
                     val next = (dismissOffsetY.value + delta).coerceAtLeast(0f)
                     if (next > 0f || dismissOffsetY.value > 0f) {
@@ -312,9 +286,7 @@ internal fun PlayerPage(
                         if (nowCrossed && !crossed) {
                             crossed = true
                             haptics.tick()
-                        } else if (!nowCrossed) {
-                            crossed = false
-                        }
+                        } else if (!nowCrossed) crossed = false
                     }
                 },
             )
@@ -336,10 +308,7 @@ internal fun PlayerPage(
                 derivedStateOf {
                     val pos = if (state.trackId == track.id) timeline.value else fallbackPosition
                     val current =
-                        SubtitleTimeline.current(
-                            cues,
-                            (pos - trackOffsetMs).coerceAtLeast(0),
-                        )
+                        SubtitleTimeline.current(cues, (pos - trackOffsetMs).coerceAtLeast(0))
                     val matched = displayCues.getOrNull(current)
                     if (matched != null) matched.text to matched.secondaryText
                     else
@@ -348,23 +317,8 @@ internal fun PlayerPage(
                         else "") to null
                 }
             }
-        val fullscreenPreviewCaption: ((Long) -> String?)? =
-            remember(cues, trackBookmarks, trackOffsetMs) {
-                if (cues.isEmpty() && trackBookmarks.isEmpty()) null
-                else
-                    { posMs ->
-                        val nearBookmark =
-                            trackBookmarks
-                                .minByOrNull { abs(it.positionMs - posMs) }
-                                ?.takeIf { abs(it.positionMs - posMs) <= 2_500L }
-                        val adjusted = (posMs - trackOffsetMs).coerceAtLeast(0L)
-                        val cueText =
-                            SubtitleTimeline.current(cues, adjusted)
-                                .takeIf { it >= 0 }
-                                ?.let { cues[it].text }
-                        cueText ?: nearBookmark?.let { "★ ${it.title}" }
-                    }
-            }
+        val fullscreenPreviewCaption =
+            rememberScrubCaptionProvider(cues, trackBookmarks, trackOffsetMs)
         FullScreenVideo(
             playback = playback,
             trackId = track.id,
@@ -430,73 +384,35 @@ internal fun PlayerPage(
         ) {
             val width = maxWidth
             val height = maxHeight
-            val onToggleFavorite: () -> Unit = {
-                scope.launch { graph.library.toggleFavorite(detail.work.id) }
-            }
             val onOpenWorkDetail: () -> Unit = { openDetail(detail.work.id) }
-            val onDirectSeekCue: (Cue) -> Unit = { cue ->
-                val targetPos = (cue.startMs + trackOffsetMs).coerceAtLeast(0L)
-                haptics.tick()
-                followSignal++
-                if (shownTrack != null) {
-                    // Keep paused state intact when browsing subtitles silently; resume only if
-                    // already playing.
-                    playback.seek(targetPos)
-                } else {
-                    playback.playWork(detail, track.id, startPosition = targetPos)
-                }
-            }
-            val controls: @Composable (Modifier, Boolean) -> Unit = { mod, showTrackHeader ->
-                PlayerControls(
-                    detail = detail,
-                    track = track,
-                    coverImage = coverImage,
-                    state = state,
-                    shownTrack = shownTrack,
-                    opening = opening,
+            val subtitleState =
+                PlayerSubtitleViewState(
                     cues = cues,
                     displayCues = displayCues,
-                    trackBookmarks = trackBookmarks,
                     trackOffsetMs = trackOffsetMs,
                     loading = loading,
-                    subtitleError = subtitleError,
+                    error = subtitleError,
                     embeddedSubtitle = embeddedSubtitle,
-                    settings = settings,
-                    markA = markA,
-                    lastClearedLoop = lastClearedLoop,
-                    inlineAbBar = inlineAbBar,
-                    fallbackPosition = fallbackPosition,
-                    hasQueue = queueTracks.isNotEmpty(),
-                    coverFocusMode = coverFocusMode && width <= height,
-                    showTrackHeader = showTrackHeader,
-                    showScript = showScript && scripts.isNotEmpty(),
-                    scripts = scripts,
-                    preferredScriptId = preferredScriptId,
-                    video = video,
                     followSignal = followSignal,
-                    refreshingSource = refreshingSource,
-                    dismissDragModifier = dismissDragModifier,
-                    graph = graph,
-                    playback = playback,
-                    onToggleFavorite = onToggleFavorite,
+                )
+            val sheetActions =
+                PlayerSheetActions(
+                    onToggleFavorite = {
+                        scope.launch { graph.library.toggleFavorite(detail.work.id) }
+                    },
                     onOpenWorkDetail = onOpenWorkDetail,
                     onAmbientColor = { ambientSeed = it },
-                    onDirectSeekCue = onDirectSeekCue,
+                    onDirectSeekCue = { cue ->
+                        val targetPos = (cue.startMs + trackOffsetMs).coerceAtLeast(0L)
+                        haptics.tick()
+                        followSignal++
+                        if (shownTrack != null) playback.seek(targetPos)
+                        else playback.playWork(detail, track.id, startPosition = targetPos)
+                    },
                     onLongPressSubtitle = { subtitleAction = it },
                     onSaveLoopAsBookmark = {
-                        val cueIndex =
-                            SubtitleTimeline.anchor(
-                                cues,
-                                (state.loopStart - trackOffsetMs).coerceAtLeast(0),
-                            )
                         bookmark =
-                            BookmarkDraft.forLoop(
-                                track.id,
-                                state.loopStart,
-                                state.loopEnd,
-                                cues.getOrNull(cueIndex)?.text
-                                    ?: "${clock(state.loopStart)}–${clock(state.loopEnd)}",
-                            )
+                            BookmarkDraft.forCurrentLoop(track.id, state, cues, trackOffsetMs)
                     },
                     onToggleInlineAb = { inlineAbBar = !inlineAbBar },
                     onCloseInlineAb = {
@@ -510,7 +426,35 @@ internal fun PlayerPage(
                     onOpenPreferences = { preferences = true },
                     onOpenMore = { more = true },
                     onRefreshOnlineWork = onRefreshOnlineWork,
+                )
+            val controls: @Composable (Modifier, Boolean) -> Unit = { mod, showTrackHeader ->
+                PlayerControls(
+                    detail = detail,
+                    track = track,
+                    coverImage = coverImage,
+                    state = state,
+                    shownTrack = shownTrack,
+                    opening = opening,
+                    subtitles = subtitleState,
+                    trackBookmarks = trackBookmarks,
+                    settings = settings,
+                    markA = markA,
+                    lastClearedLoop = lastClearedLoop,
+                    inlineAbBar = inlineAbBar,
+                    fallbackPosition = fallbackPosition,
+                    hasQueue = queueTracks.isNotEmpty(),
+                    coverFocusMode = coverFocusMode && width <= height,
+                    showTrackHeader = showTrackHeader,
+                    showScript = showScript && scripts.isNotEmpty(),
+                    scripts = scripts,
+                    preferredScriptId = preferredScriptId,
+                    video = video,
+                    refreshingSource = refreshingSource,
+                    graph = graph,
+                    playback = playback,
+                    actions = sheetActions,
                     modifier = mod,
+                    dismissDragModifier = dismissDragModifier,
                 )
             }
             if (width > height) {
@@ -622,9 +566,7 @@ internal fun PlayerPage(
                     onTrackOffsetChange = { nextOffset ->
                         scope.launch { graph.library.setTrackSubtitleOffset(track.id, nextOffset) }
                     },
-                    onUpdateSettings = { transform ->
-                        scope.launch { graph.settings.update(transform) }
-                    },
+                    onUpdateSettings = ::updateSettings,
                     hasCandidates = subtitleCandidates.isNotEmpty(),
                     onOpenPicker = { subtitlePicker = true },
                     onOpenSearch = { subtitleSearch = true },
@@ -636,6 +578,8 @@ internal fun PlayerPage(
             }
         }
     }
+
+    val importSubtitleLauncher = rememberSubtitleImporter(graph, detail.work.id, track.id)
 
     if (queue) {
         PlayerQueueSheet(
@@ -653,33 +597,6 @@ internal fun PlayerPage(
             },
         )
     }
-    val importSubtitleLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            scope.launch {
-                try {
-                    val fileName =
-                        withContext(Dispatchers.IO) {
-                            context.contentResolver
-                                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                        } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "external.vtt"
-                    val added =
-                        graph.offline.importExternalSubtitle(
-                            workId = detail.work.id,
-                            trackId = track.id,
-                            uri = uri,
-                            displayName = fileName,
-                        )
-                    graph.messages.tryEmit("已导入外挂字幕：${added.fileName}")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    graph.messages.tryEmit(e.message ?: "导入字幕失败")
-                }
-            }
-        }
-
     if (fragments) {
         PlayerFragmentsSheet(
             detail = detail,
@@ -700,9 +617,7 @@ internal fun PlayerPage(
                             actionLabel = "撤销",
                             duration = SnackbarDuration.Short,
                         )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        graph.library.saveBookmark(item)
-                    }
+                    if (res == SnackbarResult.ActionPerformed) graph.library.saveBookmark(item)
                 }
             },
             onAddBookmarkToPlaylist = { item ->
@@ -722,11 +637,7 @@ internal fun PlayerPage(
         )
     }
     playlistRequest?.let { req ->
-        AddToPlaylistSheet(
-            graph = graph,
-            request = req,
-            onDismiss = { playlistRequest = null },
-        )
+        AddToPlaylistSheet(graph = graph, request = req, onDismiss = { playlistRequest = null })
     }
     if (timer) {
         SleepTimerDialog(
@@ -739,11 +650,9 @@ internal fun PlayerPage(
             onSelectMinutes = playback::setTimer,
             onExtendMinutes = playback::extendTimer,
             onStopAfterTrack = playback::setStopAfterTrack,
-            onSelectFadeSeconds = { sec ->
-                scope.launch { graph.settings.update { it.copy(sleepFadeSeconds = sec) } }
-            },
+            onSelectFadeSeconds = { sec -> updateSettings { it.copy(sleepFadeSeconds = sec) } },
             onToggleShakeExtend = { enabled ->
-                scope.launch { graph.settings.update { it.copy(shakeExtendTimer = enabled) } }
+                updateSettings { it.copy(shakeExtendTimer = enabled) }
             },
             onJumpToStartAnchor = playback::jumpToTimerStartAnchor,
             onDismiss = { timer = false },
@@ -785,9 +694,7 @@ internal fun PlayerPage(
                 followSignal++
                 playback.playWork(detail, track.id, startPosition = cueStart)
             },
-            onSaveCue = {
-                bookmark = BookmarkDraft.fromCue(track.id, cue, trackOffsetMs)
-            },
+            onSaveCue = { bookmark = BookmarkDraft.fromCue(track.id, cue, trackOffsetMs) },
             onMarkLoopStart = {
                 playback.setLoopDraftStart(cueStart)
                 inlineAbBar = true
@@ -850,9 +757,12 @@ internal fun PlayerPage(
             onSearchWork = { q -> playback.subtitles.searchWorkSubtitles(detail, q) },
             onJumpTrack = { targetTrack, cue ->
                 val offset = graph.library.subtitleOffsetFor(targetTrack.id)
-                val targetPos = (cue.startMs + offset).coerceAtLeast(0L)
                 followSignal++
-                playback.playWork(detail, targetTrack.id, startPosition = targetPos)
+                playback.playWork(
+                    detail,
+                    targetTrack.id,
+                    startPosition = (cue.startMs + offset).coerceAtLeast(0L),
+                )
             },
             onDismiss = { subtitleSearch = false },
         )
@@ -864,12 +774,9 @@ internal fun PlayerPage(
             audioOutputLabel = audioOutput.label,
             bedsideDimMode = settings.bedsideDimMode,
             hasSubtitles = hasAnySubtitles,
-            hasSubtitleCandidates = true,
             onSpeedChange = playback::setPlaybackSpeed,
             onToggleBedsideDim = {
-                scope.launch {
-                    graph.settings.update { it.copy(bedsideDimMode = !it.bedsideDimMode) }
-                }
+                updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
             },
             onOpenDetail = { openDetail(detail.work.id) },
             onSubtitleTune = { subtitleTune = true },
@@ -882,10 +789,9 @@ internal fun PlayerPage(
         )
     }
     if (precise) {
-        val duration = state.durationMs.takeIf { it > 0 } ?: track.durationMs
         PreciseSeekDialog(
             trackId = track.id,
-            duration = duration,
+            duration = state.durationMs.takeIf { it > 0 } ?: track.durationMs,
             canSeek = shownTrack != null,
             initialPosition = playback::currentPosition,
             onSeek = playback::seek,
@@ -905,7 +811,7 @@ internal fun PlayerPage(
                 scope.launch { graph.library.setTrackSubtitleOffset(track.id, nextOffset) }
             },
             onSpeedChange = playback::setPlaybackSpeed,
-            onUpdateSettings = { transform -> scope.launch { graph.settings.update(transform) } },
+            onUpdateSettings = ::updateSettings,
             onDismiss = { preferences = false },
         )
     }
@@ -970,6 +876,35 @@ private fun PlayerTopBar(
 }
 
 @Composable
+private fun CoverTitleMeta(
+    work: WorkEntity,
+    titleStyle: TextStyle,
+    artistStyle: TextStyle,
+    onOpenWorkDetail: () -> Unit,
+) {
+    Text(
+        shortTitle(work.title).ifBlank { work.title },
+        style = titleStyle,
+        color = Cream,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenWorkDetail),
+    )
+    if (work.artist.isNotBlank()) {
+        Text(
+            work.artist,
+            style = artistStyle,
+            color = Muted,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+@Composable
 private fun LandscapeCoverPane(
     detail: WorkDetails,
     coverImage: WhispImage?,
@@ -1016,27 +951,12 @@ private fun LandscapeCoverPane(
                 onAmbientColor = onAmbientColor,
             )
             Spacer(Modifier.height(14.dp))
-            Text(
-                shortTitle(detail.work.title).ifBlank { detail.work.title },
-                style = MaterialTheme.typography.titleLarge,
-                color = Cream,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier =
-                    Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenWorkDetail),
+            CoverTitleMeta(
+                detail.work,
+                MaterialTheme.typography.titleLarge,
+                MaterialTheme.typography.bodySmall,
+                onOpenWorkDetail,
             )
-            if (detail.work.artist.isNotBlank()) {
-                Text(
-                    detail.work.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
         }
     }
 }
@@ -1063,7 +983,6 @@ private fun PlayerCover(
     dismissDragModifier: Modifier,
 ) {
     val bg = MaterialTheme.colorScheme.background
-    val reduced = LocalReducedMotion.current
     var videoOverlayVisible by remember(track.id, showVideo) { mutableStateOf(true) }
     val showOverlay = !showVideo || videoOverlayVisible || !state.playing
     Box(
@@ -1098,11 +1017,11 @@ private fun PlayerCover(
                 onAmbientColor = onAmbientColor,
             )
         }
-        AnimatedVisibility(
+        WhispFadeVisibility(
             visible = showOverlay,
-            enter = fadeIn(tween(if (reduced) 0 else 140)),
-            exit = fadeOut(tween(if (reduced) 0 else 140)),
             modifier = Modifier.matchParentSize(),
+            enterMs = 140,
+            exitMs = 140,
         ) {
             Box(Modifier.fillMaxSize()) {
                 Box(
@@ -1152,9 +1071,8 @@ private fun PlayerCover(
                                 "全屏",
                                 enabled = shownTrack != null,
                                 haptic = HapticKind.Tick,
-                            ) {
-                                onFullscreen()
-                            }
+                                action = onFullscreen,
+                            )
                         }
                     }
                 }
@@ -1195,27 +1113,12 @@ internal fun CoverFocusPane(
             onAmbientColor = onAmbientColor,
         )
         Spacer(Modifier.height(20.dp))
-        Text(
-            shortTitle(detail.work.title).ifBlank { detail.work.title },
-            style = MaterialTheme.typography.headlineSmall,
-            color = Cream,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier =
-                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenWorkDetail),
+        CoverTitleMeta(
+            detail.work,
+            MaterialTheme.typography.headlineSmall,
+            MaterialTheme.typography.bodyMedium,
+            onOpenWorkDetail,
         )
-        if (detail.work.artist.isNotBlank()) {
-            Text(
-                detail.work.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Muted,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
         Row(
             Modifier.padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1223,7 +1126,7 @@ internal fun CoverFocusPane(
         ) {
             Text(
                 trackTitle,
-                style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.bodySmall.tnum,
                 color = Rose.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,

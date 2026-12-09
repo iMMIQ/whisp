@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
 import app.whisp.data.*
 import java.util.LinkedHashMap
 import kotlinx.coroutines.*
@@ -101,21 +98,14 @@ class DlsiteDetailsLoader(
                         }
                     val combined = fetched.preserving(cache[workId]?.details ?: mergedSeed)
                     library.saveDlsiteDetails(workId, combined)
-                    val me = currentCoroutineContext()[Job]
-                    if (activeJobs[key] === me && cache.containsKey(workId)) {
-                        put(workId, cache[workId]!!.copy(details = combined))
+                    updateIfCurrent(workId, key, currentCoroutineContext()[Job]) {
+                        it.copy(details = combined)
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    val me = currentCoroutineContext()[Job]
-                    if (activeJobs[key] === me && cache.containsKey(workId)) {
-                        put(
-                            workId,
-                            cache[workId]!!.let {
-                                it.copy(errors = it.errors + (part to (e.message ?: "读取失败")))
-                            },
-                        )
+                    updateIfCurrent(workId, key, currentCoroutineContext()[Job]) {
+                        it.copy(errors = it.errors + (part to (e.message ?: "读取失败")))
                     }
                 } finally {
                     val me = currentCoroutineContext()[Job]
@@ -127,6 +117,17 @@ class DlsiteDetailsLoader(
             }
         activeJobs[key] = job
         job.start()
+    }
+
+    private fun updateIfCurrent(
+        workId: String,
+        key: Pair<String, String>,
+        me: Job?,
+        transform: (DlsiteUiState) -> DlsiteUiState,
+    ) {
+        if (activeJobs[key] === me) {
+            cache[workId]?.let { put(workId, transform(it)) }
+        }
     }
 
     private fun put(workId: String, state: DlsiteUiState) {

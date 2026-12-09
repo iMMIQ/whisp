@@ -15,32 +15,19 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Low-overhead PCM audio processor for ASMR / voice listening:
- * - Stereo channel swap (fixes inverted binaural recordings or reversed sleep earbuds)
- * - Mono downmix (for single-ear side sleeping)
- * - Stereo L/R balance attenuation (for uneven ear fit or side-sleeping preference)
- * - 80 Hz low-cut rumble filter (reduces mic handling noise & breath pops)
- * - Per-work loudness gain (-12 dB .. +12 dB) with soft-clip safety
- * - 3-tier night dynamic softener (gentle / standard / strong whisper lift + peak limiter)
- *
- * All parameters are volatile so toggling takes effect on the very next audio frame without
- * resetting playback, while [AudioOffload] keeps hardware DSP offload enabled whenever all effects
- * are neutral.
+ * Low-overhead PCM audio processor for ASMR / voice listening: stereo channel swap, mono downmix,
+ * L/R balance attenuation, 80 Hz rumble filter, per-work gain with soft-clip safety, and 3-tier
+ * night dynamic softener. Volatile settings take effect on the next frame without resetting
+ * playback while [AudioOffload] keeps hardware DSP offload active whenever all effects are neutral.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 class WhispAudioProcessor : BaseAudioProcessor() {
     @Volatile var swapChannels: Boolean = false
-
     @Volatile var monoAudio: Boolean = false
-
     @Volatile var nightDynamics: Boolean = false
-
     @Volatile var nightDynamicsStrength: Int = 2
-
     @Volatile var stereoBalance: Float = 0f
-
     @Volatile var highPassFilter: Boolean = false
-
     @Volatile var workGainLinear: Float = 1f
 
     val hasActiveEffects: Boolean
@@ -70,13 +57,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         val sr = inputAudioFormat.sampleRate.coerceAtLeast(8000).toDouble()
-        // Fast 4 ms attack to catch sudden bangs/laughs, smooth 180 ms release to avoid pumping.
         attackCoeff = (1.0 - exp(-1.0 / (0.004 * sr))).toFloat()
         releaseCoeff = (1.0 - exp(-1.0 / (0.180 * sr))).toFloat()
-        // 1st-order 80 Hz rumble/DC high-pass filter coefficient: RC / (RC + dt).
         val rc = 1.0 / (2.0 * PI * 80.0)
-        val dt = 1.0 / sr
-        hpAlpha = (rc / (rc + dt)).toFloat()
+        hpAlpha = (rc / (rc + 1.0 / sr)).toFloat()
         return inputAudioFormat
     }
 
@@ -100,51 +84,39 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         val gain = workGainLinear.coerceIn(0.25f, 4f)
         val hp = if (highPassFilter) hpAlpha else 0f
         val out = replaceOutputBuffer(remaining)
-        val active =
-            swap ||
-                mono ||
-                nightStrength > 0 ||
-                abs(balance) > 0.005f ||
-                abs(gain - 1f) > 0.005f ||
-                hp > 0f
-        if (!active) {
+        val hasFloatStage =
+            nightStrength > 0 || abs(balance) > 0.005f || abs(gain - 1f) > 0.005f || hp > 0f
+        if (!swap && !mono && !hasFloatStage) {
             out.put(inputBuffer)
             out.flip()
             return
         }
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT ->
-                processPcm16(
-                    inputBuffer,
-                    out,
-                    inputAudioFormat.channelCount,
-                    swap,
-                    mono,
-                    nightStrength,
-                    balance,
-                    gain,
-                    hp,
-                )
-            C.ENCODING_PCM_FLOAT ->
-                processPcmFloat(
-                    inputBuffer,
-                    out,
-                    inputAudioFormat.channelCount,
-                    swap,
-                    mono,
-                    nightStrength,
-                    balance,
-                    gain,
-                    hp,
-                )
-            else -> out.put(inputBuffer)
+        val encoding = inputAudioFormat.encoding
+        if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
+            out.put(inputBuffer)
+            out.flip()
+            return
         }
+        processPcm(
+            input = inputBuffer,
+            output = out,
+            isFloat = encoding == C.ENCODING_PCM_FLOAT,
+            channels = inputAudioFormat.channelCount,
+            swap = swap,
+            mono = mono,
+            nightStrength = nightStrength,
+            balance = balance,
+            gainLinear = gain,
+            hpCoeff = hp,
+            hasFloatStage = hasFloatStage,
+        )
         out.flip()
     }
 
-    private fun processPcm16(
+    private fun processPcm(
         input: ByteBuffer,
         output: ByteBuffer,
+        isFloat: Boolean,
         channels: Int,
         swap: Boolean,
         mono: Boolean,
@@ -152,123 +124,78 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         balance: Float,
         gainLinear: Float,
         hpCoeff: Float,
+        hasFloatStage: Boolean,
     ) {
+        val bytesPerSample = if (isFloat) 4 else 2
         if (channels == 2) {
-            val frames = input.remaining() / 4
+            val frameBytes = bytesPerSample * 2
+            val frames = input.remaining() / frameBytes
             if (frames > 0) {
+                val byteLen = frames * frameBytes
                 if (DspNative.available && input.isDirect && output.isDirect) {
-                    DspNative.processPcm16Stereo(
-                        input = input,
-                        inPos = input.position(),
-                        output = output,
-                        outPos = output.position(),
-                        frames = frames,
-                        swap = swap,
-                        mono = mono,
-                        nightStrength = nightStrength,
-                        balance = balance,
-                        gainLinear = gainLinear,
-                        highPassCoeff = hpCoeff,
-                        attackCoeff = attackCoeff,
-                        releaseCoeff = releaseCoeff,
-                        state = dspState,
-                    )
-                    val byteLen = frames * 4
+                    if (isFloat) {
+                        DspNative.processPcmFloatStereo(
+                            input,
+                            input.position(),
+                            output,
+                            output.position(),
+                            frames,
+                            swap,
+                            mono,
+                            nightStrength,
+                            balance,
+                            gainLinear,
+                            hpCoeff,
+                            attackCoeff,
+                            releaseCoeff,
+                            dspState,
+                        )
+                    } else {
+                        DspNative.processPcm16Stereo(
+                            input,
+                            input.position(),
+                            output,
+                            output.position(),
+                            frames,
+                            swap,
+                            mono,
+                            nightStrength,
+                            balance,
+                            gainLinear,
+                            hpCoeff,
+                            attackCoeff,
+                            releaseCoeff,
+                            dspState,
+                        )
+                    }
                     input.position(input.position() + byteLen)
                     output.position(output.position() + byteLen)
                 } else {
-                    val sampleCount = frames * 2
-                    if (pcm16Scratch.size < sampleCount) pcm16Scratch = ShortArray(sampleCount)
-                    val samples = pcm16Scratch
-                    input.asShortBuffer().get(samples, 0, sampleCount)
-                    input.position(input.position() + sampleCount * 2)
-                    val hasBalance = abs(balance) > 0.005f
-                    val hasGain = abs(gainLinear - 1f) > 0.005f
-                    val hasHp = hpCoeff > 0f
-                    if (nightStrength == 0 && !hasBalance && !hasGain && !hasHp) {
-                        var i = 0
-                        if (mono) {
-                            while (i < sampleCount) {
-                                val m =
-                                    ((samples[i].toInt() + samples[i + 1].toInt()) / 2).toShort()
-                                samples[i] = m
-                                samples[i + 1] = m
-                                i += 2
-                            }
-                        } else if (swap) {
-                            while (i < sampleCount) {
-                                val tmp = samples[i]
-                                samples[i] = samples[i + 1]
-                                samples[i + 1] = tmp
-                                i += 2
-                            }
-                        }
-                    } else {
-                        val leftMul = (1f - balance).coerceIn(0f, 1f)
-                        val rightMul = (1f + balance).coerceIn(0f, 1f)
-                        var prevInL = dspState[1]
-                        var prevOutL = dspState[2]
-                        var prevInR = dspState[3]
-                        var prevOutR = dspState[4]
-                        var i = 0
-                        while (i < sampleCount) {
-                            var l = samples[i] * INV_PCM16
-                            var r = samples[i + 1] * INV_PCM16
-                            if (mono) {
-                                val m = (l + r) * 0.5f
-                                l = m
-                                r = m
-                            } else if (swap) {
-                                val tmp = l
-                                l = r
-                                r = tmp
-                            }
-                            if (hasHp) {
-                                val yl = hpCoeff * (prevOutL + l - prevInL)
-                                val yr = hpCoeff * (prevOutR + r - prevInR)
-                                prevInL = l
-                                prevOutL = yl
-                                prevInR = r
-                                prevOutR = yr
-                                l = yl
-                                r = yr
-                            }
-                            if (hasGain) {
-                                l *= gainLinear
-                                r *= gainLinear
-                            }
-                            if (nightStrength > 0) {
-                                val g = computeNightGain(max(abs(l), abs(r)), nightStrength)
-                                l *= g
-                                r *= g
-                            }
-                            if (hasBalance) {
-                                l *= leftMul
-                                r *= rightMul
-                            }
-                            samples[i] = floatToPcm16(softClip(l))
-                            samples[i + 1] = floatToPcm16(softClip(r))
-                            i += 2
-                        }
-                        dspState[1] = prevInL
-                        dspState[2] = prevOutL
-                        dspState[3] = prevInR
-                        dspState[4] = prevOutR
-                    }
-                    output.asShortBuffer().put(samples, 0, sampleCount)
-                    output.position(output.position() + sampleCount * 2)
+                    processStereoFallback(
+                        input,
+                        output,
+                        isFloat,
+                        frames * 2,
+                        swap,
+                        mono,
+                        nightStrength,
+                        balance,
+                        gainLinear,
+                        hpCoeff,
+                        hasFloatStage,
+                    )
                 }
             }
             while (input.hasRemaining()) output.put(input.get())
             return
         }
-        val frameBytes = channels * 2
+        val frameBytes = channels * bytesPerSample
         while (input.remaining() >= frameBytes) {
-            var peak = 0f
             val startPos = input.position()
+            var peak = 0f
             var sum = 0f
             for (c in 0 until channels) {
-                val sample = input.getShort(startPos + c * 2) * INV_PCM16 * gainLinear
+                val sample = readSample(input, startPos + c * bytesPerSample, isFloat) * gainLinear
                 sum += sample
                 peak = max(peak, abs(sample))
             }
@@ -277,149 +204,140 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             for (c in 0 until channels) {
                 val raw =
                     if (mono && channels > 1) monoVal
-                    else input.getShort(startPos + c * 2) * INV_PCM16 * gainLinear
+                    else readSample(input, startPos + c * bytesPerSample, isFloat) * gainLinear
                 val processed = softClip(raw * gain)
-                output.putShort(floatToPcm16(processed))
+                if (isFloat) output.putFloat(processed)
+                else output.putShort(floatToPcm16(processed))
             }
             input.position(startPos + frameBytes)
         }
         while (input.hasRemaining()) output.put(input.get())
     }
 
-    private fun processPcmFloat(
+    private fun processStereoFallback(
         input: ByteBuffer,
         output: ByteBuffer,
-        channels: Int,
+        isFloat: Boolean,
+        sampleCount: Int,
         swap: Boolean,
         mono: Boolean,
         nightStrength: Int,
         balance: Float,
         gainLinear: Float,
         hpCoeff: Float,
+        hasFloatStage: Boolean,
     ) {
-        if (channels == 2) {
-            val frames = input.remaining() / 8
-            if (frames > 0) {
-                if (DspNative.available && input.isDirect && output.isDirect) {
-                    DspNative.processPcmFloatStereo(
-                        input = input,
-                        inPos = input.position(),
-                        output = output,
-                        outPos = output.position(),
-                        frames = frames,
-                        swap = swap,
-                        mono = mono,
-                        nightStrength = nightStrength,
-                        balance = balance,
-                        gainLinear = gainLinear,
-                        highPassCoeff = hpCoeff,
-                        attackCoeff = attackCoeff,
-                        releaseCoeff = releaseCoeff,
-                        state = dspState,
-                    )
-                    val byteLen = frames * 8
-                    input.position(input.position() + byteLen)
-                    output.position(output.position() + byteLen)
-                } else {
-                    val sampleCount = frames * 2
-                    if (pcmFloatScratch.size < sampleCount) {
-                        pcmFloatScratch = FloatArray(sampleCount)
-                    }
-                    val samples = pcmFloatScratch
-                    input.asFloatBuffer().get(samples, 0, sampleCount)
-                    input.position(input.position() + sampleCount * 4)
-                    val hasBalance = abs(balance) > 0.005f
-                    val hasGain = abs(gainLinear - 1f) > 0.005f
-                    val hasHp = hpCoeff > 0f
-                    val leftMul = (1f - balance).coerceIn(0f, 1f)
-                    val rightMul = (1f + balance).coerceIn(0f, 1f)
-                    var prevInL = dspState[1]
-                    var prevOutL = dspState[2]
-                    var prevInR = dspState[3]
-                    var prevOutR = dspState[4]
-                    var i = 0
-                    while (i < sampleCount) {
-                        var l = samples[i]
-                        var r = samples[i + 1]
-                        if (mono) {
-                            val m = (l + r) * 0.5f
-                            l = m
-                            r = m
-                        } else if (swap) {
-                            val tmp = l
-                            l = r
-                            r = tmp
-                        }
-                        if (hasHp) {
-                            val yl = hpCoeff * (prevOutL + l - prevInL)
-                            val yr = hpCoeff * (prevOutR + r - prevInR)
-                            prevInL = l
-                            prevOutL = yl
-                            prevInR = r
-                            prevOutR = yr
-                            l = yl
-                            r = yr
-                        }
-                        if (hasGain) {
-                            l *= gainLinear
-                            r *= gainLinear
-                        }
-                        if (nightStrength > 0) {
-                            val g = computeNightGain(max(abs(l), abs(r)), nightStrength)
-                            l *= g
-                            r *= g
-                        }
-                        if (hasBalance) {
-                            l *= leftMul
-                            r *= rightMul
-                        }
-                        if (nightStrength > 0 || hasGain || hasHp || hasBalance) {
-                            l = softClip(l)
-                            r = softClip(r)
-                        }
-                        samples[i] = l
-                        samples[i + 1] = r
-                        i += 2
-                    }
-                    dspState[1] = prevInL
-                    dspState[2] = prevOutL
-                    dspState[3] = prevInR
-                    dspState[4] = prevOutR
-                    output.asFloatBuffer().put(samples, 0, sampleCount)
-                    output.position(output.position() + sampleCount * 4)
+        if (!isFloat && !hasFloatStage) {
+            if (pcm16Scratch.size < sampleCount) pcm16Scratch = ShortArray(sampleCount)
+            val samples = pcm16Scratch
+            input.asShortBuffer().get(samples, 0, sampleCount)
+            input.position(input.position() + sampleCount * 2)
+            var i = 0
+            if (mono) {
+                while (i < sampleCount) {
+                    val m = ((samples[i].toInt() + samples[i + 1].toInt()) / 2).toShort()
+                    samples[i] = m
+                    samples[i + 1] = m
+                    i += 2
+                }
+            } else if (swap) {
+                while (i < sampleCount) {
+                    val tmp = samples[i]
+                    samples[i] = samples[i + 1]
+                    samples[i + 1] = tmp
+                    i += 2
                 }
             }
-            while (input.hasRemaining()) output.put(input.get())
+            output.asShortBuffer().put(samples, 0, sampleCount)
+            output.position(output.position() + sampleCount * 2)
             return
         }
-        val frameBytes = channels * 4
-        while (input.remaining() >= frameBytes) {
-            var peak = 0f
-            val startPos = input.position()
-            var sum = 0f
-            for (c in 0 until channels) {
-                val sample = input.getFloat(startPos + c * 4) * gainLinear
-                sum += sample
-                peak = max(peak, abs(sample))
-            }
-            val gain = if (nightStrength > 0) computeNightGain(peak, nightStrength) else 1f
-            val monoVal = if (mono && channels > 1) sum / channels else 0f
-            for (c in 0 until channels) {
-                val raw =
-                    if (mono && channels > 1) monoVal
-                    else input.getFloat(startPos + c * 4) * gainLinear
-                val processed = softClip(raw * gain)
-                output.putFloat(processed)
-            }
-            input.position(startPos + frameBytes)
+        if (pcmFloatScratch.size < sampleCount) pcmFloatScratch = FloatArray(sampleCount)
+        val floats = pcmFloatScratch
+        if (isFloat) {
+            input.asFloatBuffer().get(floats, 0, sampleCount)
+            input.position(input.position() + sampleCount * 4)
+        } else {
+            if (pcm16Scratch.size < sampleCount) pcm16Scratch = ShortArray(sampleCount)
+            val shorts = pcm16Scratch
+            input.asShortBuffer().get(shorts, 0, sampleCount)
+            input.position(input.position() + sampleCount * 2)
+            for (i in 0 until sampleCount) floats[i] = shorts[i] * INV_PCM16
         }
-        while (input.hasRemaining()) output.put(input.get())
+        val hasBalance = abs(balance) > 0.005f
+        val hasGain = abs(gainLinear - 1f) > 0.005f
+        val hasHp = hpCoeff > 0f
+        val leftMul = (1f - balance).coerceIn(0f, 1f)
+        val rightMul = (1f + balance).coerceIn(0f, 1f)
+        var prevInL = dspState[1]
+        var prevOutL = dspState[2]
+        var prevInR = dspState[3]
+        var prevOutR = dspState[4]
+        var i = 0
+        while (i < sampleCount) {
+            var l = floats[i]
+            var r = floats[i + 1]
+            if (mono) {
+                val m = (l + r) * 0.5f
+                l = m
+                r = m
+            } else if (swap) {
+                val tmp = l
+                l = r
+                r = tmp
+            }
+            if (hasHp) {
+                val yl = hpCoeff * (prevOutL + l - prevInL)
+                val yr = hpCoeff * (prevOutR + r - prevInR)
+                prevInL = l
+                prevOutL = yl
+                prevInR = r
+                prevOutR = yr
+                l = yl
+                r = yr
+            }
+            if (hasGain) {
+                l *= gainLinear
+                r *= gainLinear
+            }
+            if (nightStrength > 0) {
+                val g = computeNightGain(max(abs(l), abs(r)), nightStrength)
+                l *= g
+                r *= g
+            }
+            if (hasBalance) {
+                l *= leftMul
+                r *= rightMul
+            }
+            if (hasFloatStage) {
+                l = softClip(l)
+                r = softClip(r)
+            }
+            floats[i] = l
+            floats[i + 1] = r
+            i += 2
+        }
+        dspState[1] = prevInL
+        dspState[2] = prevOutL
+        dspState[3] = prevInR
+        dspState[4] = prevOutR
+        if (isFloat) {
+            output.asFloatBuffer().put(floats, 0, sampleCount)
+            output.position(output.position() + sampleCount * 4)
+        } else {
+            val shorts = pcm16Scratch
+            for (k in 0 until sampleCount) shorts[k] = floatToPcm16(floats[k])
+            output.asShortBuffer().put(shorts, 0, sampleCount)
+            output.position(output.position() + sampleCount * 2)
+        }
     }
+
+    private fun readSample(buffer: ByteBuffer, offset: Int, isFloat: Boolean): Float =
+        if (isFloat) buffer.getFloat(offset) else buffer.getShort(offset) * INV_PCM16
 
     internal fun computeNightGain(peak: Float, strength: Int = 2): Float {
         var env = dspState[0]
-        val coeff = if (peak > env) attackCoeff else releaseCoeff
-        env += coeff * (peak - env)
+        env += (if (peak > env) attackCoeff else releaseCoeff) * (peak - env)
         dspState[0] = env
         val makeup: Float
         val threshold: Float

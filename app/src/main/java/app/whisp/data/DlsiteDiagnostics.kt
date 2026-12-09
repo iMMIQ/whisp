@@ -12,7 +12,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 enum class DlsitePhase {
     AUTHORIZE,
@@ -42,7 +41,6 @@ class DlsiteDiagnostics(private val context: Context) {
     private val preferences by lazy {
         context.getSharedPreferences("dlsite-diagnostics", Context.MODE_PRIVATE)
     }
-    private val json = Json { ignoreUnknownKeys = true }
     private val ring = ArrayDeque<DlsiteRequestEvent>(64)
     private var loaded = false
     private var flushTask: ScheduledFuture<*>? = null
@@ -56,7 +54,7 @@ class DlsiteDiagnostics(private val context: Context) {
         if (loaded) return
         loaded = true
         val stored = runCatching {
-            json.decodeFromString<List<DlsiteRequestEvent>>(
+            sharedJson.decodeFromString<List<DlsiteRequestEvent>>(
                 preferences.getString("events", "[]")!!,
             )
         }
@@ -73,7 +71,7 @@ class DlsiteDiagnostics(private val context: Context) {
     private fun flushNow() {
         flushTask = null
         val snapshot = ring.toList()
-        preferences.edit { putString("events", json.encodeToString(snapshot)) }
+        preferences.edit { putString("events", sharedJson.encodeToString(snapshot)) }
     }
 
     @Synchronized
@@ -106,7 +104,9 @@ class DlsiteDiagnostics(private val context: Context) {
             )
         val directory = File(context.cacheDir, "diagnostics").apply { mkdirs() }
         val file =
-            File(directory, "whisp-dlsite.json").apply { writeText(json.encodeToString(report)) }
+            File(directory, "whisp-dlsite.json").apply {
+                writeText(sharedJson.encodeToString(report))
+            }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.diagnostics", file)
         return Intent(Intent.ACTION_SEND)
             .setType("application/json")

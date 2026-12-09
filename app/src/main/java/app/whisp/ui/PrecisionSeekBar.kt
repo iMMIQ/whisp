@@ -209,7 +209,7 @@ internal fun PrecisionSeekBar(
                         Text(
                             if (fine) "${clock(currentPreview)} · 精细" else clock(currentPreview),
                             color = Rose,
-                            style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                            style = MaterialTheme.typography.labelMedium.tnum,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                         )
@@ -253,72 +253,65 @@ internal fun PrecisionSeekBar(
                     val fineThreshold = 36.dp.toPx()
                     val thumbGrabTolerance = 26.dp.toPx()
                     val adaptiveFineWindow = if (duration in 1L..300_000L) 30_000L else 60_000L
-                    try {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val usable = (size.width - pad * 2f).coerceAtLeast(1f)
-                            val downX = (down.position.x - pad).coerceIn(0f, usable)
-                            val currentPos = positionLookup().coerceIn(0L, duration)
-                            val thumbX =
-                                if (duration > 0L) (currentPos.toFloat() / duration) * usable
-                                else 0f
-                            val grabNearThumb = abs(downX - thumbX) <= thumbGrabTolerance
-                            val session =
-                                PrecisionScrubber(
-                                    durationMs = duration,
-                                    widthPx = usable,
-                                    startX = downX,
-                                    startY = down.position.y,
-                                    fineThresholdPx = fineThreshold,
-                                    fineWindowMs = adaptiveFineWindow,
-                                    initialPositionMs = if (grabNearThumb) currentPos else null,
-                                )
-                            drag = session
-                            preview = session.positionMs
-                            fine = false
-                            haptics.tick()
-                            scrubbingChange?.invoke(true)
-                            update(preview)
-                            updateBounds?.invoke(null)
-                            down.consume()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+                        val downX = (down.position.x - pad).coerceIn(0f, usable)
+                        val currentPos = positionLookup().coerceIn(0L, duration)
+                        val thumbX =
+                            if (duration > 0L) (currentPos.toFloat() / duration) * usable else 0f
+                        val grabNearThumb = abs(downX - thumbX) <= thumbGrabTolerance
+                        val session =
+                            PrecisionScrubber(
+                                durationMs = duration,
+                                widthPx = usable,
+                                startX = downX,
+                                startY = down.position.y,
+                                fineThresholdPx = fineThreshold,
+                                fineWindowMs = adaptiveFineWindow,
+                                initialPositionMs = if (grabNearThumb) currentPos else null,
+                            )
+                        drag = session
+                        preview = session.positionMs
+                        fine = false
+                        haptics.tick()
+                        scrubbingChange?.invoke(true)
+                        update(preview)
+                        updateBounds?.invoke(null)
+                        down.consume()
 
-                            var committed = true
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change =
-                                        event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                            ?: break
-                                    if (!change.pressed) {
-                                        if (change.isConsumed) committed = false
-                                        change.consume()
-                                        break
-                                    }
+                        var committed = true
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change =
+                                    event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                if (!change.pressed) {
+                                    if (change.isConsumed) committed = false
                                     change.consume()
-                                    val wasFine = session.fine
-                                    val next =
-                                        session.move(change.position.x - pad, change.position.y)
-                                    preview = next
-                                    fine = session.fine
-                                    if (fine != wasFine) {
-                                        haptics.tick()
-                                        updateBounds?.invoke(
-                                            if (fine) session.rangeStart..session.rangeEnd
-                                            else null,
-                                        )
-                                    }
-                                    update(next)
+                                    break
                                 }
-                                val finalPos = preview
-                                clear()
-                                if (committed && finalPos != null) seek(finalPos)
-                            } finally {
-                                if (preview != null || drag != null) clear()
+                                change.consume()
+                                val wasFine = session.fine
+                                val next = session.move(change.position.x - pad, change.position.y)
+                                preview = next
+                                fine = session.fine
+                                if (fine != wasFine) {
+                                    haptics.tick()
+                                    updateBounds?.invoke(
+                                        if (fine) session.rangeStart..session.rangeEnd else null,
+                                    )
+                                }
+                                update(next)
                             }
+                            val finalPos = preview
+                            clear()
+                            if (committed && finalPos != null) seek(finalPos)
+                        } finally {
+                            if (preview != null || drag != null) clear()
                         }
-                    } finally {
-                        if (preview != null || drag != null) clear()
                     }
                 },
         ) {

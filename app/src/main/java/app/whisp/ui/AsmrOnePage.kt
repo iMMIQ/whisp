@@ -22,9 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -198,6 +199,18 @@ class AsmrCatalogController(
     }
 }
 
+private fun AsmrQuery.forCatalog(text: String = this.text, order: String = this.order) =
+    copy(
+        text = text,
+        order = order,
+        mode = AsmrQueryMode.CATALOG,
+        playlistId = "",
+        playlistName = "",
+    )
+
+private fun AsmrQuery.forReviews(filter: String = reviewFilter) =
+    copy(mode = AsmrQueryMode.REVIEWS, reviewFilter = filter, playlistId = "", playlistName = "")
+
 private data class AsmrGridItem(
     val work: AsmrWork,
     val entity: WorkEntity,
@@ -284,15 +297,15 @@ internal fun AsmrOnePage(
     val nearEnd by
         remember(useListView) {
             derivedStateOf {
-                if (useListView) {
-                    val info = list.layoutInfo
-                    val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
-                } else {
-                    val info = grid.layoutInfo
-                    val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
-                }
+                val (last, total) =
+                    if (useListView) {
+                        val info = list.layoutInfo
+                        (info.visibleItemsInfo.lastOrNull()?.index ?: 0) to info.totalItemsCount
+                    } else {
+                        val info = grid.layoutInfo
+                        (info.visibleItemsInfo.lastOrNull()?.index ?: 0) to info.totalItemsCount
+                    }
+                total > 0 && last >= total - 4
             }
         }
     LaunchedEffect(nearEnd, state.items.size, state.hasMore) {
@@ -353,7 +366,7 @@ internal fun AsmrOnePage(
                     }
                 Text(
                     "$hostLabel · $authSummary",
-                    style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.labelSmall.tnum,
                     color = if (isLoggedIn) Rose.copy(alpha = 0.9f) else Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -407,25 +420,9 @@ internal fun AsmrOnePage(
             submitLabel = "提交在线搜索",
             onClear = {
                 text = ""
-                submit(
-                    query.copy(
-                        text = "",
-                        mode = AsmrQueryMode.CATALOG,
-                        playlistId = "",
-                        playlistName = "",
-                    ),
-                )
+                submit(query.forCatalog(text = ""))
             },
-            onSubmit = {
-                submit(
-                    query.copy(
-                        text = text.trim(),
-                        mode = AsmrQueryMode.CATALOG,
-                        playlistId = "",
-                        playlistName = "",
-                    ),
-                )
-            },
+            onSubmit = { submit(query.forCatalog(text = text.trim())) },
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
@@ -442,46 +439,27 @@ internal fun AsmrOnePage(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(query.facets, key = { "${it.kind}|${it.name}" }) { facet ->
-                            InputChip(
-                                selected = true,
-                                onClick = {
-                                    haptics.tick()
-                                    submit(
-                                        query.copy(
-                                            text = text.trim(),
-                                            facets = query.facets - facet,
-                                        ),
-                                    )
-                                },
-                                label = { Text(facet.name) },
-                                trailingIcon = {
-                                    Icon(
-                                        WhispIcons.Outlined.Close,
-                                        "移除${facet.name}",
-                                        Modifier.size(16.dp),
-                                    )
-                                },
-                            )
+                            RemovableFilterChip(
+                                label = facet.name,
+                                closeDescription = "移除${facet.name}",
+                                iconSize = 16.dp,
+                            ) {
+                                haptics.tick()
+                                submit(
+                                    query.copy(text = text.trim(), facets = query.facets - facet),
+                                )
+                            }
                         }
                         if (query.subtitlesOnly) {
                             item {
-                                InputChip(
-                                    selected = true,
-                                    onClick = {
-                                        haptics.tick()
-                                        submit(
-                                            query.copy(text = text.trim(), subtitlesOnly = false),
-                                        )
-                                    },
-                                    label = { Text("有字幕") },
-                                    trailingIcon = {
-                                        Icon(
-                                            WhispIcons.Outlined.Close,
-                                            "移除字幕筛选",
-                                            Modifier.size(16.dp),
-                                        )
-                                    },
-                                )
+                                RemovableFilterChip(
+                                    label = "有字幕",
+                                    closeDescription = "移除字幕筛选",
+                                    iconSize = 16.dp,
+                                ) {
+                                    haptics.tick()
+                                    submit(query.copy(text = text.trim(), subtitlesOnly = false))
+                                }
                             }
                         }
                     }
@@ -498,25 +476,10 @@ internal fun AsmrOnePage(
                     selected = activePrimaryTab,
                     onSelect = { selectedTab ->
                         haptics.tick()
-                        if (selectedTab == AsmrQueryMode.REVIEWS) {
-                            submit(
-                                query.copy(
-                                    mode = AsmrQueryMode.REVIEWS,
-                                    playlistId = "",
-                                    playlistName = "",
-                                ),
-                            )
-                        } else {
-                            submit(
-                                query.copy(
-                                    text = text.trim(),
-                                    order = selectedTab,
-                                    mode = AsmrQueryMode.CATALOG,
-                                    playlistId = "",
-                                    playlistName = "",
-                                ),
-                            )
-                        }
+                        submit(
+                            if (selectedTab == AsmrQueryMode.REVIEWS) query.forReviews()
+                            else query.forCatalog(text = text.trim(), order = selectedTab),
+                        )
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -536,14 +499,7 @@ internal fun AsmrOnePage(
                                 selected = query.isReviews && query.reviewFilter == filterKey,
                                 onClick = {
                                     haptics.tick()
-                                    submit(
-                                        query.copy(
-                                            mode = AsmrQueryMode.REVIEWS,
-                                            reviewFilter = filterKey,
-                                            playlistId = "",
-                                            playlistName = "",
-                                        ),
-                                    )
+                                    submit(query.forReviews(filter = filterKey))
                                 },
                                 label = { Text(label, fontSize = 13.sp) },
                             )
@@ -575,24 +531,10 @@ internal fun AsmrOnePage(
                     }
                 }
                 if (state.refreshError != null && state.items.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                            )
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    WhispErrorBanner(
+                        message = if (state.authRequired) state.refreshError ?: "登录已过期" else "刷新失败",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
-                        Text(
-                            if (state.authRequired) state.refreshError ?: "登录已过期" else "刷新失败",
-                            Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                         if (state.authRequired) {
                             TextButton(onClick = { showServerSheet = true }) { Text("重新登录") }
                         } else {
@@ -619,28 +561,19 @@ internal fun AsmrOnePage(
                         ) {
                             items(gridItems, key = { it.entity.id }) { item ->
                                 val work = item.work
-                                val image = item.image
-                                val rowShape = RoundedCornerShape(16.dp)
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clip(rowShape)
-                                        .background(MaterialTheme.colorScheme.surface)
-                                        .border(
-                                            0.5.dp,
-                                            MaterialTheme.colorScheme.outlineVariant,
-                                            rowShape,
-                                        )
-                                        .clickable { open(work) }
-                                        .padding(
+                                WhispCardRow(
+                                    radius = 16.dp,
+                                    padding =
+                                        PaddingValues(
                                             start = 10.dp,
                                             top = 10.dp,
                                             bottom = 10.dp,
                                             end = 4.dp,
                                         ),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    onClick = { open(work) },
                                 ) {
                                     Artwork(
-                                        image = image,
+                                        image = item.image,
                                         description = work.title,
                                         modifier =
                                             Modifier.size(width = 116.dp, height = 87.dp)
@@ -670,10 +603,10 @@ internal fun AsmrOnePage(
                                             remember(work.review) {
                                                 work.review
                                                     ?.let { rev ->
-                                                        buildList {
-                                                                rev.progressLabel?.let(::add)
-                                                                rev.rating?.let { add("${it}星") }
-                                                            }
+                                                        listOfNotNull(
+                                                                rev.progressLabel,
+                                                                rev.rating?.let { "${it}星" },
+                                                            )
                                                             .joinToString(" · ")
                                                     }
                                                     .orEmpty()
@@ -687,9 +620,7 @@ internal fun AsmrOnePage(
                                                 Text(
                                                     work.rj,
                                                     style =
-                                                        MaterialTheme.typography.labelSmall.merge(
-                                                            TabularNumeralStyle,
-                                                        ),
+                                                        MaterialTheme.typography.labelSmall.tnum,
                                                     color = Muted.copy(alpha = 0.75f),
                                                 )
                                             }
@@ -697,9 +628,7 @@ internal fun AsmrOnePage(
                                                 Text(
                                                     reviewBadge,
                                                     style =
-                                                        MaterialTheme.typography.labelSmall.merge(
-                                                            TabularNumeralStyle,
-                                                        ),
+                                                        MaterialTheme.typography.labelSmall.tnum,
                                                     color = Rose,
                                                 )
                                             }
@@ -713,11 +642,8 @@ internal fun AsmrOnePage(
                                             else Muted.copy(alpha = 0.8f),
                                         haptic = HapticKind.Tick,
                                     ) {
-                                        if (!isLoggedIn) {
-                                            showServerSheet = true
-                                        } else {
-                                            reviewTarget = work
-                                        }
+                                        if (!isLoggedIn) showServerSheet = true
+                                        else reviewTarget = work
                                     }
                                 }
                             }
@@ -814,11 +740,7 @@ internal fun AsmrOnePage(
                 }
             }
             // Float suggestions as an overlay so focusing the search bar never causes layout shift.
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showSuggestions,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
+            WhispFadeVisibility(visible = showSuggestions) {
                 Box(
                     Modifier.fillMaxSize().background(ScrimDark.copy(alpha = 0.42f)).clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -842,55 +764,22 @@ internal fun AsmrOnePage(
                             .padding(vertical = 4.dp),
                     ) {
                         suggestedHistory.forEach { value ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable { submit(query.copy(text = value)) }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    WhispIcons.Outlined.History,
-                                    null,
-                                    Modifier.size(18.dp),
-                                    tint = Muted,
-                                )
-                                Text(
-                                    value,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Cream,
-                                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            SuggestionRow(WhispIcons.Outlined.History, Muted, value, Cream) {
+                                submit(query.copy(text = value))
                             }
                         }
                         suggestedFacets.forEach { facet ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable {
-                                        submit(
-                                            query.copy(
-                                                text = "",
-                                                facets = (query.facets + facet).distinct(),
-                                            ),
-                                        )
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            SuggestionRow(
+                                WhispIcons.Outlined.FilterList,
+                                Rose,
+                                "${facet.label} · ${facet.name}",
+                                Rose,
                             ) {
-                                Icon(
-                                    WhispIcons.Outlined.FilterList,
-                                    null,
-                                    Modifier.size(18.dp),
-                                    tint = Rose,
-                                )
-                                Text(
-                                    "${facet.label} · ${facet.name}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Rose,
-                                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                submit(
+                                    query.copy(
+                                        text = "",
+                                        facets = (query.facets + facet).distinct(),
+                                    ),
                                 )
                             }
                         }
@@ -911,14 +800,7 @@ internal fun AsmrOnePage(
     }
     if (filters) {
         AsmrFilters(query, facets, { filters = false }) { next ->
-            submit(
-                next.copy(
-                    text = text.trim(),
-                    mode = AsmrQueryMode.CATALOG,
-                    playlistId = "",
-                    playlistName = "",
-                ),
-            )
+            submit(next.forCatalog(text = text.trim()))
         }
     }
     if (showServerSheet) {
@@ -970,6 +852,32 @@ internal fun AsmrOnePage(
 }
 
 @Composable
+private fun SuggestionRow(
+    icon: ImageVector,
+    iconTint: Color,
+    text: String,
+    textColor: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = iconTint)
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = textColor,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun CatalogAppend(appending: Boolean, error: String?, retry: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
         when {
@@ -1008,21 +916,16 @@ private fun AsmrFilters(
                     name = ""
                 },
             )
-            OutlinedTextField(
-                name,
-                { name = it.take(160) },
-                Modifier.fillMaxWidth().testTag("asmr-facet-input"),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                placeholder = {
-                    Text(
-                        when (kind) {
-                            "va" -> "输入声优名"
-                            "circle" -> "输入社团名"
-                            else -> "输入标签"
-                        },
-                    )
-                },
+            WhispTextField(
+                value = name,
+                onValueChange = { name = it.take(160) },
+                modifier = Modifier.testTag("asmr-facet-input"),
+                placeholder =
+                    when (kind) {
+                        "va" -> "输入声优名"
+                        "circle" -> "输入社团名"
+                        else -> "输入标签"
+                    },
                 trailingIcon = {
                     IconAction(
                         WhispIcons.Outlined.Add,
@@ -1077,14 +980,9 @@ private fun AsmrFilters(
             if (selected.isNotEmpty()) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(selected, key = { "${it.kind}|${it.name}" }) { facet ->
-                        InputChip(
-                            selected = true,
-                            onClick = { selected = selected - facet },
-                            label = { Text(facet.name) },
-                            trailingIcon = {
-                                Icon(WhispIcons.Outlined.Close, null, Modifier.size(16.dp))
-                            },
-                        )
+                        RemovableFilterChip(facet.name, iconSize = 16.dp) {
+                            selected = selected - facet
+                        }
                     }
                 }
             }
@@ -1093,41 +991,28 @@ private fun AsmrFilters(
                 checked = subtitles,
                 onCheckedChange = { subtitles = it },
             )
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        selected = emptyList()
-                        subtitles = false
-                    },
-                    Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("重置")
-                }
-                Button(
-                    onClick = {
-                        val pending =
-                            name
-                                .trim()
-                                .takeIf { it.isNotBlank() && '$' !in it }
-                                ?.let { AsmrFacet(kind, it) }
-                        apply(
-                            query.copy(
-                                facets = (selected + listOfNotNull(pending)).distinct(),
-                                subtitlesOnly = subtitles,
-                            ),
-                        )
-                        dismiss()
-                    },
-                    Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("应用", fontWeight = FontWeight.SemiBold)
-                }
-            }
+            WhispSheetFooter(
+                cancelLabel = "重置",
+                confirmLabel = "应用",
+                onCancel = {
+                    selected = emptyList()
+                    subtitles = false
+                },
+                onConfirm = {
+                    val pending =
+                        name
+                            .trim()
+                            .takeIf { it.isNotBlank() && '$' !in it }
+                            ?.let { AsmrFacet(kind, it) }
+                    apply(
+                        query.copy(
+                            facets = (selected + listOfNotNull(pending)).distinct(),
+                            subtitlesOnly = subtitles,
+                        ),
+                    )
+                    dismiss()
+                },
+            )
         }
     }
 }

@@ -347,9 +347,6 @@ class OfflineStore(
         detail.work.offlineAttachments &&
             detail.tracks.isNotEmpty() &&
             detail.tracks.all { media.downloads.value[it.id]?.state == Download.STATE_COMPLETED }
-
-    fun downloadedTrackCount(detail: WorkDetails): Int =
-        detail.tracks.count { media.downloads.value[it.id]?.state == Download.STATE_COMPLETED }
 }
 
 class AttachmentsWorker(context: Context, params: WorkerParameters) :

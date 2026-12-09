@@ -63,7 +63,8 @@ object LanDiscovery {
                 return@callbackFlow
             }
             val found = ConcurrentHashMap<String, DiscoveredNasService>()
-            val executor = Executors.newSingleThreadExecutor()
+            val executor =
+                if (Build.VERSION.SDK_INT >= 34) Executors.newSingleThreadExecutor() else null
             val infoCallbacks = ConcurrentHashMap<String, Any>()
 
             fun emitSnapshot() {
@@ -94,7 +95,7 @@ object LanDiscovery {
 
                     override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                         val name = serviceInfo.serviceName ?: return
-                        if (Build.VERSION.SDK_INT >= 34) {
+                        if (Build.VERSION.SDK_INT >= 34 && executor != null) {
                             resolveApi34(nsd, serviceInfo, executor, infoCallbacks, name, ::record)
                         } else {
                             resolveLegacy(nsd, serviceInfo, ::record)
@@ -122,7 +123,7 @@ object LanDiscovery {
             if (!started) {
                 trySend(emptyList())
                 close()
-                executor.shutdownNow()
+                executor?.shutdownNow()
                 return@callbackFlow
             }
 
@@ -132,7 +133,7 @@ object LanDiscovery {
                 }
                 infoCallbacks.clear()
                 runCatching { nsd.stopServiceDiscovery(discoveryListener) }
-                executor.shutdownNow()
+                executor?.shutdownNow()
             }
         }
 

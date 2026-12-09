@@ -21,6 +21,299 @@ import app.whisp.data.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val NightStrengthOptions = listOf(1 to "轻柔", 2 to "标准", 3 to "强力")
+
+@Composable
+internal fun PlaybackSpeedChips(currentSpeed: Float, onSelect: (Float) -> Unit) {
+    val haptics = rememberWhispHaptics()
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(playbackSpeeds, key = { it }) { speed ->
+            FilterChip(
+                selected = abs(currentSpeed - speed) < 0.01f,
+                onClick = {
+                    haptics.tick()
+                    onSelect(speed)
+                },
+                label = {
+                    Text(
+                        formatSpeedLabel(speed),
+                        style = MaterialTheme.typography.labelMedium.tnum,
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SkipSecondsSelector(selected: Int, onSelect: (Int) -> Unit) {
+    WhispSegmentedRow(
+        options = SupportedSkipSeconds,
+        selected = selected,
+        onSelect = onSelect,
+        label = { "${it}秒" },
+        tnum = true,
+    )
+}
+
+@Composable
+internal fun SubtitleSizeSlider(sizeSp: Int, onChange: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "字幕字号",
+            style = MaterialTheme.typography.labelLarge,
+            color = Muted,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "样例 · ${sizeSp}sp",
+            color = Cream,
+            fontSize = sizeSp.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    SyncedSlider(sizeSp.toFloat(), 16f..30f, steps = 13) { onChange(it.roundToInt()) }
+}
+
+@Composable
+internal fun WorkVolumeOffsetSlider(volumeDb: Float, onChange: (Float) -> Unit) {
+    val haptics = rememberWhispHaptics()
+    val dbInt = volumeDb.roundToInt()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "本作品音量补偿",
+            style = MaterialTheme.typography.labelLarge,
+            color = Muted,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            if (dbInt > 0) "+${dbInt} dB" else "${dbInt} dB",
+            style = MaterialTheme.typography.labelMedium.tnum,
+            color = if (dbInt != 0) Rose else Muted,
+        )
+        if (abs(volumeDb) > 0.25f) {
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    onChange(0f)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("归零")
+            }
+        }
+    }
+    SyncedSlider(volumeDb, -12f..12f, steps = 23) { onChange(it.roundToInt().toFloat()) }
+}
+
+@Composable
+internal fun SubtitleOffsetStepper(
+    offsetMs: Long,
+    onChange: (Long) -> Unit,
+    label: String = "本曲字幕偏移",
+) {
+    val haptics = rememberWhispHaptics()
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelLarge, color = Muted)
+            Text(
+                "$offsetMs ms",
+                style = MaterialTheme.typography.bodySmall.tnum,
+                color = if (offsetMs != 0L) Rose else Muted,
+            )
+        }
+        OutlinedButton(
+            onClick = {
+                haptics.tick()
+                onChange(offsetMs - 250L)
+            },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text("−250", style = MaterialTheme.typography.labelMedium.tnum)
+        }
+        if (offsetMs != 0L) {
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    onChange(0L)
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Text("归零")
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                haptics.tick()
+                onChange(offsetMs + 250L)
+            },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text("+250", style = MaterialTheme.typography.labelMedium.tnum)
+        }
+    }
+}
+
+@Composable
+internal fun AudioComfortControls(
+    settings: Settings,
+    tagPrefix: String,
+    monoTag: String,
+    speakerOutputLabel: String? = null,
+    onUpdateSettings: ((Settings) -> Settings) -> Unit,
+    extraAfterBalance: (@Composable () -> Unit)? = null,
+) {
+    val haptics = rememberWhispHaptics()
+    WhispToggleRow(
+        label = "左右声道互换",
+        subtitle = "修正双耳声道录反或睡眠耳机反戴",
+        checked = settings.swapChannels,
+        tag = "${tagPrefix}swap-channels",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(swapChannels = v) } },
+    )
+    WhispToggleRow(
+        label = "夜间防炸耳柔化",
+        subtitle = "压缩突发高音峰值并轻度提亮轻声耳语",
+        checked = settings.nightDynamics,
+        tag = "${tagPrefix}night-dynamics",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(nightDynamics = v) } },
+    )
+    if (settings.nightDynamics) {
+        WhispSegmentedRow(
+            options = NightStrengthOptions,
+            selected =
+                NightStrengthOptions.firstOrNull { it.first == settings.nightDynamicsStrength }
+                    ?: NightStrengthOptions[1],
+            onSelect = { (level, _) ->
+                onUpdateSettings { it.copy(nightDynamicsStrength = level) }
+            },
+            label = { it.second },
+        )
+    }
+    WhispToggleRow(
+        label = "低切降噪（80 Hz）",
+        subtitle = "削减麦克风喷麦与低频环境底噪",
+        checked = settings.highPassFilter,
+        tag = "${tagPrefix}high-pass",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(highPassFilter = v) } },
+    )
+    WhispToggleRow(
+        label = "单声道合并",
+        subtitle = "侧睡单耳佩戴时听全双耳内容",
+        checked = settings.monoAudio,
+        tag = monoTag,
+        onCheckedChange = { v -> onUpdateSettings { it.copy(monoAudio = v) } },
+    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "左右声道平衡",
+            style = MaterialTheme.typography.labelLarge,
+            color = Muted,
+            modifier = Modifier.weight(1f),
+        )
+        val balPct = (settings.stereoBalance * 100f).roundToInt()
+        Text(
+            when {
+                balPct < -1 -> "左 +${-balPct}%"
+                balPct > 1 -> "右 +${balPct}%"
+                else -> "居中"
+            },
+            style = MaterialTheme.typography.labelMedium.tnum,
+            color = if (abs(balPct) > 1) Rose else Muted,
+        )
+        if (abs(settings.stereoBalance) > 0.02f) {
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    onUpdateSettings { it.copy(stereoBalance = 0f) }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text("居中")
+            }
+        }
+    }
+    SyncedSlider(settings.stereoBalance, -1f..1f) { value ->
+        val snapped = if (abs(value) < 0.04f) 0f else value
+        onUpdateSettings { it.copy(stereoBalance = snapped) }
+    }
+    extraAfterBalance?.invoke()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "夜间精细音量",
+            style = MaterialTheme.typography.labelLarge,
+            color = Muted,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "${(settings.volumeGain * 100f).roundToInt()}%",
+            style = MaterialTheme.typography.labelMedium.tnum,
+            color = if (settings.volumeGain < 0.99f) Rose else Muted,
+        )
+    }
+    SyncedSlider(settings.volumeGain, 0.15f..1.0f) { value ->
+        onUpdateSettings { it.copy(volumeGain = value) }
+    }
+    WhispToggleRow(
+        label = "连续音轨无缝衔接",
+        subtitle = "减少章节切曲停顿，必要时自动回退软件拼接",
+        checked = settings.gaplessPriority,
+        tag = "${tagPrefix}gapless",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(gaplessPriority = v) } },
+    )
+    WhispToggleRow(
+        label = "恢复播放微淡入",
+        subtitle = "避免佩戴耳机恢复播放时的生硬切入",
+        checked = settings.softFadePause,
+        tag = "${tagPrefix}soft-fade",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(softFadePause = v) } },
+    )
+    WhispToggleRow(
+        label = "长暂停后自动回退 3 秒",
+        subtitle = "暂停超过 5 分钟再听时自动回溯衔接",
+        checked = settings.smartResumeRewind,
+        tag = "${tagPrefix}smart-rewind",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(smartResumeRewind = v) } },
+    )
+    WhispToggleRow(
+        label = "提示音时压低音量而非暂停",
+        subtitle = "导航或通知语音播报时自动降低背景声音",
+        checked = settings.duckOnInterrupt,
+        tag = "${tagPrefix}duck-interrupt",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(duckOnInterrupt = v) } },
+    )
+    if (Build.VERSION.SDK_INT >= 32) {
+        WhispToggleRow(
+            label = "保持双耳原声（禁用空间音频重混）",
+            subtitle = "防止系统空间音频破坏 3Dio / 双耳音声方位感",
+            checked = settings.preserveBinaural,
+            tag = "${tagPrefix}preserve-binaural",
+            onCheckedChange = { v -> onUpdateSettings { it.copy(preserveBinaural = v) } },
+        )
+    }
+    WhispToggleRow(
+        label = "外放防社死拦截",
+        subtitle =
+            if (speakerOutputLabel != null) "当前输出：$speakerOutputLabel · 未接耳机外放前二次确认"
+            else "未接耳机使用手机外放前二次确认",
+        checked = settings.speakerGuard,
+        tag = "${tagPrefix}speaker-guard",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(speakerGuard = v) } },
+    )
+    WhispToggleRow(
+        label = "按耳机自动切换听感",
+        subtitle = "自动记忆每副耳机的声道、夜间柔化与精细音量",
+        checked = settings.autoDeviceAudioProfile,
+        tag = "${tagPrefix}device-profile",
+        onCheckedChange = { v -> onUpdateSettings { it.copy(autoDeviceAudioProfile = v) } },
+    )
+}
+
 @Composable
 internal fun PlaybackPreferencesDialog(
     settings: Settings,
@@ -45,9 +338,7 @@ internal fun PlaybackPreferencesDialog(
                 color = Cream,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = dismiss) {
-                Text("完成", fontWeight = FontWeight.SemiBold)
-            }
+            TextButton(onClick = dismiss) { Text("完成", fontWeight = FontWeight.SemiBold) }
         }
         Column(
             Modifier.fillMaxWidth()
@@ -57,200 +348,16 @@ internal fun PlaybackPreferencesDialog(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                "音声与听感",
-                style = MaterialTheme.typography.labelLarge,
-                color = Rose,
-            )
-            WhispToggleRow(
-                label = "左右声道互换",
-                subtitle = "修正声道录反或睡眠耳机反戴",
-                checked = settings.swapChannels,
-                tag = "audio-swap-channels",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(swapChannels = it) } },
-            )
-            WhispToggleRow(
-                label = "夜间防炸耳柔化",
-                subtitle = "柔化突发高音峰值并轻度提亮耳语",
-                checked = settings.nightDynamics,
-                tag = "audio-night-dynamics",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(nightDynamics = it) } },
-            )
-            if (settings.nightDynamics) {
-                val strengthOptions = listOf(1 to "轻柔", 2 to "标准", 3 to "强力")
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    strengthOptions.forEachIndexed { index, (level, label) ->
-                        SegmentedButton(
-                            selected = settings.nightDynamicsStrength == level,
-                            onClick = {
-                                haptics.tick()
-                                onUpdateSettings { it.copy(nightDynamicsStrength = level) }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index, strengthOptions.size),
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-            WhispToggleRow(
-                label = "低切降噪（80 Hz）",
-                subtitle = "过滤麦克风喷麦与低频底噪，保留人声自然质感",
-                checked = settings.highPassFilter,
-                tag = "audio-high-pass",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(highPassFilter = it) } },
-            )
-            WhispToggleRow(
-                label = "单声道合并",
-                subtitle = "侧睡单耳佩戴时听全双耳声音",
-                checked = settings.monoAudio,
-                tag = "audio-mono",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(monoAudio = it) } },
-            )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "左右声道平衡",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
-                    modifier = Modifier.weight(1f),
-                )
-                val balPct = (settings.stereoBalance * 100f).roundToInt()
-                Text(
-                    when {
-                        balPct < -1 -> "左 +${-balPct}%"
-                        balPct > 1 -> "右 +${balPct}%"
-                        else -> "居中"
+            Text("音声与听感", style = MaterialTheme.typography.labelLarge, color = Rose)
+            AudioComfortControls(
+                settings = settings,
+                tagPrefix = "audio-",
+                monoTag = "audio-mono",
+                onUpdateSettings = onUpdateSettings,
+                extraAfterBalance =
+                    onWorkVolumeDbChange?.let { onChange ->
+                        { WorkVolumeOffsetSlider(workVolumeDb, onChange) }
                     },
-                    style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                    color = if (abs(balPct) > 1) Rose else Muted,
-                )
-                if (abs(settings.stereoBalance) > 0.02f) {
-                    TextButton(
-                        onClick = {
-                            haptics.tick()
-                            onUpdateSettings { it.copy(stereoBalance = 0f) }
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Text("居中")
-                    }
-                }
-            }
-            SyncedSlider(
-                settings.stereoBalance,
-                -1f..1f,
-                onValueChange = { value ->
-                    val snapped = if (abs(value) < 0.04f) 0f else value
-                    onUpdateSettings { it.copy(stereoBalance = snapped) }
-                },
-            )
-            if (onWorkVolumeDbChange != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "本作品音量补偿",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Muted,
-                        modifier = Modifier.weight(1f),
-                    )
-                    val dbInt = workVolumeDb.roundToInt()
-                    Text(
-                        if (dbInt > 0) "+${dbInt} dB" else "${dbInt} dB",
-                        style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                        color = if (dbInt != 0) Rose else Muted,
-                    )
-                    if (abs(workVolumeDb) > 0.25f) {
-                        TextButton(
-                            onClick = {
-                                haptics.tick()
-                                onWorkVolumeDbChange(0f)
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        ) {
-                            Text("归零")
-                        }
-                    }
-                }
-                SyncedSlider(
-                    workVolumeDb,
-                    -12f..12f,
-                    steps = 23,
-                    onValueChange = { value -> onWorkVolumeDbChange(value.roundToInt().toFloat()) },
-                )
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "夜间精细音量",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${(settings.volumeGain * 100f).roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                    color = if (settings.volumeGain < 0.99f) Rose else Muted,
-                )
-            }
-            SyncedSlider(
-                settings.volumeGain,
-                0.15f..1.0f,
-                onValueChange = { value ->
-                    onUpdateSettings { it.copy(volumeGain = value) }
-                },
-            )
-            WhispToggleRow(
-                label = "连续音轨无缝衔接",
-                subtitle = "减少章节切曲停顿（不兼容硬件卸载时自动软件拼接）",
-                checked = settings.gaplessPriority,
-                tag = "audio-gapless",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(gaplessPriority = it) } },
-            )
-            WhispToggleRow(
-                label = "恢复播放微淡入",
-                subtitle = "避免佩戴耳机恢复播放时的生硬切入",
-                checked = settings.softFadePause,
-                tag = "audio-soft-fade",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(softFadePause = it) } },
-            )
-            WhispToggleRow(
-                label = "长暂停后自动回退 3 秒",
-                subtitle = "暂停超过 5 分钟再听时自动回溯衔接",
-                checked = settings.smartResumeRewind,
-                tag = "audio-smart-rewind",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(smartResumeRewind = it) } },
-            )
-            WhispToggleRow(
-                label = "提示音时压低音量而非暂停",
-                subtitle = "导航或通知语音播报时自动闪避声音",
-                checked = settings.duckOnInterrupt,
-                tag = "audio-duck-interrupt",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(duckOnInterrupt = it) } },
-            )
-            if (Build.VERSION.SDK_INT >= 32) {
-                WhispToggleRow(
-                    label = "保持双耳原声（禁用空间音频重混）",
-                    subtitle = "防止系统空间音频破坏双耳录音定位",
-                    checked = settings.preserveBinaural,
-                    tag = "audio-preserve-binaural",
-                    onCheckedChange = {
-                        onUpdateSettings { cur -> cur.copy(preserveBinaural = it) }
-                    },
-                )
-            }
-            WhispToggleRow(
-                label = "外放防社死拦截",
-                subtitle = "未接耳机使用手机外放前二次确认",
-                checked = settings.speakerGuard,
-                tag = "audio-speaker-guard",
-                onCheckedChange = { onUpdateSettings { cur -> cur.copy(speakerGuard = it) } },
-            )
-            WhispToggleRow(
-                label = "按耳机自动切换听感",
-                subtitle = "自动保存并恢复每副耳机的声道/柔化/音量衰减",
-                checked = settings.autoDeviceAudioProfile,
-                tag = "audio-device-profile",
-                onCheckedChange = {
-                    onUpdateSettings { cur -> cur.copy(autoDeviceAudioProfile = it) }
-                },
             )
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Text(
@@ -258,120 +365,15 @@ internal fun PlaybackPreferencesDialog(
                 style = MaterialTheme.typography.labelLarge,
                 color = Muted,
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(playbackSpeeds, key = { it }) { speed ->
-                    FilterChip(
-                        selected = abs(currentSpeed - speed) < 0.01f,
-                        onClick = {
-                            haptics.tick()
-                            onSpeedChange(speed)
-                        },
-                        label = {
-                            Text(
-                                formatSpeedLabel(speed),
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                            )
-                        },
-                    )
-                }
+            PlaybackSpeedChips(currentSpeed, onSpeedChange)
+            Text("快进与后退步长", style = MaterialTheme.typography.labelLarge, color = Muted)
+            SkipSecondsSelector(settings.skipSeconds) { sec ->
+                onUpdateSettings { it.copy(skipSeconds = sec) }
             }
-            Text(
-                "快进与后退步长",
-                style = MaterialTheme.typography.labelLarge,
-                color = Muted,
-            )
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SupportedSkipSeconds.forEachIndexed { index, sec ->
-                    SegmentedButton(
-                        selected = settings.skipSeconds == sec,
-                        onClick = {
-                            haptics.tick()
-                            onUpdateSettings { it.copy(skipSeconds = sec) }
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index, SupportedSkipSeconds.size),
-                    ) {
-                        Text(
-                            "${sec}秒",
-                            style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                        )
-                    }
-                }
+            SubtitleSizeSlider(settings.subtitleSize) { size ->
+                onUpdateSettings { it.copy(subtitleSize = size) }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "字幕字号",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "样例 · ${settings.subtitleSize}sp",
-                    color = Cream,
-                    fontSize = settings.subtitleSize.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            SyncedSlider(
-                settings.subtitleSize.toFloat(),
-                16f..30f,
-                steps = 13,
-                onValueChange = { value ->
-                    onUpdateSettings { it.copy(subtitleSize = value.roundToInt()) }
-                },
-            )
-            if (onTrackOffsetChange != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("本曲字幕偏移", style = MaterialTheme.typography.labelLarge, color = Muted)
-                        Text(
-                            "${trackOffsetMs} ms",
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-                            color = if (trackOffsetMs != 0L) Rose else Muted,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptics.tick()
-                            onTrackOffsetChange(trackOffsetMs - 250L)
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            "−250",
-                            style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                        )
-                    }
-                    if (trackOffsetMs != 0L) {
-                        TextButton(
-                            onClick = {
-                                haptics.tick()
-                                onTrackOffsetChange(0L)
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            Text("归零")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptics.tick()
-                            onTrackOffsetChange(trackOffsetMs + 250L)
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            "+250",
-                            style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
-                        )
-                    }
-                }
-            }
+            onTrackOffsetChange?.let { SubtitleOffsetStepper(trackOffsetMs, it) }
             Text(
                 stringResource(R.string.label_text_encoding),
                 style = MaterialTheme.typography.labelLarge,
@@ -389,43 +391,33 @@ internal fun PlaybackPreferencesDialog(
                 label = "隐藏通知封面与标题",
                 checked = settings.hideArtwork,
                 tag = "notification-privacy",
-                onCheckedChange = {
-                    onUpdateSettings { current -> current.copy(hideArtwork = it) }
-                },
+                onCheckedChange = { v -> onUpdateSettings { it.copy(hideArtwork = v) } },
             )
             if (Build.VERSION.SDK_INT >= 33) {
                 WhispToggleRow(
                     label = "隐藏最近任务预览",
                     checked = settings.hideRecents,
                     tag = "recents-privacy",
-                    onCheckedChange = {
-                        onUpdateSettings { current -> current.copy(hideRecents = it) }
-                    },
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(hideRecents = v) } },
                 )
             }
             WhispToggleRow(
                 label = "触觉反馈",
                 checked = settings.touchFeedback,
                 tag = "touch-feedback",
-                onCheckedChange = {
-                    onUpdateSettings { current -> current.copy(touchFeedback = it) }
-                },
+                onCheckedChange = { v -> onUpdateSettings { it.copy(touchFeedback = v) } },
             )
             WhispToggleRow(
                 label = "减少动态效果",
                 checked = settings.reduceMotion,
                 tag = "reduce-motion",
-                onCheckedChange = {
-                    onUpdateSettings { current -> current.copy(reduceMotion = it) }
-                },
+                onCheckedChange = { v -> onUpdateSettings { it.copy(reduceMotion = v) } },
             )
             WhispToggleRow(
                 label = "深夜纯黑背景",
                 checked = settings.amoledBlack,
                 tag = "amoled-black",
-                onCheckedChange = {
-                    onUpdateSettings { current -> current.copy(amoledBlack = it) }
-                },
+                onCheckedChange = { v -> onUpdateSettings { it.copy(amoledBlack = v) } },
             )
             Spacer(Modifier.height(10.dp))
         }

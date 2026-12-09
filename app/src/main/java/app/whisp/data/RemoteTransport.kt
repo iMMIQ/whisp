@@ -6,28 +6,76 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import okio.Buffer
 import okio.BufferedSink
 
 const val MIB = 1024L * 1024
+
+internal val sharedJson = Json { ignoreUnknownKeys = true }
+
+internal fun <K, V> lruMap(maxEntries: Int): LinkedHashMap<K, V> =
+    object : LinkedHashMap<K, V>(maxEntries.coerceAtLeast(4), 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+            size > maxEntries
+    }
+
+internal fun parseRfc1123Millis(raw: String): Long? = runCatching {
+    ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+}
+    .getOrNull()
+
+internal inline fun <T, R> chunkedQuery(ids: Collection<T>, block: (List<T>) -> List<R>): List<R> =
+    if (ids.isEmpty()) emptyList() else ids.chunked(500).flatMap(block)
+
+/** Per-key coroutine mutex with automatic reference-counted eviction when idle. */
+internal class KeyedMutex<K> {
+    private class Entry(val mutex: Mutex = Mutex(), var refs: Int = 0)
+
+    private val lock = Any()
+    private val entries = mutableMapOf<K, Entry>()
+
+    suspend fun <T> withLock(key: K, block: suspend () -> T): T {
+        val entry = synchronized(lock) { entries.getOrPut(key) { Entry() }.also { it.refs++ } }
+        return try {
+            entry.mutex.withLock { block() }
+        } finally {
+            synchronized(lock) {
+                entry.refs--
+                if (entry.refs == 0) entries.remove(key)
+            }
+        }
+    }
+}
 
 interface RemoteReadHandle : Closeable {
     val length: Long
@@ -35,66 +83,355 @@ interface RemoteReadHandle : Closeable {
     fun read(buffer: ByteArray, offset: Long, bufferOffset: Int, count: Int): Int
 }
 
-/** 256 KiB sliding read-ahead window shared by SMB and NFS handles to eliminate small-chunk RTT. */
-class BufferedReadHandle(
-    private val delegate: RemoteReadHandle,
-    windowSize: Int = 256 * 1024,
+/**
+ * 256 KiB DirectByteBuffer sliding window shared by native SMB and NFS sessions so native `pread`
+ * writes directly into a JVM-visible buffer without an extra native-to-heap copy.
+ */
+internal class DirectWindowReader(
+    private val sessionLock: Any,
+    private val protocolPrefix: String,
+    private var file: Long,
+    override val length: Long,
+    private val currentConnection: () -> Long,
+    private val rawConnection: () -> Long,
+    private val nativeRead: (Long, Long, Long, ByteArray, Int, Int) -> Int,
+    private val nativeReadDirect: (Long, Long, Long, ByteBuffer, Int, Int) -> Int,
+    private val nativeCloseFile: (Long, Long) -> Unit,
 ) : RemoteReadHandle {
-    private val window = ByteArray(windowSize)
+    private val window: ByteBuffer = ByteBuffer.allocateDirect(WINDOW_SIZE)
     private var windowStart = -1L
     private var windowAvailable = 0
 
-    override val length: Long
-        get() = delegate.length
-
-    override fun read(buffer: ByteArray, offset: Long, bufferOffset: Int, count: Int): Int {
-        require(
-            offset >= 0 && bufferOffset >= 0 && count >= 0 && bufferOffset <= buffer.size - count,
-        )
-        if (count == 0) return 0
-        val total = length
-        if (offset >= total) return -1
-        val maxReadable = minOf(count.toLong(), total - offset).toInt()
-        if (
-            windowAvailable > 0 && offset >= windowStart && offset - windowStart < windowAvailable
-        ) {
-            val cachedOffset = (offset - windowStart).toInt()
-            val copied = minOf(maxReadable, windowAvailable - cachedOffset)
-            window.copyInto(buffer, bufferOffset, cachedOffset, cachedOffset + copied)
-            return copied
+    override fun read(buffer: ByteArray, offset: Long, bufferOffset: Int, count: Int): Int =
+        synchronized(sessionLock) {
+            require(
+                offset >= 0 &&
+                    bufferOffset >= 0 &&
+                    count >= 0 &&
+                    bufferOffset <= buffer.size - count,
+            )
+            if (file == 0L) throw IOException("${protocolPrefix}文件已关闭")
+            if (count == 0) return@synchronized 0
+            if (offset >= length) return@synchronized -1
+            val maxReadable = minOf(count.toLong(), length - offset).toInt()
+            if (
+                windowAvailable > 0 &&
+                    offset >= windowStart &&
+                    offset - windowStart < windowAvailable
+            ) {
+                val cachedOffset = (offset - windowStart).toInt()
+                val copied = minOf(maxReadable, windowAvailable - cachedOffset)
+                window.position(cachedOffset)
+                window.get(buffer, bufferOffset, copied)
+                return@synchronized copied
+            }
+            if (maxReadable >= WINDOW_SIZE) {
+                val boundedCount = minOf(maxReadable, MAX_NATIVE_READ)
+                val n =
+                    nativeRead(
+                        currentConnection(),
+                        file,
+                        offset,
+                        buffer,
+                        bufferOffset,
+                        boundedCount,
+                    )
+                if (n <= 0) throw IOException("${protocolPrefix}文件已改变，请重新扫描")
+                return@synchronized n
+            }
+            val fetchSize = minOf(WINDOW_SIZE.toLong(), length - offset).toInt()
+            val n = nativeReadDirect(currentConnection(), file, offset, window, 0, fetchSize)
+            if (n <= 0) throw IOException("${protocolPrefix}文件已改变，请重新扫描")
+            windowStart = offset
+            windowAvailable = n
+            val copied = minOf(maxReadable, n)
+            window.position(0)
+            window.get(buffer, bufferOffset, copied)
+            copied
         }
-        // Large caller buffers bypass the sliding window to avoid an extra copy.
-        if (maxReadable >= window.size) {
-            return delegate.read(buffer, offset, bufferOffset, maxReadable)
-        }
-        val fetchSize = minOf(window.size.toLong(), total - offset).toInt()
-        val n = delegate.read(window, offset, 0, fetchSize)
-        if (n <= 0) return n
-        windowStart = offset
-        windowAvailable = n
-        val copied = minOf(maxReadable, n)
-        window.copyInto(buffer, bufferOffset, 0, copied)
-        return copied
-    }
 
-    override fun close() {
-        windowStart = -1L
-        windowAvailable = 0
-        delegate.close()
+    override fun close() =
+        synchronized(sessionLock) {
+            windowStart = -1L
+            windowAvailable = 0
+            val handle = file
+            file = 0
+            val conn = rawConnection()
+            if (handle != 0L && conn != 0L) nativeCloseFile(conn, handle)
+        }
+
+    companion object {
+        private const val WINDOW_SIZE = 256 * 1024
+        private const val MAX_NATIVE_READ = 1024 * 1024
     }
 }
 
-fun RemoteReadHandle.readFull(limit: Int, errorMessage: String = "文件读取中断"): ByteArray {
-    require(limit >= 0 && length in 0..limit.toLong()) { "文件过大" }
-    val bytes = ByteArray(length.toInt())
-    var used = 0
-    while (used < bytes.size) {
-        val n = read(bytes, used.toLong(), used, bytes.size - used)
-        if (n <= 0) throw IOException(errorMessage)
-        used += n
-    }
-    return bytes
+internal interface PoolKeyWithSource {
+    val sourceId: String
 }
+
+/**
+ * Shared idle-session pool, 4-worker concurrent directory walker, and reconnect-on-reset handle
+ * backing both [SmbClient] and [NfsClient].
+ */
+internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
+    private val protocol: String,
+    private val threadName: String,
+    private val idleTimeoutMs: Long,
+    private val maxIdlePerSource: Int,
+    private val report: (String) -> Unit,
+    private val openFile: (S, String) -> RemoteReadHandle,
+) {
+    private class IdleSlot<S>(val session: S, var expiryTask: ScheduledFuture<*>? = null)
+
+    private val poolLock = Any()
+    private val idlePools = mutableMapOf<K, ArrayDeque<IdleSlot<S>>>()
+    private val generations = mutableMapOf<String, Long>()
+    private val cleaner by lazy {
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, threadName).apply { isDaemon = true }
+        }
+    }
+
+    private fun borrow(key: K, connect: () -> S): Triple<S, Long, Boolean> {
+        val generation: Long
+        if (idleTimeoutMs > 0L) {
+            synchronized(poolLock) {
+                generation = generations[key.sourceId] ?: 0L
+                val slot = idlePools[key]?.pollLast()
+                if (slot != null) {
+                    slot.expiryTask?.cancel(false)
+                    slot.expiryTask = null
+                    if (idlePools[key]?.isEmpty() == true) idlePools.remove(key)
+                    return Triple(slot.session, generation, true)
+                }
+            }
+        } else {
+            generation = 0L
+        }
+        return Triple(connect(), generation, false)
+    }
+
+    private fun release(key: K, session: S, generation: Long, broken: Boolean) {
+        if (idleTimeoutMs <= 0L || broken) {
+            runCatching { session.close() }
+            return
+        }
+        var shouldClose = false
+        synchronized(poolLock) {
+            val currentGen = generations[key.sourceId] ?: 0L
+            if (currentGen != generation) {
+                shouldClose = true
+            } else {
+                val deque = idlePools.getOrPut(key) { ArrayDeque() }
+                if (deque.size >= maxIdlePerSource) {
+                    shouldClose = true
+                } else {
+                    val slot = IdleSlot(session)
+                    slot.expiryTask =
+                        cleaner.schedule(
+                            { expireSlot(key, slot) },
+                            idleTimeoutMs,
+                            TimeUnit.MILLISECONDS,
+                        )
+                    deque.addLast(slot)
+                }
+            }
+        }
+        if (shouldClose) runCatching { session.close() }
+    }
+
+    private fun expireSlot(key: K, slot: IdleSlot<S>) {
+        val removed =
+            synchronized(poolLock) {
+                val deque = idlePools[key]
+                val ok = deque?.remove(slot) == true
+                if (deque != null && deque.isEmpty()) idlePools.remove(key)
+                ok
+            }
+        if (removed) runCatching { slot.session.close() }
+    }
+
+    fun evict(sourceId: String) {
+        val toClose = mutableListOf<S>()
+        synchronized(poolLock) {
+            generations[sourceId] = (generations[sourceId] ?: 0L) + 1L
+            val iterator = idlePools.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key.sourceId == sourceId) {
+                    for (slot in entry.value) {
+                        slot.expiryTask?.cancel(false)
+                        toClose += slot.session
+                    }
+                    iterator.remove()
+                }
+            }
+        }
+        toClose.forEach { runCatching { it.close() } }
+    }
+
+    fun closeIdle() {
+        val toClose = mutableListOf<S>()
+        synchronized(poolLock) {
+            for (deque in idlePools.values) {
+                for (slot in deque) {
+                    slot.expiryTask?.cancel(false)
+                    toClose += slot.session
+                }
+            }
+            idlePools.clear()
+        }
+        toClose.forEach { runCatching { it.close() } }
+    }
+
+    suspend fun <E> walk(
+        connect: () -> S,
+        list: (S, String) -> List<E>,
+        onEntry:
+            (
+                parent: String,
+                entry: E,
+                files: MutableList<FileEntry>,
+                enqueue: (String) -> Unit,
+            ) -> Unit,
+    ): List<FileEntry> {
+        val workerSessions = ArrayList<S?>(4).apply { repeat(4) { add(null) } }
+        val sessionLock = Any()
+        var closed = false
+        try {
+            val files = mutableListOf<FileEntry>()
+            walkTreeConcurrent(
+                root = "",
+                concurrency = 4,
+                listOne = { workerIndex, parent ->
+                    val existing = synchronized(sessionLock) { workerSessions[workerIndex] }
+                    val session =
+                        existing
+                            ?: connect().also { fresh ->
+                                val keep =
+                                    synchronized(sessionLock) {
+                                        if (closed) false
+                                        else {
+                                            workerSessions[workerIndex] = fresh
+                                            true
+                                        }
+                                    }
+                                if (!keep) {
+                                    runCatching { fresh.close() }
+                                    throw CancellationException("$protocol 扫描已取消")
+                                }
+                            }
+                    list(session, parent)
+                },
+                onDirectory = { parent, entries, enqueue ->
+                    for (entry in entries) onEntry(parent, entry, files, enqueue)
+                },
+                onProgress = { dirs ->
+                    report("$protocol listed $dirs directories; ${files.size} entries")
+                },
+            )
+            return files
+        } finally {
+            val toClose =
+                synchronized(sessionLock) {
+                    closed = true
+                    workerSessions.filterNotNull()
+                }
+            toClose.forEach { runCatching { it.close() } }
+        }
+    }
+
+    fun open(key: K, relativePath: String, connect: () -> S): RemoteReadHandle {
+        var borrowed = borrow(key, connect)
+        val reader =
+            try {
+                openFile(borrowed.first, relativePath)
+            } catch (firstError: Exception) {
+                runCatching { borrowed.first.close() }
+                if (!borrowed.third) throw firstError
+                val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
+                val fresh = connect()
+                borrowed = Triple(fresh, freshGen, false)
+                try {
+                    openFile(fresh, relativePath)
+                } catch (retryError: Exception) {
+                    runCatching { fresh.close() }
+                    throw retryError
+                }
+            }
+        val initialSession = borrowed.first
+        val initialGeneration = borrowed.second
+        val expectedLength = reader.length
+        return object : RemoteReadHandle {
+            private var currentSession = initialSession
+            private var currentGeneration = initialGeneration
+            private var currentReader = reader
+            private var broken = false
+            private var closed = false
+
+            override val length: Long
+                get() = expectedLength
+
+            override fun read(buffer: ByteArray, offset: Long, bufferOffset: Int, count: Int): Int {
+                try {
+                    return currentReader.read(buffer, offset, bufferOffset, count)
+                } catch (firstError: Exception) {
+                    if (closed || Thread.currentThread().isInterrupted) {
+                        broken = true
+                        throw firstError
+                    }
+                    runCatching { currentReader.close() }
+                    runCatching { currentSession.close() }
+                    val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
+                    val freshSession =
+                        try {
+                            connect()
+                        } catch (_: Exception) {
+                            broken = true
+                            throw firstError
+                        }
+                    val freshReader =
+                        try {
+                            openFile(freshSession, relativePath)
+                        } catch (openError: Exception) {
+                            runCatching { freshSession.close() }
+                            broken = true
+                            throw openError
+                        }
+                    currentSession = freshSession
+                    currentGeneration = freshGen
+                    currentReader = freshReader
+                    if (freshReader.length != expectedLength) {
+                        broken = true
+                        throw IOException("$protocol：文件已改变，请重新扫描")
+                    }
+                    return try {
+                        freshReader.read(buffer, offset, bufferOffset, count)
+                    } catch (retryError: Exception) {
+                        broken = true
+                        throw retryError
+                    }
+                }
+            }
+
+            override fun close() {
+                if (closed) return
+                closed = true
+                try {
+                    currentReader.close()
+                } catch (_: Exception) {
+                    broken = true
+                } finally {
+                    release(key, currentSession, currentGeneration, broken)
+                }
+            }
+        }
+    }
+}
+
+fun RemoteReadHandle.readFull(limit: Int, errorMessage: String = "文件读取中断"): ByteArray =
+    Buffer().also { copyToSink(it, limit, errorMessage) }.readByteArray()
 
 fun RemoteReadHandle.copyToSink(
     sink: BufferedSink,
@@ -125,37 +462,6 @@ fun RemoteReadHandle.readRange(offset: Long, count: Int): ByteArray {
         used += n
     }
     return bytes.copyOf(used)
-}
-
-/** Generic level-order BFS directory walker with bounded concurrency shared across protocols. */
-suspend fun <D, E> walkTree(
-    root: D,
-    concurrency: Int = 4,
-    listBatch: suspend (List<D>) -> List<Pair<D, List<E>>>,
-    onDirectory: (parent: D, entries: List<E>, enqueue: (D) -> Unit) -> Unit,
-    onLevel: (directories: Int) -> Unit = {},
-) {
-    var pending = listOf(root)
-    var directories = 0
-    while (pending.isNotEmpty()) {
-        val nextLevel = mutableListOf<D>()
-        for (batch in pending.chunked(concurrency.coerceAtLeast(1))) {
-            currentCoroutineContext().ensureActive()
-            val listings =
-                if (concurrency <= 1 || batch.size == 1) listBatch(batch)
-                else
-                    coroutineScope {
-                        listBatch(batch)
-                    }
-            for ((parent, entries) in listings) {
-                currentCoroutineContext().ensureActive()
-                directories++
-                onDirectory(parent, entries) { nextLevel += it }
-            }
-        }
-        onLevel(directories)
-        pending = nextLevel
-    }
 }
 
 /**
@@ -203,13 +509,38 @@ suspend fun <D, E> walkTreeConcurrent(
     }
 }
 
-suspend fun <D, E> parallelList(
-    batch: List<D>,
-    listOne: suspend (index: Int, dir: D) -> List<E>,
-): List<Pair<D, List<E>>> = coroutineScope {
-    batch
-        .mapIndexed { index, dir -> async(Dispatchers.IO) { dir to listOne(index, dir) } }
-        .awaitAll()
+/** Lazy-delegating Media3 [DataSource] shared by routing factories and signed-URL sources. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal abstract class DelegatingDataSource : DataSource {
+    private val listeners = mutableListOf<TransferListener>()
+    protected var active: DataSource? = null
+
+    protected fun attachActive(source: DataSource): DataSource {
+        listeners.forEach(source::addTransferListener)
+        active = source
+        return source
+    }
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners += transferListener
+        active?.addTransferListener(transferListener)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = active?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        active?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        try {
+            active?.close()
+        } finally {
+            active = null
+        }
+    }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -274,17 +605,8 @@ class RemoteFileDataSource(
     }
 }
 
-fun boundedRead(stream: InputStream, limit: Int): ByteArray {
-    val output = java.io.ByteArrayOutputStream()
-    val buffer = ByteArray(16384)
-    while (true) {
-        val count = stream.read(buffer, 0, minOf(buffer.size, limit - output.size() + 1))
-        if (count < 0) break
-        output.write(buffer, 0, count)
-        require(output.size() <= limit) { "文件过大" }
-    }
-    return output.toByteArray()
-}
+fun boundedRead(stream: InputStream, limit: Int): ByteArray =
+    Buffer().also { copyBounded(stream, it, limit) }.readByteArray()
 
 fun copyBounded(stream: InputStream, sink: BufferedSink, limit: Int): Long {
     val buffer = ByteArray(32 * 1024)

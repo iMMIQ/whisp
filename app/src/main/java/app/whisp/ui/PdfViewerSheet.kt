@@ -77,17 +77,8 @@ private class PdfSession(
 ) {
     val pageCount: Int = renderer.pageCount
     private val lock = Mutex()
-    private val cache =
-        object : LruCache<Int, Bitmap>(6) {
-            override fun entryRemoved(
-                evicted: Boolean,
-                key: Int?,
-                oldValue: Bitmap?,
-                newValue: Bitmap?,
-            ) {
-                // Keep GC-managed to avoid recycling a bitmap still being drawn by Compose.
-            }
-        }
+    // Keep GC-managed bitmaps without recycling so Compose never draws a recycled bitmap.
+    private val cache = LruCache<Int, Bitmap>(6)
 
     suspend fun renderPage(index: Int, targetWidthPx: Int): ImageBitmap? {
         cache.get(index)?.let {
@@ -216,8 +207,7 @@ internal fun PdfViewerDialog(
                         if (active.pageCount > 0) {
                             Text(
                                 "第 ${currentPage.coerceIn(1, active.pageCount)} / ${active.pageCount} 页",
-                                style =
-                                    MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.bodySmall.tnum,
                                 color = Muted,
                             )
                         }

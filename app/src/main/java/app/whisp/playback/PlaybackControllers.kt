@@ -360,13 +360,17 @@ internal class SleepTimerController(
         }
     }
 
-    fun setMinutes(minutes: Int) {
+    private fun resetSchedule() {
         cancelFade(restoreVolume = true)
         restorePendingVolumeIfNeeded()
         timerJob?.cancel()
         timerJob = null
         cancelAlarm()
         stopAfterTrack = false
+    }
+
+    fun setMinutes(minutes: Int) {
+        resetSchedule()
         deadlineMs = SleepTimer.deadlineMs(SystemClock.elapsedRealtime(), minutes)
         if (deadlineMs > 0L) {
             updateStartAnchor(captureStartAnchor() ?: lastStartAnchor)
@@ -379,12 +383,7 @@ internal class SleepTimerController(
         if (deltaMinutes <= 0) return
         val now = SystemClock.elapsedRealtime()
         val base = if (deadlineMs > now) deadlineMs else now
-        cancelFade(restoreVolume = true)
-        restorePendingVolumeIfNeeded()
-        timerJob?.cancel()
-        timerJob = null
-        cancelAlarm()
-        stopAfterTrack = false
+        resetSchedule()
         if (lastStartAnchor == null) updateStartAnchor(captureStartAnchor())
         deadlineMs = (base + deltaMinutes * 60_000L).coerceAtMost(now + 180 * 60_000L)
         scheduleCurrentDeadline()
@@ -392,11 +391,7 @@ internal class SleepTimerController(
     }
 
     fun setStopAfterTrack(enabled: Boolean) {
-        cancelFade(restoreVolume = true)
-        restorePendingVolumeIfNeeded()
-        timerJob?.cancel()
-        timerJob = null
-        cancelAlarm()
+        resetSchedule()
         deadlineMs = 0L
         stopAfterTrack = enabled
         if (enabled) updateStartAnchor(captureStartAnchor() ?: lastStartAnchor)
@@ -513,11 +508,7 @@ internal class SleepTimerController(
 
     private fun expire() {
         val prev = savedVolume
-        fadeJob?.cancel()
-        fadeJob = null
-        fading = false
-        releaseFadeWakeLock()
-        savedVolume = null
+        cancelFade(restoreVolume = false)
         timerJob?.cancel()
         timerJob = null
         cancelAlarm()
@@ -545,12 +536,7 @@ internal class SleepTimerController(
     }
 
     fun release() {
-        cancelFade(restoreVolume = true)
-        restorePendingVolumeIfNeeded()
-        timerJob?.cancel()
-        timerJob = null
-        cancelAlarm()
-        stopAfterTrack = false
+        resetSchedule()
         if (receiverRegistered) {
             runCatching { context.unregisterReceiver(receiver) }
             receiverRegistered = false
@@ -585,6 +571,12 @@ internal class AbLoopController(
     private var endMessage: PlayerMessage? = null
     private var pendingLoopSeekTo: Pair<String?, Long>? = null
 
+    private fun resetTracking() {
+        cancelMessage()
+        pendingLoopSeekTo = null
+        suppressAutoProgress = false
+    }
+
     fun set(start: Long, end: Long) {
         val segment =
             LoopState.validate(
@@ -593,9 +585,7 @@ internal class AbLoopController(
                 player.duration.takeIf { it > 0 },
                 player.currentMediaItem != null,
             )
-        cancelMessage()
-        pendingLoopSeekTo = null
-        suppressAutoProgress = false
+        resetTracking()
         lastClearedBySeek = null
         startMs = segment?.startMs ?: -1L
         endMs = segment?.endMs ?: -1L
@@ -609,9 +599,7 @@ internal class AbLoopController(
     fun clear(recordAsSeekClear: Boolean = false) {
         if (!active && endMessage == null) return
         val previous = if (recordAsSeekClear && active) LoopState(startMs, endMs) else null
-        cancelMessage()
-        pendingLoopSeekTo = null
-        suppressAutoProgress = false
+        resetTracking()
         startMs = -1L
         endMs = -1L
         lastClearedBySeek = previous
@@ -626,9 +614,7 @@ internal class AbLoopController(
     }
 
     fun onTrackTransition() {
-        cancelMessage()
-        pendingLoopSeekTo = null
-        suppressAutoProgress = false
+        resetTracking()
         lastClearedBySeek = null
         if (active) {
             startMs = -1L
@@ -700,11 +686,7 @@ internal class AbLoopController(
         return loopSeek
     }
 
-    fun release() {
-        cancelMessage()
-        pendingLoopSeekTo = null
-        suppressAutoProgress = false
-    }
+    fun release() = resetTracking()
 
     private fun scheduleMessage() {
         if (!active || player.currentTimeline.isEmpty) return

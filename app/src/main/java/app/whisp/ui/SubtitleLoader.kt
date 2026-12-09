@@ -140,14 +140,31 @@ class SubtitleLoader(
         )
     }
 
+    private fun isInteractive(): Boolean = runCatching {
+        powerManager?.isInteractive != false
+    }
+        .getOrDefault(true)
+
+    private suspend fun loadAttachmentCues(
+        attachmentId: String,
+        requestedEncoding: String,
+        force: Boolean = false,
+    ): List<Cue>? {
+        if (!force)
+            attachmentCache[attachmentId]?.let {
+                return it
+            }
+        val parsed = fetchAndParseAttachment(attachmentId, requestedEncoding) ?: return null
+        if (requestedEncoding == encoding) attachmentCache.put(attachmentId, parsed)
+        return parsed
+    }
+
     /**
      * Silently prefetches the next queued track's primary subtitle so track transitions are
      * instant.
      */
     fun prefetch(trackId: String?) {
-        if (trackId == null || trackId == currentTrackId) return
-        val interactive = runCatching { powerManager?.isInteractive != false }.getOrDefault(true)
-        if (!interactive) return
+        if (trackId == null || trackId == currentTrackId || !isInteractive()) return
         prefetchJob?.cancel()
         val requestedEncoding = encoding
         prefetchJob = scope.launch {
@@ -155,11 +172,7 @@ class SubtitleLoader(
                 val track = library.track(trackId) ?: return@launch
                 val selection = library.loadSubtitleSelection(trackId)
                 val (primaryId, _) = resolveSubtitleIds(track, selection)
-                if (primaryId == null || attachmentCache[primaryId] != null) return@launch
-                val parsed = fetchAndParseAttachment(primaryId, requestedEncoding) ?: return@launch
-                if (requestedEncoding == encoding) {
-                    attachmentCache.put(primaryId, parsed)
-                }
+                if (primaryId != null) loadAttachmentCues(primaryId, requestedEncoding)
             }
         }
     }
@@ -186,8 +199,7 @@ class SubtitleLoader(
         loading.value = false
         error.value = null
         if (id == null) return
-        val interactive = runCatching { powerManager?.isInteractive != false }.getOrDefault(true)
-        if (allowDeferred && !force && !interactive && cues.subscriptionCount.value == 0) {
+        if (allowDeferred && !force && !isInteractive() && cues.subscriptionCount.value == 0) {
             deferredTrackId = id
             return
         }
@@ -204,37 +216,16 @@ class SubtitleLoader(
                         activeSecondaryId.value = secondaryId
                     }
                     if (primaryId == null) return@launch
-                    val cachedPrimary = if (force) null else attachmentCache[primaryId]
-                    val cachedSecondary =
-                        if (secondaryId == null || force) null else attachmentCache[secondaryId]
-                    if (cachedPrimary != null && (secondaryId == null || cachedSecondary != null)) {
-                        val merged =
-                            withContext(Dispatchers.Default) {
-                                SubtitleTimeline.mergeBilingual(
-                                    cachedPrimary,
-                                    cachedSecondary.orEmpty(),
-                                )
-                            }
-                        ensureActive()
-                        if (requestedEncoding == encoding && currentTrackId == id) {
-                            cues.value = cachedPrimary
-                            displayCues.value = merged
-                        }
-                        return@launch
-                    }
-                    loading.value = true
+                    val allCached =
+                        !force &&
+                            attachmentCache[primaryId] != null &&
+                            (secondaryId == null || attachmentCache[secondaryId] != null)
+                    if (!allCached) loading.value = true
                     val primaryParsed =
-                        cachedPrimary
-                            ?: fetchAndParseAttachment(primaryId, requestedEncoding)
-                            ?: return@launch
-                    val secondaryParsed =
-                        if (secondaryId != null) {
-                            cachedSecondary
-                                ?: runCatching {
-                                    fetchAndParseAttachment(secondaryId, requestedEncoding)
-                                }
-                                    .getOrNull()
-                        } else null
+                        loadAttachmentCues(primaryId, requestedEncoding, force) ?: return@launch
+                    val secondaryParsed = secondaryId?.let {
+                        runCatching { loadAttachmentCues(it, requestedEncoding, force) }.getOrNull()
+                    }
                     val merged =
                         withContext(Dispatchers.Default) {
                             SubtitleTimeline.mergeBilingual(
@@ -243,15 +234,9 @@ class SubtitleLoader(
                             )
                         }
                     ensureActive()
-                    if (requestedEncoding == encoding) {
-                        attachmentCache.put(primaryId, primaryParsed)
-                        if (secondaryId != null && secondaryParsed != null) {
-                            attachmentCache.put(secondaryId, secondaryParsed)
-                        }
-                        if (currentTrackId == id) {
-                            cues.value = primaryParsed
-                            displayCues.value = merged
-                        }
+                    if (requestedEncoding == encoding && currentTrackId == id) {
+                        cues.value = primaryParsed
+                        displayCues.value = merged
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -289,13 +274,7 @@ class SubtitleLoader(
                 val seenStart = HashSet<Long>()
                 for (subId in ids) {
                     val parsed =
-                        attachmentCache[subId]
-                            ?: runCatching { fetchAndParseAttachment(subId, requestedEncoding) }
-                                .getOrNull()
-                                ?.also {
-                                    if (requestedEncoding == encoding)
-                                        attachmentCache.put(subId, it)
-                                }
+                        runCatching { loadAttachmentCues(subId, requestedEncoding) }.getOrNull()
                             ?: continue
                     for (cue in parsed) {
                         if (cue.text.contains(q, ignoreCase = true) && seenStart.add(cue.startMs)) {

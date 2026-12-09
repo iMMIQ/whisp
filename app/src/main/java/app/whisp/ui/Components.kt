@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -25,17 +30,33 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.get
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import app.whisp.AppGraph
 import app.whisp.R
+import app.whisp.data.LibraryLayout
+import app.whisp.data.StorageUsage
 import app.whisp.data.TextEncoding
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
 @Composable
@@ -493,4 +514,406 @@ internal fun chunkLongText(text: String, maxChunkChars: Int = 1200): List<String
     }
     if (current.isNotEmpty()) chunks += current.toString()
     return chunks
+}
+
+internal fun formatBytesCompact(bytes: Long): String =
+    when {
+        bytes >= 1024L * 1024 * 1024 ->
+            String.format(Locale.ROOT, "%.1f GiB", bytes / (1024.0 * 1024 * 1024))
+        bytes >= 1024L * 1024 -> String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024))
+        bytes > 0 -> "${(bytes + 1023) / 1024} KiB"
+        else -> "0"
+    }
+
+@OptIn(FlowPreview::class)
+@Composable
+internal fun rememberStorageUsage(graph: AppGraph): MutableState<StorageUsage?> {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val usage = remember { mutableStateOf<StorageUsage?>(null) }
+    LaunchedEffect(graph, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            merge(
+                    flowOf(Unit),
+                    graph.storageChanges,
+                    graph.media.downloads.map { Unit },
+                    graph.settings.streamingCacheMiBUpdates.map { Unit },
+                )
+                .debounce(300)
+                .collect { usage.value = graph.images.storageUsage() }
+        }
+    }
+    return usage
+}
+
+internal fun CoroutineScope.launchGuarded(
+    onBusy: ((Boolean) -> Unit)? = null,
+    onError: (Exception) -> Unit,
+    block: suspend () -> Unit,
+) {
+    onBusy?.invoke(true)
+    launch {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onError(e)
+        } finally {
+            onBusy?.invoke(false)
+        }
+    }
+}
+
+internal fun CoroutineScope.switchLayoutPreservingScroll(
+    graph: AppGraph,
+    previousLayout: String,
+    nextLayout: String,
+    listState: LazyListState,
+    gridState: LazyGridState,
+) {
+    val anchor =
+        if (previousLayout == LibraryLayout.LIST) listState.firstVisibleItemIndex
+        else gridState.firstVisibleItemIndex
+    launch {
+        if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
+            listState.scrollToItem(anchor)
+        } else if (nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST) {
+            gridState.scrollToItem(anchor)
+        }
+        graph.settings.update { it.copy(libraryLayout = nextLayout) }
+    }
+}
+
+@Composable
+internal fun WhispCard(
+    modifier: Modifier = Modifier,
+    radius: Dp = 20.dp,
+    color: Color = MaterialTheme.colorScheme.surface,
+    border: Color = MaterialTheme.colorScheme.outlineVariant,
+    padding: PaddingValues = PaddingValues(18.dp),
+    spacing: Dp = 10.dp,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(radius)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(color)
+            .border(0.5.dp, border, shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(padding),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+        content = content,
+    )
+}
+
+@Composable
+internal fun WhispCardRow(
+    modifier: Modifier = Modifier,
+    radius: Dp = 18.dp,
+    color: Color = MaterialTheme.colorScheme.surface,
+    border: Color = MaterialTheme.colorScheme.outlineVariant,
+    padding: PaddingValues = PaddingValues(12.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(radius)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(color)
+            .border(0.5.dp, border, shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(padding),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+internal fun <T> WhispSegmentedRow(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tickHaptic: Boolean = true,
+    tnum: Boolean = false,
+    textStyle: TextStyle = MaterialTheme.typography.labelMedium,
+    tag: ((T) -> String)? = null,
+) {
+    val haptics = rememberWhispHaptics()
+    val style = if (tnum) textStyle.tnum else textStyle
+    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
+        options.forEachIndexed { index, option ->
+            SegmentedButton(
+                selected = selected == option,
+                onClick = {
+                    if (tickHaptic) haptics.tick()
+                    onSelect(option)
+                },
+                enabled = enabled,
+                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                modifier = tag?.invoke(option)?.let { Modifier.testTag(it) } ?: Modifier,
+            ) {
+                Text(label(option), style = style, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WhispTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    enabled: Boolean = true,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    password: Boolean = false,
+    keyboardType: KeyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
+    radius: Dp = 14.dp,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        label = label?.let { { Text(it) } },
+        placeholder = placeholder?.let { { Text(it) } },
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        shape = RoundedCornerShape(radius),
+        visualTransformation =
+            if (password) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions =
+            if (keyboardType != KeyboardType.Text) KeyboardOptions(keyboardType = keyboardType)
+            else KeyboardOptions.Default,
+        trailingIcon = trailingIcon,
+    )
+}
+
+@Composable
+internal fun WhispSheetFooter(
+    cancelLabel: String = "取消",
+    confirmLabel: String? = null,
+    busy: Boolean = false,
+    confirmEnabled: Boolean = !busy,
+    confirmTag: String? = null,
+    confirmSpinner: Boolean = false,
+    onCancel: () -> Unit,
+    onConfirm: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        OutlinedButton(
+            enabled = !busy,
+            onClick = onCancel,
+            modifier = Modifier.weight(1f).height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text(cancelLabel)
+        }
+        if (confirmLabel != null && onConfirm != null) {
+            Button(
+                enabled = confirmEnabled && !busy,
+                onClick = onConfirm,
+                modifier =
+                    Modifier.weight(1f)
+                        .height(48.dp)
+                        .then(if (confirmTag != null) Modifier.testTag(confirmTag) else Modifier),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                if (confirmSpinner && busy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun <T> WhispSelectionSheet(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+    subtitle: ((T) -> String)? = null,
+    icon: ((T) -> ImageVector)? = null,
+) {
+    val haptics = rememberWhispHaptics()
+    WhispSheet(onDismissRequest = onDismiss) { dismiss ->
+        Text(
+            title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = Cream,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            options.forEach { option ->
+                val isSelected = selected == option
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            onSelect(option)
+                            dismiss()
+                        }
+                        .padding(
+                            horizontal = 24.dp,
+                            vertical = if (subtitle != null) 12.dp else 14.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (icon != null) {
+                        Icon(
+                            icon(option),
+                            null,
+                            tint = if (isSelected) Rose else Muted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column(
+                        Modifier.weight(1f)
+                            .padding(start = if (icon != null) 14.dp else 0.dp, end = 14.dp),
+                    ) {
+                        Text(
+                            label(option),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (isSelected) Rose else Cream,
+                        )
+                        subtitle?.invoke(option)?.let { sub ->
+                            Text(
+                                sub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Muted,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                    if (isSelected) {
+                        Icon(
+                            WhispIcons.Outlined.Check,
+                            null,
+                            tint = Rose,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+internal fun WhispTextInputDialog(
+    title: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    confirmLabel: String,
+    label: String? = null,
+    maxLength: Int = 80,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text(title, color = Cream) },
+        text = {
+            WhispTextField(
+                value = value,
+                onValueChange = { onValueChange(it.take(maxLength)) },
+                label = label,
+                radius = 12.dp,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = value.isNotBlank(),
+                onClick = { onConfirm(value.trim()) },
+            ) {
+                Text(confirmLabel, color = Rose)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+internal fun WhispErrorBanner(
+    message: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            message,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        actions()
+    }
+}
+
+@Composable
+internal fun RemovableFilterChip(
+    label: String,
+    closeDescription: String? = null,
+    iconSize: Dp = 15.dp,
+    onRemove: () -> Unit,
+) {
+    InputChip(
+        selected = true,
+        onClick = onRemove,
+        label = { Text(label) },
+        trailingIcon = {
+            Icon(WhispIcons.Outlined.Close, closeDescription, Modifier.size(iconSize))
+        },
+    )
+}
+
+@Composable
+internal fun WhispFadeVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    enterMs: Int = 180,
+    exitMs: Int = 150,
+    reducedMs: Int = 0,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(if (reduced) reducedMs else enterMs)),
+        exit = fadeOut(tween(if (reduced) reducedMs else exitMs)),
+        content = content,
+    )
 }

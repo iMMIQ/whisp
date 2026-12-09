@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -12,6 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -25,12 +25,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import app.whisp.AppGraph
 import app.whisp.R
@@ -38,12 +36,62 @@ import app.whisp.data.*
 import app.whisp.playback.LoopState
 import app.whisp.playback.PlaybackCoordinator
 import app.whisp.playback.PlaybackErrorInfo
-import app.whisp.playback.SleepTimer
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 
-/** Subtitle auto-scroll policy: animate only single-step transitions while visible. */
+@Immutable
+internal data class PlayerSubtitleViewState(
+    val cues: List<Cue>,
+    val displayCues: List<DisplayCue>,
+    val trackOffsetMs: Long,
+    val loading: Boolean,
+    val error: String?,
+    val embeddedSubtitle: String,
+    val followSignal: Int,
+)
+
+@Stable
+internal data class PlayerSheetActions(
+    val onToggleFavorite: () -> Unit,
+    val onOpenWorkDetail: () -> Unit,
+    val onAmbientColor: (Color) -> Unit,
+    val onDirectSeekCue: (Cue) -> Unit,
+    val onLongPressSubtitle: (Cue) -> Unit,
+    val onSaveLoopAsBookmark: () -> Unit,
+    val onToggleInlineAb: () -> Unit,
+    val onCloseInlineAb: () -> Unit,
+    val onOpenQueue: () -> Unit,
+    val onOpenFragments: () -> Unit,
+    val onOpenTimer: () -> Unit,
+    val onOpenSubtitleTune: () -> Unit,
+    val onOpenPreferences: () -> Unit,
+    val onOpenMore: () -> Unit,
+    val onRefreshOnlineWork: (() -> Unit)?,
+)
+
+@Composable
+internal fun rememberScrubCaptionProvider(
+    cues: List<Cue>,
+    bookmarks: List<BookmarkEntity>,
+    subtitleOffsetMs: Long,
+): ((Long) -> String?)? =
+    remember(cues, bookmarks, subtitleOffsetMs) {
+        if (cues.isEmpty() && bookmarks.isEmpty()) null
+        else
+            { posMs ->
+                val nearBookmark =
+                    bookmarks
+                        .minByOrNull { abs(it.positionMs - posMs) }
+                        ?.takeIf { abs(it.positionMs - posMs) <= 2_500L }
+                val adjusted = (posMs - subtitleOffsetMs).coerceAtLeast(0L)
+                val cueText =
+                    if (cues.isNotEmpty())
+                        cues.getOrNull(SubtitleTimeline.current(cues, adjusted))?.text
+                    else null
+                cueText ?: nearBookmark?.let { "★ ${it.title}" }
+            }
+    }
+
 @Composable
 internal fun SkipSecondsIcon(
     seconds: Int,
@@ -76,20 +124,55 @@ internal fun SkipSecondsIcon(
                     WhispIcons.Outlined.Replay,
                     contentDescription,
                     tint = tint,
-                    modifier =
-                        Modifier.size(24.dp).graphicsLayer {
-                            if (forward) scaleX = -1f
-                        },
+                    modifier = Modifier.size(24.dp).graphicsLayer { if (forward) scaleX = -1f },
                 )
                 Text(
                     seconds.toString(),
                     color = tint,
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.labelSmall.tnum,
                     modifier = Modifier.offset(y = 1.dp),
                 )
             }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun SkipActionButton(
+    seconds: Int,
+    forward: Boolean,
+    enabled: Boolean,
+    size: Dp = 48.dp,
+    contentDescription: String? = null,
+    onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val haptics = rememberWhispHaptics()
+    Box(
+        Modifier.size(size)
+            .clip(CircleShape)
+            .combinedClickable(
+                enabled = enabled,
+                onClickLabel = onClickLabel,
+                onLongClickLabel = onLongClickLabel,
+                onClick = {
+                    haptics.tick()
+                    onClick()
+                },
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        SkipSecondsIcon(
+            seconds = seconds,
+            forward = forward,
+            tint = if (enabled) Cream else Cream.copy(alpha = 0.35f),
+            contentDescription = contentDescription,
+        )
     }
 }
 
@@ -122,24 +205,7 @@ internal fun PlayerTimeline(
             { if (state.trackId == track.id) buffered.value else 0L }
         }
     val bookmarkPositions = remember(bookmarks) { bookmarks.map { it.positionMs } }
-    val previewCaptionProvider: ((Long) -> String?)? =
-        remember(cues, bookmarks, subtitleOffsetMs) {
-            if (cues.isEmpty() && bookmarks.isEmpty()) null
-            else
-                { posMs ->
-                    val nearBookmark =
-                        bookmarks
-                            .minByOrNull { abs(it.positionMs - posMs) }
-                            ?.takeIf { abs(it.positionMs - posMs) <= 2_500L }
-                    val adjusted = (posMs - subtitleOffsetMs).coerceAtLeast(0L)
-                    val cueText =
-                        if (cues.isNotEmpty()) {
-                            val idx = SubtitleTimeline.current(cues, adjusted)
-                            cues.getOrNull(idx)?.text
-                        } else null
-                    cueText ?: nearBookmark?.let { "★ ${it.title}" }
-                }
-        }
+    val previewCaptionProvider = rememberScrubCaptionProvider(cues, bookmarks, subtitleOffsetMs)
     Column(Modifier.padding(horizontal = 18.dp)) {
         key(track.id) {
             PrecisionSeekBar(
@@ -160,12 +226,7 @@ internal fun PlayerTimeline(
                 onScrubbingChange = onScrubbingChange,
             )
         }
-        TimelineLabels(
-            positionProvider = positionProvider,
-            dragging = dragging,
-            fineBounds = fineBounds,
-            duration = duration,
-        )
+        TimelineLabels(positionProvider, dragging, fineBounds, duration)
     }
 }
 
@@ -180,22 +241,18 @@ private fun TimelineLabels(
         remember(positionProvider, dragging) {
             derivedStateOf { (dragging ?: positionProvider()).coerceAtLeast(0L) / 1000L }
         }
+    val color = if (fineBounds != null) Rose.copy(alpha = 0.8f) else Muted
+    val style = MaterialTheme.typography.bodySmall.tnum
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        val leftLabel = fineBounds?.let { clock(it.first) } ?: clock(displaySeconds * 1000L)
-        val rightLabel = fineBounds?.let { clock(it.last) } ?: clock(duration)
         Text(
-            leftLabel,
-            color = if (fineBounds != null) Rose.copy(alpha = 0.8f) else Muted,
-            style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+            fineBounds?.let { clock(it.first) } ?: clock(displaySeconds * 1000L),
+            color = color,
+            style = style,
         )
-        Text(
-            rightLabel,
-            color = if (fineBounds != null) Rose.copy(alpha = 0.8f) else Muted,
-            style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-        )
+        Text(fineBounds?.let { clock(it.last) } ?: clock(duration), color = color, style = style)
     }
 }
 
@@ -212,103 +269,52 @@ internal fun ActiveModifiersRow(
     onToggleInlineAb: () -> Unit,
     onToggleShuffle: () -> Unit,
 ) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var nowElapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(state.timerEnd, lifecycle) {
-        if (state.timerEnd > 0L) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (true) {
-                    val now = SystemClock.elapsedRealtime()
-                    nowElapsed = now
-                    val remainingMs = state.timerEnd - now
-                    if (remainingMs <= 0L) break
-                    val delayMs = ((remainingMs - 1L) % 60_000L) + 1L
-                    delay(delayMs.coerceAtLeast(1_000L))
+    val remainingMin = rememberRemainingTimerMinutes(state.timerEnd)
+    val pills = buildList {
+        if (abs(state.speed - 1f) > 0.01f)
+            add(Triple("mod-speed", formatSpeedLabel(state.speed), onOpenPreferences))
+        if (state.shuffleEnabled) add(Triple("mod-shuffle", "随机", onToggleShuffle))
+        if (settings.hasDspEffects || settings.volumeGain < 0.99f || abs(workVolumeDb) > 0.25f) {
+            val label = buildList {
+                if (settings.swapChannels) add("声道反转")
+                if (settings.nightDynamics) add("夜间柔化")
+                if (settings.highPassFilter) add("低切")
+                if (settings.monoAudio) add("单声道")
+                if (abs(settings.stereoBalance) > 0.02f) add("声道平衡")
+                if (abs(workVolumeDb) > 0.25f) {
+                    val db = workVolumeDb.roundToInt()
+                    add(if (db > 0) "+${db}dB" else "${db}dB")
                 }
+                if (settings.volumeGain < 0.99f)
+                    add("音量${(settings.volumeGain * 100f).roundToInt()}%")
             }
+                .joinToString("·")
+            add(Triple("mod-audio", label, onOpenPreferences))
+        }
+        if (trackOffsetMs != 0L) {
+            val sign = if (trackOffsetMs > 0) "+" else ""
+            add(Triple("mod-offset", "字幕 $sign${trackOffsetMs}ms", onOpenSubtitleTune))
+        }
+        if (state.loopStart >= 0L || markA >= 0L) {
+            val text =
+                if (state.loopStart >= 0L) "A–B ${clock(state.loopStart)}–${clock(state.loopEnd)}"
+                else "A ${clock(markA)}"
+            add(Triple("mod-loop", text, onToggleInlineAb))
+        }
+        when {
+            state.timerEnd > 0L && remainingMin > 0 ->
+                add(Triple("mod-timer", "定时 ${remainingMin}分", onOpenTimer))
+            state.timerStopAfterTrack -> add(Triple("mod-stop-track", "播完本曲停", onOpenTimer))
         }
     }
-    val showSpeed = abs(state.speed - 1f) > 0.01f
-    val remainingMin = SleepTimer.remainingMinutes(state.timerEnd, nowElapsed)
-    val showTimer = state.timerEnd > 0L && remainingMin > 0
-    val showStopAfterTrack = state.timerStopAfterTrack
-    val showLoop = state.loopStart >= 0L || markA >= 0L
-    val showOffset = trackOffsetMs != 0L
-    val showShuffle = state.shuffleEnabled
-    val showAudioMod =
-        settings.hasDspEffects || settings.volumeGain < 0.99f || abs(workVolumeDb) > 0.25f
-    if (
-        !showSpeed &&
-            !showTimer &&
-            !showStopAfterTrack &&
-            !showLoop &&
-            !showOffset &&
-            !showShuffle &&
-            !showAudioMod
-    ) {
-        return
-    }
-
+    if (pills.isEmpty()) return
     LazyRow(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (showSpeed) {
-            item(key = "mod-speed") {
-                StatusPill(text = formatSpeedLabel(state.speed), onClick = onOpenPreferences)
-            }
-        }
-        if (showShuffle) {
-            item(key = "mod-shuffle") {
-                StatusPill(text = "随机", onClick = onToggleShuffle)
-            }
-        }
-        if (showAudioMod) {
-            item(key = "mod-audio") {
-                val label = buildList {
-                    if (settings.swapChannels) add("声道反转")
-                    if (settings.nightDynamics) add("夜间柔化")
-                    if (settings.highPassFilter) add("低切")
-                    if (settings.monoAudio) add("单声道")
-                    if (abs(settings.stereoBalance) > 0.02f) add("声道平衡")
-                    if (abs(workVolumeDb) > 0.25f) {
-                        val db = workVolumeDb.roundToInt()
-                        add(if (db > 0) "+${db}dB" else "${db}dB")
-                    }
-                    if (settings.volumeGain < 0.99f) {
-                        add("音量${(settings.volumeGain * 100f).roundToInt()}%")
-                    }
-                }
-                    .joinToString("·")
-                StatusPill(text = label, onClick = onOpenPreferences)
-            }
-        }
-        if (showOffset) {
-            item(key = "mod-offset") {
-                val sign = if (trackOffsetMs > 0) "+" else ""
-                StatusPill(text = "字幕 ${sign}${trackOffsetMs}ms", onClick = onOpenSubtitleTune)
-            }
-        }
-        if (showLoop) {
-            item(key = "mod-loop") {
-                val text =
-                    if (state.loopStart >= 0L)
-                        "A–B ${clock(state.loopStart)}–${clock(state.loopEnd)}"
-                    else "A ${clock(markA)}"
-                StatusPill(text = text, onClick = onToggleInlineAb)
-            }
-        }
-        if (showTimer) {
-            item(key = "mod-timer") {
-                StatusPill(text = "定时 ${remainingMin}分", onClick = onOpenTimer)
-            }
-        } else if (showStopAfterTrack) {
-            item(key = "mod-stop-track") {
-                StatusPill(text = "播完本曲停", onClick = onOpenTimer)
-            }
-        }
+        items(pills, key = { it.first }) { (_, text, onClick) -> StatusPill(text, onClick) }
     }
 }
 
@@ -319,16 +325,12 @@ internal fun PlayerErrorBanner(
     onRetry: () -> Unit,
     onRefreshSource: (() -> Unit)?,
 ) {
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f))
-            .border(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f), shape)
-            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    WhispCardRow(
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        radius = 14.dp,
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+        border = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+        padding = PaddingValues(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
     ) {
         Icon(
             WhispIcons.Outlined.ErrorOutline,
@@ -336,6 +338,7 @@ internal fun PlayerErrorBanner(
             tint = MaterialTheme.colorScheme.error,
             modifier = Modifier.size(18.dp),
         )
+        Spacer(Modifier.width(6.dp))
         Text(
             errorInfo.message,
             style = MaterialTheme.typography.bodySmall,
@@ -381,11 +384,7 @@ private fun StatusPill(text: String, onClick: () -> Unit) {
                 .border(0.5.dp, Rose.copy(alpha = 0.32f), shape)
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
-            Text(
-                text,
-                color = Rose,
-                style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
-            )
+            Text(text, color = Rose, style = MaterialTheme.typography.labelSmall.tnum)
         }
     }
 }
@@ -401,20 +400,16 @@ internal fun InlineAbLoopBar(
     onClose: () -> Unit,
 ) {
     val haptics = rememberWhispHaptics()
-    val shape = RoundedCornerShape(14.dp)
     if (state.loopStart < 0L && markA < 0L && lastCleared != null) {
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp)
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        WhispCardRow(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            radius = 14.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            padding = PaddingValues(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         ) {
             Text(
                 "已退出循环 ${clock(lastCleared.startMs)}–${clock(lastCleared.endMs)}",
-                style = MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.labelMedium.tnum,
                 color = Muted,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
@@ -437,14 +432,13 @@ internal fun InlineAbLoopBar(
         }
         return
     }
-    Column(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(0.5.dp, Rose.copy(alpha = 0.28f), shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    WhispCard(
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        radius = 14.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = Rose.copy(alpha = 0.28f),
+        padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        spacing = 6.dp,
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -458,7 +452,7 @@ internal fun InlineAbLoopBar(
                     markA >= 0L -> "起点 A ${clock(markA)}"
                     else -> "A–B 循环"
                 },
-                style = MaterialTheme.typography.labelLarge.merge(TabularNumeralStyle),
+                style = MaterialTheme.typography.labelLarge.tnum,
                 color = Rose,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
@@ -473,12 +467,7 @@ internal fun InlineAbLoopBar(
                     action = onSaveLoop,
                 )
             }
-            IconAction(
-                WhispIcons.Outlined.Close,
-                "关闭 A–B 条",
-                Muted,
-                haptic = HapticKind.Tick,
-            ) {
+            IconAction(WhispIcons.Outlined.Close, "关闭 A–B 条", Muted, haptic = HapticKind.Tick) {
                 playback.clearLoop()
                 onClose()
             }
@@ -535,24 +524,18 @@ internal fun InlineAbLoopBar(
 
 @Composable
 private fun SmallStepButton(label: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier.height(34.dp)
-            .clip(shape)
+            .clip(RoundedCornerShape(10.dp))
             .background(Rose.copy(alpha = 0.12f))
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
-            color = Cream,
-        )
+        Text(label, style = MaterialTheme.typography.labelSmall.tnum, color = Cream)
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PlayerControls(
     detail: WorkDetails,
@@ -561,13 +544,8 @@ internal fun PlayerControls(
     state: PlaybackState,
     shownTrack: TrackEntity?,
     opening: String?,
-    cues: List<Cue>,
-    displayCues: List<DisplayCue>,
+    subtitles: PlayerSubtitleViewState,
     trackBookmarks: List<BookmarkEntity>,
-    trackOffsetMs: Long,
-    loading: Boolean,
-    subtitleError: String?,
-    embeddedSubtitle: String,
     settings: Settings,
     markA: Long,
     lastClearedLoop: LoopState?,
@@ -580,25 +558,10 @@ internal fun PlayerControls(
     scripts: List<AttachmentEntity>,
     preferredScriptId: String?,
     video: Boolean,
-    followSignal: Int,
     refreshingSource: Boolean,
     graph: AppGraph,
     playback: PlaybackCoordinator,
-    onToggleFavorite: () -> Unit,
-    onOpenWorkDetail: () -> Unit,
-    onAmbientColor: (Color) -> Unit,
-    onDirectSeekCue: (Cue) -> Unit,
-    onLongPressSubtitle: (Cue) -> Unit,
-    onSaveLoopAsBookmark: () -> Unit,
-    onToggleInlineAb: () -> Unit,
-    onCloseInlineAb: () -> Unit,
-    onOpenQueue: () -> Unit,
-    onOpenFragments: () -> Unit,
-    onOpenTimer: () -> Unit,
-    onOpenSubtitleTune: () -> Unit,
-    onOpenPreferences: () -> Unit,
-    onOpenMore: () -> Unit,
-    onRefreshOnlineWork: (() -> Unit)?,
+    actions: PlayerSheetActions,
     modifier: Modifier,
     dismissDragModifier: Modifier,
 ) {
@@ -619,11 +582,12 @@ internal fun PlayerControls(
     val scrubPreviewState = remember(track.id) { mutableStateOf<Long?>(null) }
 
     fun jumpCue(delta: Int) {
-        if (cues.isEmpty() || shownTrack == null) return
-        val adjusted = (playback.currentPosition() - trackOffsetMs).coerceAtLeast(0L)
-        val current = SubtitleTimeline.anchor(cues, adjusted)
-        val target = (current + delta).coerceIn(0, cues.lastIndex)
-        onDirectSeekCue(cues[target])
+        if (subtitles.cues.isEmpty() || shownTrack == null) return
+        val adjusted = (playback.currentPosition() - subtitles.trackOffsetMs).coerceAtLeast(0L)
+        val current = SubtitleTimeline.anchor(subtitles.cues, adjusted)
+        actions.onDirectSeekCue(
+            subtitles.cues[(current + delta).coerceIn(0, subtitles.cues.lastIndex)],
+        )
     }
 
     Column(modifier) {
@@ -636,7 +600,7 @@ internal fun PlayerControls(
             ) {
                 Text(
                     (if (track.order < 9999) "%02d · ".format(track.order) else "") + track.title,
-                    style = MaterialTheme.typography.titleMedium.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.titleMedium.tnum,
                     color = Cream.copy(alpha = 0.92f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -648,7 +612,7 @@ internal fun PlayerControls(
                     stringResource(R.string.action_favorite),
                     if (detail.work.favorite) Rose else Muted,
                     feedback = true,
-                    action = onToggleFavorite,
+                    action = actions.onToggleFavorite,
                 )
             }
         }
@@ -669,38 +633,31 @@ internal fun PlayerControls(
                     coverImage = coverImage,
                     video = video,
                     dismissDragModifier = dismissDragModifier,
-                    onToggleFavorite = onToggleFavorite,
-                    onOpenWorkDetail = onOpenWorkDetail,
-                    onAmbientColor = onAmbientColor,
+                    onToggleFavorite = actions.onToggleFavorite,
+                    onOpenWorkDetail = actions.onOpenWorkDetail,
+                    onAmbientColor = actions.onAmbientColor,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             else ->
                 PlayerSubtitles(
                     track = track,
                     activeTrackId = state.trackId,
-                    cues = cues,
-                    displayCues = displayCues,
-                    loading = loading,
-                    subtitleError = subtitleError,
-                    embeddedSubtitle = embeddedSubtitle,
-                    settings = settings,
-                    trackOffsetMs = trackOffsetMs,
+                    subtitles = subtitles,
+                    subtitleSize = settings.subtitleSize,
                     fallbackPosition = fallbackPosition,
                     scrubPreviewState = scrubPreviewState,
-                    followSignal = followSignal,
                     playback = playback,
-                    onDirectSeek = onDirectSeekCue,
-                    onLongPress = onLongPressSubtitle,
+                    onDirectSeek = actions.onDirectSeekCue,
+                    onLongPress = actions.onLongPressSubtitle,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
         }
         if (state.failed) {
-            val info = state.errorInfo ?: PlaybackErrorInfo("播放失败，请检查文件授权或网络连接")
             PlayerErrorBanner(
-                errorInfo = info,
+                errorInfo = state.errorInfo ?: PlaybackErrorInfo("播放失败，请检查文件授权或网络连接"),
                 refreshingSource = refreshingSource,
                 onRetry = playback::retryPlayback,
-                onRefreshSource = onRefreshOnlineWork,
+                onRefreshSource = actions.onRefreshOnlineWork,
             )
         }
         if (inlineAbBar || lastClearedLoop != null) {
@@ -710,20 +667,20 @@ internal fun PlayerControls(
                 lastCleared = lastClearedLoop,
                 enabled = shownTrack != null,
                 playback = playback,
-                onSaveLoop = onSaveLoopAsBookmark,
-                onClose = onCloseInlineAb,
+                onSaveLoop = actions.onSaveLoopAsBookmark,
+                onClose = actions.onCloseInlineAb,
             )
         } else {
             ActiveModifiersRow(
                 state = state,
                 settings = settings,
-                trackOffsetMs = trackOffsetMs,
+                trackOffsetMs = subtitles.trackOffsetMs,
                 markA = markA,
                 workVolumeDb = detail.work.volumeOffsetDb,
-                onOpenPreferences = onOpenPreferences,
-                onOpenSubtitleTune = onOpenSubtitleTune,
-                onOpenTimer = onOpenTimer,
-                onToggleInlineAb = onToggleInlineAb,
+                onOpenPreferences = actions.onOpenPreferences,
+                onOpenSubtitleTune = actions.onOpenSubtitleTune,
+                onOpenTimer = actions.onOpenTimer,
+                onToggleInlineAb = actions.onToggleInlineAb,
                 onToggleShuffle = playback::toggleShuffle,
             )
         }
@@ -734,9 +691,9 @@ internal fun PlayerControls(
             markA = markA,
             fallbackPosition = fallbackPosition,
             playback = playback,
-            cues = cues,
+            cues = subtitles.cues,
             bookmarks = trackBookmarks,
-            subtitleOffsetMs = trackOffsetMs,
+            subtitleOffsetMs = subtitles.trackOffsetMs,
             onScrubPreview = { scrubPreviewState.value = it },
         )
         Row(
@@ -751,32 +708,17 @@ internal fun PlayerControls(
                 haptic = HapticKind.Tick,
                 action = playback::previous,
             )
-            Box(
-                Modifier.size(48.dp)
-                    .clip(CircleShape)
-                    .combinedClickable(
-                        enabled = shownTrack != null,
-                        onClickLabel = "后退${settings.skipSeconds}秒",
-                        onLongClickLabel = if (cues.isNotEmpty()) "上一句字幕" else null,
-                        onClick = {
-                            haptics.tick()
-                            playback.skip(-settings.skipSeconds * 1000L)
-                        },
-                        onLongClick =
-                            if (cues.isNotEmpty()) {
-                                { jumpCue(-1) }
-                            } else null,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                SkipSecondsIcon(
-                    seconds = settings.skipSeconds,
-                    forward = false,
-                    tint = if (shownTrack != null) Cream else Cream.copy(alpha = 0.35f),
-                    contentDescription =
-                        stringResource(R.string.action_rewind_seconds, settings.skipSeconds),
-                )
-            }
+            SkipActionButton(
+                seconds = settings.skipSeconds,
+                forward = false,
+                enabled = shownTrack != null,
+                contentDescription =
+                    stringResource(R.string.action_rewind_seconds, settings.skipSeconds),
+                onClickLabel = "后退${settings.skipSeconds}秒",
+                onLongClickLabel = if (subtitles.cues.isNotEmpty()) "上一句字幕" else null,
+                onLongClick = if (subtitles.cues.isNotEmpty()) ({ jumpCue(-1) }) else null,
+                onClick = { playback.skip(-settings.skipSeconds * 1000L) },
+            )
             Box(contentAlignment = Alignment.Center) {
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
@@ -851,32 +793,17 @@ internal fun PlayerControls(
                     )
                 }
             }
-            Box(
-                Modifier.size(48.dp)
-                    .clip(CircleShape)
-                    .combinedClickable(
-                        enabled = shownTrack != null,
-                        onClickLabel = "前进${settings.skipSeconds}秒",
-                        onLongClickLabel = if (cues.isNotEmpty()) "下一句字幕" else null,
-                        onClick = {
-                            haptics.tick()
-                            playback.skip(settings.skipSeconds * 1000L)
-                        },
-                        onLongClick =
-                            if (cues.isNotEmpty()) {
-                                { jumpCue(1) }
-                            } else null,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                SkipSecondsIcon(
-                    seconds = settings.skipSeconds,
-                    forward = true,
-                    tint = if (shownTrack != null) Cream else Cream.copy(alpha = 0.35f),
-                    contentDescription =
-                        stringResource(R.string.action_forward_seconds, settings.skipSeconds),
-                )
-            }
+            SkipActionButton(
+                seconds = settings.skipSeconds,
+                forward = true,
+                enabled = shownTrack != null,
+                contentDescription =
+                    stringResource(R.string.action_forward_seconds, settings.skipSeconds),
+                onClickLabel = "前进${settings.skipSeconds}秒",
+                onLongClickLabel = if (subtitles.cues.isNotEmpty()) "下一句字幕" else null,
+                onLongClick = if (subtitles.cues.isNotEmpty()) ({ jumpCue(1) }) else null,
+                onClick = { playback.skip(settings.skipSeconds * 1000L) },
+            )
             IconAction(
                 WhispIcons.Outlined.SkipNext,
                 stringResource(R.string.action_next_track),
@@ -896,7 +823,7 @@ internal fun PlayerControls(
                 if (state.shuffleEnabled) Rose else Muted,
                 enabled = opening == null && hasQueue,
                 haptic = HapticKind.Tick,
-                action = onOpenQueue,
+                action = actions.onOpenQueue,
             )
             IconAction(
                 repeatIcon,
@@ -911,21 +838,21 @@ internal fun PlayerControls(
                 stringResource(R.string.action_fragments),
                 if (state.loopStart >= 0 || markA >= 0) Rose else Muted,
                 haptic = HapticKind.Tick,
-                action = onOpenFragments,
+                action = actions.onOpenFragments,
             )
             IconAction(
                 WhispIcons.Outlined.Bedtime,
                 stringResource(R.string.action_sleep_timer),
                 if (state.timerEnd > 0 || state.timerStopAfterTrack) Rose else Muted,
                 haptic = HapticKind.Tick,
-                action = onOpenTimer,
+                action = actions.onOpenTimer,
             )
             IconAction(
                 WhispIcons.Outlined.MoreHoriz,
                 stringResource(R.string.action_more_playback),
                 if (abs(state.speed - 1f) > 0.01f || settings.hasDspEffects) Rose else Muted,
                 haptic = HapticKind.Tick,
-                action = onOpenMore,
+                action = actions.onOpenMore,
             )
         }
     }

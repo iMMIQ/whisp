@@ -235,12 +235,6 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.Eagerly, null)
 
-    val deviceAudioProfiles: StateFlow<Map<String, DeviceAudioProfile>> =
-        preferencesFlow
-            .map { it.deviceAudioProfiles }
-            .distinctUntilChanged()
-            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
-
     val asmrSearchHistory: StateFlow<List<String>> =
         preferencesFlow
             .map { it.asmrSearchHistory.take(20) }
@@ -282,17 +276,27 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
     suspend fun currentDeviceAudioProfiles(): Map<String, DeviceAudioProfile> =
         preferencesFlow.first().deviceAudioProfiles
 
+    private fun mergeDeviceProfiles(
+        existing: Map<String, DeviceAudioProfile>,
+        updates: Map<String, DeviceAudioProfile>,
+    ): Map<String, DeviceAudioProfile> {
+        val next = LinkedHashMap(existing)
+        updates.forEach { (k, v) ->
+            next.remove(k)
+            next[k] = v.normalized()
+        }
+        while (next.size > 24) next.remove(next.entries.iterator().next().key)
+        return next
+    }
+
     suspend fun saveDeviceAudioProfile(deviceKey: String, profile: DeviceAudioProfile) {
         val cleanKey = deviceKey.trim().take(120)
         if (cleanKey.isEmpty()) return
         context.appPreferencesStore.updateData { prefs ->
-            val next = LinkedHashMap(prefs.deviceAudioProfiles)
-            next.remove(cleanKey)
-            next[cleanKey] = profile.normalized()
-            while (next.size > 24) {
-                next.remove(next.entries.iterator().next().key)
-            }
-            prefs.copy(deviceAudioProfiles = next)
+            prefs.copy(
+                deviceAudioProfiles =
+                    mergeDeviceProfiles(prefs.deviceAudioProfiles, mapOf(cleanKey to profile)),
+            )
         }
     }
 
@@ -304,14 +308,7 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
         context.appPreferencesStore.updateData { prefs ->
             val mergedProfiles =
                 if (deviceProfiles.isEmpty()) prefs.deviceAudioProfiles
-                else {
-                    val next = LinkedHashMap(prefs.deviceAudioProfiles)
-                    deviceProfiles.forEach { (k, v) -> next[k] = v.normalized() }
-                    while (next.size > 24) {
-                        next.remove(next.entries.iterator().next().key)
-                    }
-                    next
-                }
+                else mergeDeviceProfiles(prefs.deviceAudioProfiles, deviceProfiles)
             prefs.copy(
                 settings =
                     settings

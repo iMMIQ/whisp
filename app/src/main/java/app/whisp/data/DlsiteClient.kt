@@ -9,6 +9,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.Buffer
+import okio.BufferedSink
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -72,35 +74,20 @@ class DlsiteClient(
             .build()
 
     private fun isAllowedUrl(url: HttpUrl): Boolean {
-        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
-        val loopback = url.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
+        if (!url.hasNoUserInfo()) return false
         val localTest =
-            loopback &&
-                (url.host == root.host ||
-                    runCatching {
-                            android.security.NetworkSecurityPolicy.getInstance()
-                                .isCleartextTrafficPermitted(url.host)
-                        }
-                        .getOrDefault(false))
+            isLoopbackHost(url.host) &&
+                (url.host == root.host || isCleartextLoopbackAllowed(url.host))
         if (!(url.scheme == "https" || localTest)) return false
-        return localTest ||
-            listOf("dlsite.com", "dlsite.jp").any {
-                url.host == it || url.host.endsWith(".$it")
-            }
+        return localTest || isDlsiteHost(url.host)
     }
 
-    suspend fun fetchBytes(url: String, limit: Int = 16 * 1024 * 1024): ByteArray {
-        val parsed = url.toHttpUrlOrNull() ?: throw IOException("DLsite 地址无效")
-        if (!isAllowedUrl(parsed)) throw IOException("DLsite 地址无效")
-        return http.onlineBytes(
-            Request.Builder().url(parsed).header("Referer", "https://www.dlsite.com/").build(),
-            limit,
-        )
-    }
+    suspend fun fetchBytes(url: String, limit: Int = 16 * 1024 * 1024): ByteArray =
+        Buffer().also { copyToSink(url, it, limit) }.readByteArray()
 
     suspend fun copyToSink(
         url: String,
-        sink: okio.BufferedSink,
+        sink: BufferedSink,
         limit: Int = 16 * 1024 * 1024,
     ): Long {
         val parsed = url.toHttpUrlOrNull() ?: throw IOException("DLsite 地址无效")
@@ -110,6 +97,22 @@ class DlsiteClient(
             sink,
             limit,
         )
+    }
+
+    private fun infoAjaxUrl(rj: String): HttpUrl =
+        root
+            .newBuilder()
+            .addPathSegments("${dlsiteShop(rj)}/product/info/ajax")
+            .addQueryParameter("product_id", rj)
+            .addQueryParameter("locale", "ja_JP")
+            .build()
+
+    private fun parseInfoObject(number: String, data: String): JsonObject {
+        val item =
+            (Json.parseToJsonElement(data) as? JsonObject)?.get(number) as? JsonObject
+                ?: throw IOException("DLsite 未找到该作品")
+        require(item.str("product_id").ifBlank { number } == number) { "DLsite 作品编号不匹配" }
+        return item
     }
 
     suspend fun work(number: String): DlsiteMetadata {
@@ -128,15 +131,8 @@ class DlsiteClient(
         } catch (e: CancellationException) {
             throw e
         } catch (primary: Exception) {
-            val fallback =
-                root
-                    .newBuilder()
-                    .addPathSegments("${dlsiteShop(rj)}/product/info/ajax")
-                    .addQueryParameter("product_id", rj)
-                    .addQueryParameter("locale", "ja_JP")
-                    .build()
             try {
-                val data = read(fallback)
+                val data = read(infoAjaxUrl(rj))
                 return withContext(Dispatchers.Default) { parseInfo(rj, data) }
             } catch (e: CancellationException) {
                 throw e
@@ -167,22 +163,15 @@ class DlsiteClient(
         val item =
             items
                 .mapNotNull { it as? JsonObject }
-                .firstOrNull {
-                    it.text("product_id") == rj || it.text("workno") == rj
-                } ?: throw IOException("DLsite 未找到该作品")
-        require(item.text("product_id").ifBlank { item.text("workno") } == rj) {
-            "DLsite 作品编号不匹配"
-        }
-        return metadata(rj, item, (item["image_main"] as? JsonObject)?.text("url").orEmpty(), true)
+                .firstOrNull { it.str("product_id") == rj || it.str("workno") == rj }
+                ?: throw IOException("DLsite 未找到该作品")
+        require(item.str("product_id").ifBlank { item.str("workno") } == rj) { "DLsite 作品编号不匹配" }
+        return metadata(rj, item, (item["image_main"] as? JsonObject)?.str("url").orEmpty(), true)
     }
 
     internal fun parseInfo(rj: String, data: String): DlsiteMetadata {
-        val item =
-            (Json.parseToJsonElement(data) as? JsonObject)?.get(rj) as? JsonObject
-                ?: throw IOException("DLsite 未找到该作品")
-        // The official keyed response can omit product_id; an explicit conflicting ID is invalid.
-        require(item.text("product_id").ifBlank { rj } == rj) { "DLsite 作品编号不匹配" }
-        return metadata(rj, item, item.text("work_image"))
+        val item = parseInfoObject(rj, data)
+        return metadata(rj, item, item.str("work_image"))
     }
 
     private fun metadata(
@@ -191,7 +180,7 @@ class DlsiteClient(
         image: String,
         complete: Boolean = false,
     ): DlsiteMetadata {
-        val title = Parser.unescapeEntities(item.text("work_name"), false).trim()
+        val title = Parser.unescapeEntities(item.str("work_name"), false).trim()
         require(title.isNotBlank()) { "DLsite 作品名为空" }
         val details = parseDetails(rj, item, complete)
         val artist =
@@ -200,36 +189,17 @@ class DlsiteClient(
                 .joinToString(" / ") { it.name }
                 .ifBlank { details.circle.orEmpty() }
         val cover = imageUrl(image) ?: throw IOException("DLsite 封面地址无效")
-        return DlsiteMetadata(
-            rj,
-            title,
-            artist,
-            cover,
-            details.series,
-            details,
-        )
+        return DlsiteMetadata(rj, title, artist, cover, details.series, details)
     }
 
     private fun imageUrl(image: String): String? {
         val cover =
             (if (image.startsWith("//")) "https:$image" else image).toHttpUrlOrNull() ?: return null
-        val localTest =
-            root.host in setOf("localhost", "127.0.0.1", "10.0.2.2") && cover.host == root.host
-        require(
-            (cover.scheme == "https" || localTest) &&
-                cover.username.isEmpty() &&
-                cover.password.isEmpty(),
-        ) {
+        val localTest = isLoopbackHost(root.host) && cover.host == root.host
+        require((cover.scheme == "https" || localTest) && cover.hasNoUserInfo()) {
             "DLsite 封面地址无效"
         }
-        require(
-            localTest ||
-                listOf("dlsite.com", "dlsite.jp").any {
-                    cover.host == it || cover.host.endsWith(".$it")
-                },
-        ) {
-            "DLsite 封面来源无效"
-        }
+        require(localTest || isDlsiteHost(cover.host)) { "DLsite 封面来源无效" }
         return cover.toString()
     }
 
@@ -239,7 +209,7 @@ class DlsiteClient(
         Parser.unescapeEntities(value, false).trim().take(1000)
 
     private fun JsonObject.optional(key: String): String? =
-        cleanText(text(key)).takeIf(String::isNotBlank)
+        cleanText(str(key)).takeIf(String::isNotBlank)
 
     private fun JsonObject.long(key: String): Long? =
         (get(key) as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
@@ -261,7 +231,7 @@ class DlsiteClient(
                 DlsiteRelatedWork(
                     id,
                     value.optional("label") ?: value.optional("work_name").orEmpty(),
-                    languages(value.text("lang")),
+                    languages(value.str("lang")),
                 )
             }
             .distinctBy { it.rj }
@@ -335,7 +305,7 @@ class DlsiteClient(
             images =
                 item
                     .objects("image_samples")
-                    .mapNotNull { optionalImage(it.text("url")) }
+                    .mapNotNull { optionalImage(it.str("url")) }
                     .distinct()
                     .take(40),
             productFetchedAt = System.currentTimeMillis(),
@@ -360,21 +330,11 @@ class DlsiteClient(
 
     suspend fun statistics(number: String): DlsiteStatistics {
         val id = rj(number) ?: error("作品编号无效")
-        val url =
-            root
-                .newBuilder()
-                .addPathSegments("${dlsiteShop(id)}/product/info/ajax")
-                .addQueryParameter("product_id", id)
-                .addQueryParameter("locale", "ja_JP")
-                .build()
-        return withContext(Dispatchers.Default) { parseStatistics(id, read(url)) }
+        return withContext(Dispatchers.Default) { parseStatistics(id, read(infoAjaxUrl(id))) }
     }
 
     internal fun parseStatistics(number: String, data: String): DlsiteStatistics {
-        val item =
-            (Json.parseToJsonElement(data) as? JsonObject)?.get(number) as? JsonObject
-                ?: throw IOException("DLsite 未找到该作品")
-        require(item.text("product_id").ifBlank { number } == number) { "DLsite 作品编号不匹配" }
+        val item = parseInfoObject(number, data)
         return DlsiteStatistics(
             (item["rate_average_2dp"] as? JsonPrimitive)?.doubleOrNull?.takeIf {
                 it.isFinite() && it in 0.0..5.0
@@ -466,6 +426,4 @@ class DlsiteClient(
         val images = mutableSetOf<String>()
         return blocks.filter { it.kind != "image" || images.add(it.url.orEmpty()) }
     }
-
-    private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 }

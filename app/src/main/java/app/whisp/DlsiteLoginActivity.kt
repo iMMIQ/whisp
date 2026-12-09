@@ -12,7 +12,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -78,7 +77,16 @@ class DlsiteLoginActivity : ComponentActivity() {
         }
     }
 
+    private fun clearWebSession(onCleared: () -> Unit = {}) {
+        WebStorage.getInstance().deleteAllData()
+        CookieManager.getInstance().removeAllCookies {
+            CookieManager.getInstance().flush()
+            onCleared()
+        }
+    }
+
     // Official account pages require JavaScript; file access and app bridges are disabled.
+    @OptIn(ExperimentalMaterial3Api::class)
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,50 +98,47 @@ class DlsiteLoginActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         val restoredBrowser = savedInstanceState?.getBundle(BROWSER_STATE)
         if (savedInstanceState?.getBoolean(SESSION_READY) == true) ready = true
-        else {
-            WebStorage.getInstance().deleteAllData()
-            CookieManager.getInstance().removeAllCookies {
-                if (!isFinishing && !isDestroyed) ready = true
-            }
-        }
+        else clearWebSession { if (!isFinishing && !isDestroyed) ready = true }
         setContent {
             WhispTheme {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.background),
-                        ) {
-                            Row(
-                                Modifier.statusBarsPadding()
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                IconButton(onClick = { finish() }) {
-                                    Icon(
-                                        WhispIcons.AutoMirrored.Outlined.ArrowBack,
-                                        "返回",
-                                        tint = Cream,
-                                    )
-                                }
-                                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                                    Text(
-                                        "DLsite 登录",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = Cream,
-                                    )
-                                    Text(
-                                        "login.dlsite.com",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Muted,
-                                    )
-                                }
-                                TextButton(enabled = !checking, onClick = { verify(true) }) {
-                                    Text("完成")
-                                }
-                            }
+                        Column {
+                            TopAppBar(
+                                colors =
+                                    TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                    ),
+                                navigationIcon = {
+                                    IconButton(onClick = { finish() }) {
+                                        Icon(
+                                            WhispIcons.AutoMirrored.Outlined.ArrowBack,
+                                            "返回",
+                                            tint = Cream,
+                                        )
+                                    }
+                                },
+                                title = {
+                                    Column {
+                                        Text(
+                                            "DLsite 登录",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = Cream,
+                                        )
+                                        Text(
+                                            "login.dlsite.com",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Muted,
+                                        )
+                                    }
+                                },
+                                actions = {
+                                    TextButton(enabled = !checking, onClick = { verify(true) }) {
+                                        Text("完成")
+                                    }
+                                },
+                            )
                             HorizontalDivider(
                                 thickness = 0.5.dp,
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -170,19 +175,20 @@ class DlsiteLoginActivity : ComponentActivity() {
                                     WebView(context).apply {
                                         browser = this
                                         setBackgroundColor(Ink.toArgb())
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                                        settings.allowFileAccess = false
-                                        settings.allowContentAccess = false
-                                        if (Build.VERSION.SDK_INT < 30) {
-                                            @Suppress("DEPRECATION")
-                                            settings.allowFileAccessFromFileURLs = false
-                                            @Suppress("DEPRECATION")
-                                            settings.allowUniversalAccessFromFileURLs = false
+                                        with(settings) {
+                                            javaScriptEnabled = true
+                                            domStorageEnabled = true
+                                            cacheMode = WebSettings.LOAD_NO_CACHE
+                                            allowFileAccess = false
+                                            allowContentAccess = false
+                                            if (Build.VERSION.SDK_INT < 30) {
+                                                @Suppress("DEPRECATION")
+                                                allowFileAccessFromFileURLs = false
+                                                @Suppress("DEPRECATION")
+                                                allowUniversalAccessFromFileURLs = false
+                                            }
+                                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                         }
-                                        settings.mixedContentMode =
-                                            WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                         CookieManager.getInstance()
                                             .setAcceptThirdPartyCookies(this, false)
                                         webViewClient =
@@ -286,10 +292,7 @@ class DlsiteLoginActivity : ComponentActivity() {
         browser?.stopLoading()
         // Rotation replaces the view, while the official login session remains active.
         // Clear browser credentials and storage when the user actually leaves this screen.
-        if (!isChangingConfigurations) {
-            CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush() }
-            WebStorage.getInstance().deleteAllData()
-        }
+        if (!isChangingConfigurations) clearWebSession()
         super.onDestroy()
     }
 }

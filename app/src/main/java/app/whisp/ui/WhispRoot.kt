@@ -165,20 +165,15 @@ fun WhispRoot(
         }
 
         // Independent saved back stacks per top-level tab preserve navigation & scroll state.
-        val libraryStack = rememberNavBackStack(WhispRoute.Library)
-        val sourcesStack = rememberNavBackStack(WhispRoute.Sources)
-        val settingsStack = rememberNavBackStack(WhispRoute.Settings)
+        val tabStacks =
+            listOf(
+                rememberNavBackStack(WhispRoute.Library),
+                rememberNavBackStack(WhispRoute.Sources),
+                rememberNavBackStack(WhispRoute.Settings),
+            )
         var activeTabIndex by rememberSaveable { mutableIntStateOf(0) }
-        var libraryReselect by remember { mutableIntStateOf(0) }
-        var sourcesReselect by remember { mutableIntStateOf(0) }
-        var settingsReselect by remember { mutableIntStateOf(0) }
-
-        val stack =
-            when (activeTabIndex) {
-                1 -> sourcesStack
-                2 -> settingsStack
-                else -> libraryStack
-            }
+        val tabReselects = remember { mutableStateListOf(0, 0, 0) }
+        val stack = tabStacks[activeTabIndex]
 
         var handledPlayerRequest by rememberSaveable { mutableIntStateOf(0) }
         var handledLaunchCounter by rememberSaveable { mutableIntStateOf(0) }
@@ -189,20 +184,12 @@ fun WhispRoot(
         // Register before NavDisplay so its gesture handler takes precedence. Enable this
         // fallback synchronously with push: the system can send Back before recomposition.
         val backFallback =
-            remember(dispatcher, libraryStack, sourcesStack, settingsStack) {
+            remember(dispatcher, tabStacks) {
                 object : androidx.activity.OnBackPressedCallback(false) {
                     override fun handleOnBackPressed() {
-                        val active =
-                            when (activeTabIndex) {
-                                1 -> sourcesStack
-                                2 -> settingsStack
-                                else -> libraryStack
-                            }
-                        if (active.size > 1) {
-                            active.removeAt(active.lastIndex)
-                        } else if (activeTabIndex != 0) {
-                            activeTabIndex = 0
-                        }
+                        val active = tabStacks[activeTabIndex]
+                        if (active.size > 1) active.removeAt(active.lastIndex)
+                        else if (activeTabIndex != 0) activeTabIndex = 0
                     }
                 }
             }
@@ -237,6 +224,14 @@ fun WhispRoot(
                 stack.add(next)
             }
         }
+        fun pushToTab(tabIndex: Int, next: WhispRoute) {
+            activeTabIndex = tabIndex
+            val targetStack = tabStacks[tabIndex]
+            if (targetStack.lastOrNull() != next) {
+                backFallback.isEnabled = true
+                targetStack.add(next)
+            }
+        }
         fun pop(expected: WhispRoute) {
             if (stack.size > 1 && stack.lastOrNull() == expected) stack.removeAt(stack.lastIndex)
         }
@@ -244,12 +239,12 @@ fun WhispRoot(
             if (stack.lastOrNull() is WhispRoute.Player && stack.size > 1) {
                 stack.removeAt(stack.lastIndex)
             }
-            val target = WhispRoute.Detail(workId)
-            if (stack.lastOrNull() != target) {
-                backFallback.isEnabled = true
-                stack.add(target)
-            }
+            push(WhispRoute.Detail(workId))
         }
+        suspend fun ensureAsmrSourceId(): String? =
+            sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
+                ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+
         LaunchedEffect(playerRequest, current?.work?.id) {
             if (playerRequest > handledPlayerRequest && current != null) {
                 handledPlayerRequest = playerRequest
@@ -268,11 +263,7 @@ fun WhispRoot(
                 }
                 ExternalLaunchAction.OpenStorage -> {
                     handledLaunchCounter = launchCounter
-                    activeTabIndex = 2
-                    if (settingsStack.lastOrNull() != WhispRoute.Storage) {
-                        backFallback.isEnabled = true
-                        settingsStack.add(WhispRoute.Storage)
-                    }
+                    pushToTab(2, WhispRoute.Storage)
                 }
                 is ExternalLaunchAction.StartSleepTimer -> {
                     handledLaunchCounter = launchCounter
@@ -284,23 +275,11 @@ fun WhispRoot(
                     val existing =
                         withContext(Dispatchers.IO) { graph.library.dao.workByRj(action.code) }
                     if (existing != null) {
-                        activeTabIndex = 0
-                        val target = WhispRoute.Detail(existing.id)
-                        if (libraryStack.lastOrNull() != target) {
-                            backFallback.isEnabled = true
-                            libraryStack.add(target)
-                        }
+                        pushToTab(0, WhispRoute.Detail(existing.id))
                     } else if (action.asmrId != null) {
-                        val sourceId =
-                            sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
-                                ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+                        val sourceId = ensureAsmrSourceId()
                         if (sourceId != null) {
-                            activeTabIndex = 1
-                            val target = WhispRoute.AsmrPreview(sourceId, action.asmrId)
-                            if (sourcesStack.lastOrNull() != target) {
-                                backFallback.isEnabled = true
-                                sourcesStack.add(target)
-                            }
+                            pushToTab(1, WhispRoute.AsmrPreview(sourceId, action.asmrId))
                         } else {
                             graph.messages.tryEmit("未找到 ${action.code}")
                         }
@@ -313,26 +292,14 @@ fun WhispRoot(
                     val matches =
                         withContext(Dispatchers.IO) { graph.library.searchWorkIds(action.query) }
                     if (matches.size == 1) {
-                        activeTabIndex = 0
-                        val target = WhispRoute.Detail(matches.first())
-                        if (libraryStack.lastOrNull() != target) {
-                            backFallback.isEnabled = true
-                            libraryStack.add(target)
-                        }
+                        pushToTab(0, WhispRoute.Detail(matches.first()))
                     } else {
-                        val sourceId =
-                            sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
-                                ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+                        val sourceId = ensureAsmrSourceId()
                         if (sourceId != null) {
-                            activeTabIndex = 1
                             graph.asmrCatalog.submit(
                                 AsmrQuery(sourceId = sourceId, text = action.query),
                             )
-                            val target = WhispRoute.AsmrOne(sourceId)
-                            if (sourcesStack.lastOrNull() != target) {
-                                backFallback.isEnabled = true
-                                sourcesStack.add(target)
-                            }
+                            pushToTab(1, WhispRoute.AsmrOne(sourceId))
                         } else {
                             graph.messages.tryEmit("已收到关键词：${action.query}")
                         }
@@ -352,22 +319,13 @@ fun WhispRoot(
             }
         }
         speakerGuardPrompt?.let { promptMessage ->
-            AlertDialog(
-                onDismissRequest = graph.playback::dismissSpeakerGuard,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                title = { Text("外放提醒", color = Cream) },
-                text = { Text(promptMessage, color = Muted) },
-                confirmButton = {
-                    Button(
-                        onClick = graph.playback::confirmSpeakerPlayback,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("继续外放")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = graph.playback::dismissSpeakerGuard) { Text("取消") }
-                },
+            WhispConfirmDialog(
+                title = "外放提醒",
+                message = promptMessage,
+                confirmLabel = "继续外放",
+                destructive = false,
+                onConfirm = graph.playback::confirmSpeakerPlayback,
+                onDismiss = graph.playback::dismissSpeakerGuard,
             )
         }
 
@@ -380,15 +338,9 @@ fun WhispRoot(
         val onSelectNavTab: (Int) -> Unit = { index ->
             if (index == activeTabIndex) {
                 if (stack.size > 1) {
-                    while (stack.size > 1) {
-                        stack.removeAt(stack.lastIndex)
-                    }
+                    while (stack.size > 1) stack.removeAt(stack.lastIndex)
                 } else {
-                    when (index) {
-                        0 -> libraryReselect++
-                        1 -> sourcesReselect++
-                        2 -> settingsReselect++
-                    }
+                    tabReselects[index] = tabReselects[index] + 1
                 }
             } else {
                 activeTabIndex = index
@@ -431,10 +383,11 @@ fun WhispRoot(
                             }
                         },
                         bottomBar = {
-                            AnimatedVisibility(
-                                showAnyBottom,
-                                enter = fadeIn(tween(if (settings.reduceMotion) 100 else 200)),
-                                exit = fadeOut(tween(if (settings.reduceMotion) 100 else 160)),
+                            WhispFadeVisibility(
+                                visible = showAnyBottom,
+                                enterMs = 200,
+                                exitMs = 160,
+                                reducedMs = 100,
                             ) {
                                 CompositionLocalProvider(LocalArtworkVisibility provides this) {
                                     Column(
@@ -540,12 +493,29 @@ fun WhispRoot(
                                             )
                                         }
                                     }
+                                @Composable
+                                fun DetailFrame(
+                                    destination: WhispRoute,
+                                    target: WorkDetailTarget,
+                                    openWork: ((String) -> Unit)? = null,
+                                ) {
+                                    RouteFrame(destination) {
+                                        WorkDetailScreen(
+                                            graph = graph,
+                                            target = target,
+                                            back = { pop(destination) },
+                                            player = { push(WhispRoute.Player, destination) },
+                                            filter = openFacetFilter,
+                                            openWork = openWork,
+                                        )
+                                    }
+                                }
                                 entry<WhispRoute.Library> { destination ->
                                     RouteFrame(destination) {
                                         LibraryPage(
                                             graph = graph,
                                             activeMiniWorkId = current?.work?.id,
-                                            reselectTick = libraryReselect,
+                                            reselectTick = tabReselects[0],
                                             open = { push(WhispRoute.Detail(it), destination) },
                                             resumePlay = { workId ->
                                                 scope.launch {
@@ -567,15 +537,11 @@ fun WhispRoot(
                                     }
                                 }
                                 entry<WhispRoute.Detail> { destination ->
-                                    RouteFrame(destination) {
-                                        WorkDetailScreen(
-                                            graph = graph,
-                                            target = WorkDetailTarget.Library(destination.workId),
-                                            back = { pop(destination) },
-                                            player = { push(WhispRoute.Player, destination) },
-                                            filter = openFacetFilter,
-                                            openWork = { push(WhispRoute.Detail(it), destination) },
-                                        )
+                                    DetailFrame(
+                                        destination,
+                                        WorkDetailTarget.Library(destination.workId),
+                                    ) {
+                                        push(WhispRoute.Detail(it), destination)
                                     }
                                 }
                                 entry<WhispRoute.Player> { destination ->
@@ -593,7 +559,7 @@ fun WhispRoot(
                                     RouteFrame(destination) {
                                         SourcesPage(
                                             graph = graph,
-                                            reselectTick = sourcesReselect,
+                                            reselectTick = tabReselects[1],
                                             online = { push(WhispRoute.AsmrOne(it), destination) },
                                             dlsite = { push(WhispRoute.Dlsite(it), destination) },
                                             storage = { push(WhispRoute.Storage, destination) },
@@ -606,7 +572,7 @@ fun WhispRoot(
                                         SettingsPage(
                                             graph = graph,
                                             openStorage = { push(WhispRoute.Storage, destination) },
-                                            reselectTick = settingsReselect,
+                                            reselectTick = tabReselects[2],
                                         )
                                     }
                                 }
@@ -629,19 +595,13 @@ fun WhispRoot(
                                     }
                                 }
                                 entry<WhispRoute.DlsiteWork> { destination ->
-                                    RouteFrame(destination) {
-                                        WorkDetailScreen(
-                                            graph = graph,
-                                            target =
-                                                WorkDetailTarget.DlsiteOwned(
-                                                    destination.sourceId,
-                                                    destination.workno,
-                                                ),
-                                            back = { pop(destination) },
-                                            player = { push(WhispRoute.Player, destination) },
-                                            filter = openFacetFilter,
-                                        )
-                                    }
+                                    DetailFrame(
+                                        destination,
+                                        WorkDetailTarget.DlsiteOwned(
+                                            destination.sourceId,
+                                            destination.workno,
+                                        ),
+                                    )
                                 }
                                 entry<WhispRoute.AsmrOne> { destination ->
                                     RouteFrame(destination) {
@@ -677,19 +637,13 @@ fun WhispRoot(
                                     }
                                 }
                                 entry<WhispRoute.AsmrPreview> { destination ->
-                                    RouteFrame(destination) {
-                                        WorkDetailScreen(
-                                            graph = graph,
-                                            target =
-                                                WorkDetailTarget.AsmrPreview(
-                                                    destination.sourceId,
-                                                    destination.workId,
-                                                ),
-                                            back = { pop(destination) },
-                                            player = { push(WhispRoute.Player, destination) },
-                                            filter = openFacetFilter,
-                                        )
-                                    }
+                                    DetailFrame(
+                                        destination,
+                                        WorkDetailTarget.AsmrPreview(
+                                            destination.sourceId,
+                                            destination.workId,
+                                        ),
+                                    )
                                 }
                                 entry<WhispRoute.Storage> { destination ->
                                     RouteFrame(destination) {
@@ -705,35 +659,19 @@ fun WhispRoot(
                                 }
                             }
                         // Keep one SaveableStateHolder decorator per top-level tab stack so
-                        // switching
-                        // tabs preserves each tab's rememberSaveable scroll/filter/query state.
-                        val libraryEntries =
-                            rememberDecoratedNavEntries(
-                                backStack = libraryStack,
-                                entryDecorators =
-                                    listOf(rememberSaveableStateHolderNavEntryDecorator()),
-                                entryProvider = navEntryProvider,
-                            )
-                        val sourcesEntries =
-                            rememberDecoratedNavEntries(
-                                backStack = sourcesStack,
-                                entryDecorators =
-                                    listOf(rememberSaveableStateHolderNavEntryDecorator()),
-                                entryProvider = navEntryProvider,
-                            )
-                        val settingsEntries =
-                            rememberDecoratedNavEntries(
-                                backStack = settingsStack,
-                                entryDecorators =
-                                    listOf(rememberSaveableStateHolderNavEntryDecorator()),
-                                entryProvider = navEntryProvider,
-                            )
+                        // switching tabs preserves each tab's rememberSaveable scroll/filter/query
+                        // state.
                         val activeEntries =
-                            when (activeTabIndex) {
-                                1 -> sourcesEntries
-                                2 -> settingsEntries
-                                else -> libraryEntries
-                            }
+                            tabStacks
+                                .map { tabStack ->
+                                    rememberDecoratedNavEntries(
+                                        backStack = tabStack,
+                                        entryDecorators =
+                                            listOf(rememberSaveableStateHolderNavEntryDecorator()),
+                                        entryProvider = navEntryProvider,
+                                    )
+                                }[activeTabIndex]
+                        val reducedFade = fadeIn(tween(100)) togetherWith fadeOut(tween(100))
                         NavDisplay(
                             entries = activeEntries,
                             onBack = {
@@ -742,71 +680,74 @@ fun WhispRoot(
                             },
                             modifier = Modifier.fillMaxSize(),
                             transitionSpec = {
-                                if (settings.reduceMotion) {
-                                    fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                                } else if (targetState.key is WhispRoute.Player) {
-                                    (fadeIn(tween(240)) +
-                                        slideInVertically(
-                                            spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow,
-                                            ),
-                                        ) {
-                                            it / 12
-                                        }) togetherWith fadeOut(tween(160))
-                                } else {
-                                    fadeIn(tween(220)) togetherWith fadeOut(tween(150))
+                                when {
+                                    settings.reduceMotion -> reducedFade
+                                    targetState.key is WhispRoute.Player ->
+                                        (fadeIn(tween(240)) +
+                                            slideInVertically(
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                ),
+                                            ) {
+                                                it / 12
+                                            }) togetherWith fadeOut(tween(160))
+                                    else -> fadeIn(tween(220)) togetherWith fadeOut(tween(150))
                                 }
                             },
                             popTransitionSpec = {
-                                if (settings.reduceMotion) {
-                                    fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                                } else if (initialState.key is WhispRoute.Player) {
-                                    fadeIn(tween(180, delayMillis = 40)) togetherWith
-                                        (fadeOut(tween(140)) +
-                                            slideOutVertically(
-                                                spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMedium,
-                                                ),
-                                            ) {
-                                                it / 10
-                                            })
-                                } else {
-                                    fadeIn(tween(180, delayMillis = 60)) togetherWith
-                                        fadeOut(tween(100))
+                                when {
+                                    settings.reduceMotion -> reducedFade
+                                    initialState.key is WhispRoute.Player ->
+                                        fadeIn(tween(180, delayMillis = 40)) togetherWith
+                                            (fadeOut(tween(140)) +
+                                                slideOutVertically(
+                                                    spring(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = Spring.StiffnessMedium,
+                                                    ),
+                                                ) {
+                                                    it / 10
+                                                })
+                                    else ->
+                                        fadeIn(tween(180, delayMillis = 60)) togetherWith
+                                            fadeOut(tween(100))
                                 }
                             },
                             predictivePopTransitionSpec = { edge ->
-                                if (settings.reduceMotion) {
-                                    fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                                } else if (initialState.key is WhispRoute.Player) {
-                                    // Match the bottom-sheet vertical spatial metaphor for Player.
-                                    (fadeIn(tween(240), initialAlpha = .72f) +
-                                        scaleIn(tween(240), initialScale = .98f)) togetherWith
-                                        (slideOutVertically(tween(240)) { it / 5 } +
-                                            scaleOut(
-                                                tween(240),
-                                                targetScale = .94f,
-                                                transformOrigin = TransformOrigin(0.5f, 1f),
-                                            ) +
-                                            fadeOut(tween(180)))
-                                } else {
-                                    val direction =
-                                        if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
-                                    (fadeIn(tween(260), initialAlpha = .72f) +
-                                        scaleIn(tween(260), initialScale = .99f)) togetherWith
-                                        (slideOutHorizontally(tween(260)) { direction * it / 6 } +
-                                            scaleOut(
-                                                tween(260),
-                                                targetScale = .94f,
-                                                transformOrigin =
-                                                    TransformOrigin(
-                                                        if (direction > 0) 0f else 1f,
-                                                        .5f,
-                                                    ),
-                                            ) +
-                                            fadeOut(tween(180)))
+                                when {
+                                    settings.reduceMotion -> reducedFade
+                                    initialState.key is WhispRoute.Player ->
+                                        // Match the bottom-sheet vertical spatial metaphor for
+                                        // Player.
+                                        (fadeIn(tween(240), initialAlpha = .72f) +
+                                            scaleIn(tween(240), initialScale = .98f)) togetherWith
+                                            (slideOutVertically(tween(240)) { it / 5 } +
+                                                scaleOut(
+                                                    tween(240),
+                                                    targetScale = .94f,
+                                                    transformOrigin = TransformOrigin(0.5f, 1f),
+                                                ) +
+                                                fadeOut(tween(180)))
+                                    else -> {
+                                        val direction =
+                                            if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
+                                        (fadeIn(tween(260), initialAlpha = .72f) +
+                                            scaleIn(tween(260), initialScale = .99f)) togetherWith
+                                            (slideOutHorizontally(tween(260)) {
+                                                direction * it / 6
+                                            } +
+                                                scaleOut(
+                                                    tween(260),
+                                                    targetScale = .94f,
+                                                    transformOrigin =
+                                                        TransformOrigin(
+                                                            if (direction > 0) 0f else 1f,
+                                                            .5f,
+                                                        ),
+                                                ) +
+                                                fadeOut(tween(180)))
+                                    }
                                 }
                             },
                         )

@@ -59,25 +59,21 @@ object ExternalIntentParser {
     internal fun parseTextPayload(raw: String): ExternalLaunchAction? {
         val text = normalizedAsmrInput(raw)
         if (text.isBlank()) return null
-        asmrWorkNumber(text)?.let { id ->
-            val explicitCode = extractWorkCode(text) ?: formatRjCode(id)
-            return ExternalLaunchAction.OpenWorkCode(explicitCode, id)
-        }
-        extractWorkCode(text)?.let { code ->
-            val asmrId = if (code.startsWith("RJ")) code.removePrefix("RJ").toLongOrNull() else null
-            return ExternalLaunchAction.OpenWorkCode(code, asmrId)
-        }
-        // Extract URLs inside shared text (e.g. "Check out
-        // https://www.dlsite.com/.../RJ01234567.html")
         val urlToken =
             Regex("https?://\\S+", RegexOption.IGNORE_CASE)
                 .find(text)
                 ?.value
                 ?.trimEnd(')', ']', '.', ',')
-        if (urlToken != null) {
-            asmrWorkNumber(urlToken)?.let { id ->
-                return ExternalLaunchAction.OpenWorkCode(formatRjCode(id), id)
-            }
+        val directId = asmrWorkNumber(text) ?: urlToken?.let(::asmrWorkNumber)
+        if (directId != null) {
+            return ExternalLaunchAction.OpenWorkCode(
+                extractWorkCode(text) ?: formatRjCode(directId),
+                directId,
+            )
+        }
+        extractWorkCode(text)?.let { code ->
+            val asmrId = if (code.startsWith("RJ")) code.removePrefix("RJ").toLongOrNull() else null
+            return ExternalLaunchAction.OpenWorkCode(code, asmrId)
         }
         val compact = text.lineSequence().firstOrNull()?.trim()?.take(120).orEmpty()
         return if (compact.isNotBlank()) ExternalLaunchAction.SearchQuery(compact) else null

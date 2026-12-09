@@ -8,7 +8,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
@@ -132,34 +131,10 @@ class MediaSourceRouting(
 
     // Lazy scheme-dispatched DataSource: instantiates only the single backend needed for open().
     private val networkFactory = DataSource.Factory {
-        object : DataSource {
-            private val listeners = mutableListOf<TransferListener>()
-            private var active: DataSource? = null
-
-            override fun addTransferListener(listener: TransferListener) {
-                listeners += listener
-                active?.addTransferListener(listener)
-            }
-
-            override fun open(spec: DataSpec): Long {
-                val created = sources.createDataSourceForScheme(spec.uri.scheme, headersFor)
-                listeners.forEach(created::addTransferListener)
-                active = created
-                return created.open(spec)
-            }
-
-            override fun read(buffer: ByteArray, offset: Int, length: Int) =
-                active?.read(buffer, offset, length) ?: -1
-
-            override fun getUri() = active?.uri
-
-            override fun getResponseHeaders() = active?.responseHeaders ?: emptyMap()
-
-            override fun close() {
-                val current = active
-                active = null
-                current?.close()
-            }
+        object : DelegatingDataSource() {
+            override fun open(spec: DataSpec): Long =
+                attachActive(sources.createDataSourceForScheme(spec.uri.scheme, headersFor))
+                    .open(spec)
         }
     }
 
@@ -192,37 +167,14 @@ class MediaSourceRouting(
      */
     val playbackFactory: DataSource.Factory by lazy {
         DataSource.Factory {
-            object : DataSource {
-                private val listeners = mutableListOf<TransferListener>()
-                private var active: DataSource? = null
-
-                override fun addTransferListener(listener: TransferListener) {
-                    listeners += listener
-                    active?.addTransferListener(listener)
-                }
-
+            object : DelegatingDataSource() {
                 override fun open(spec: DataSpec): Long {
                     val scheme = spec.uri.scheme?.lowercase()
                     val delegate =
                         if (scheme == "file" || scheme == "content")
                             localDirectFactory.createDataSource()
                         else cachedPlaybackFactory.createDataSource()
-                    listeners.forEach(delegate::addTransferListener)
-                    active = delegate
-                    return delegate.open(spec)
-                }
-
-                override fun read(buffer: ByteArray, offset: Int, length: Int) =
-                    active?.read(buffer, offset, length) ?: -1
-
-                override fun getUri() = active?.uri
-
-                override fun getResponseHeaders() = active?.responseHeaders ?: emptyMap()
-
-                override fun close() {
-                    val current = active
-                    active = null
-                    current?.close()
+                    return attachActive(delegate).open(spec)
                 }
             }
         }
@@ -355,13 +307,7 @@ class MediaSourceRouting(
     fun isCompleted(trackId: String): Boolean =
         downloadManager.downloadIndex.getDownload(trackId)?.state == Download.STATE_COMPLETED
 
-    fun snapshotCompletedDownloads(): Set<String> {
-        val result = HashSet<String>()
-        downloadManager.downloadIndex.getDownloads(Download.STATE_COMPLETED).use { cursor ->
-            while (cursor.moveToNext()) result += cursor.download.request.id
-        }
-        return result
-    }
+    fun snapshotCompletedDownloads(): Set<String> = readDownloads(Download.STATE_COMPLETED).keys
 
     fun completedUri(trackId: String): String? =
         downloadManager.downloadIndex
@@ -372,37 +318,29 @@ class MediaSourceRouting(
             ?.toString()
 
     fun completedUrisSnapshot(): Map<String, String> {
-        val memory = downloads.value
-        if (memory.isNotEmpty()) {
-            return buildMap {
-                for ((id, download) in memory) {
-                    if (download.state == Download.STATE_COMPLETED) {
-                        put(id, download.request.uri.toString())
-                    }
+        val source = downloads.value.ifEmpty { readDownloads(Download.STATE_COMPLETED) }
+        return buildMap {
+            for ((id, download) in source) {
+                if (download.state == Download.STATE_COMPLETED) {
+                    put(id, download.request.uri.toString())
                 }
             }
         }
-        val result = HashMap<String, String>()
-        downloadManager.downloadIndex.getDownloads(Download.STATE_COMPLETED).use { cursor ->
-            while (cursor.moveToNext()) {
-                val d = cursor.download
-                result[d.request.id] = d.request.uri.toString()
-            }
-        }
-        return result
     }
 
     fun clearStreamingCache() {
         streamingCache.keys.toList().forEach { streamingCache.removeResource(it) }
     }
 
-    private fun readDownloads(): Map<String, Download> {
-        val result = mutableMapOf<String, Download>()
-        downloadManager.downloadIndex.getDownloads().use { cursor ->
-            while (cursor.moveToNext()) cursor.download.let { result[it.request.id] = it }
+    private fun readDownloads(@Download.State vararg states: Int): Map<String, Download> =
+        buildMap {
+            downloadManager.downloadIndex.getDownloads(*states).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val download = cursor.download
+                    put(download.request.id, download)
+                }
+            }
         }
-        return result
-    }
 
     private fun sampleDownloadProgress() {
         val current = downloadManager.currentDownloads

@@ -2,11 +2,8 @@
 package app.whisp.ui
 
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +37,13 @@ import app.whisp.data.*
 import java.util.Locale
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+
+private data class WorkDownloadSummary(
+    val offline: Boolean,
+    val downloading: Boolean,
+    val paused: Boolean,
+    val progress: Float,
+)
 
 sealed interface WorkDetailTarget {
     data class Library(val workId: String) : WorkDetailTarget
@@ -306,44 +311,26 @@ internal fun WorkDetailScreen(
     val remembered by
         remember(detail.work.id) { graph.library.observeProgress(detail.work.id) }
             .collectAsStateWithLifecycle(initialValue = null)
-    val downloadSnapshot by
-        remember(detail.work.id, detail.work.offlineAttachments, detail.tracks) {
-                graph.media.downloads
-                    .map { states ->
-                        val trackStates = detail.tracks.mapNotNull { states[it.id] }
-                        val complete =
-                            detail.work.offlineAttachments &&
-                                detail.tracks.isNotEmpty() &&
-                                detail.tracks.all {
-                                    states[it.id]?.state == Download.STATE_COMPLETED
-                                }
-                        val active = trackStates.any {
-                            it.state == Download.STATE_DOWNLOADING ||
-                                it.state == Download.STATE_QUEUED
-                        }
-                        val paused =
-                            !complete &&
-                                !active &&
-                                trackStates.any {
-                                    it.state == Download.STATE_STOPPED
-                                }
-                        val pct =
-                            if (detail.tracks.isEmpty()) 0f
-                            else
-                                trackStates
-                                    .map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }
-                                    .sum() / (detail.tracks.size * 100f)
-                        listOf(complete, active, paused, pct.coerceIn(0f, 1f))
-                    }
-                    .distinctUntilChanged()
+    val downloadSummary =
+        remember(detail.work.offlineAttachments, detail.tracks, allDownloads) {
+            val trackStates = detail.tracks.mapNotNull { allDownloads[it.id] }
+            val complete =
+                detail.work.offlineAttachments &&
+                    detail.tracks.isNotEmpty() &&
+                    detail.tracks.all { allDownloads[it.id]?.state == Download.STATE_COMPLETED }
+            val active = trackStates.any {
+                it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED
             }
-            .collectAsStateWithLifecycle(
-                initialValue = listOf(graph.offline.isOffline(detail), false, false, 0f),
-            )
-    val offline = downloadSnapshot[0] as Boolean
-    val downloading = downloadSnapshot[1] as Boolean
-    val downloadPaused = downloadSnapshot[2] as Boolean
-    val downloadProgress = downloadSnapshot[3] as Float
+            val paused =
+                !complete && !active && trackStates.any { it.state == Download.STATE_STOPPED }
+            val pct =
+                if (detail.tracks.isEmpty()) 0f
+                else
+                    trackStates.map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }.sum() /
+                        (detail.tracks.size * 100f)
+            WorkDownloadSummary(complete, active, paused, pct.coerceIn(0f, 1f))
+        }
+    val (offline, downloading, downloadPaused, downloadProgress) = downloadSummary
 
     val sections =
         remember(detail.tracks, settings.editionPreference) {
@@ -385,32 +372,44 @@ internal fun WorkDetailScreen(
     fun commitPreview(playAfter: Boolean = false, trackId: String? = null) {
         val currentPreview = preview ?: return
         if (savingPreview) return
-        savingPreview = true
-        scope.launch {
-            try {
-                val mergedMetadata =
-                    official.details?.preserving(currentPreview.metadata) ?: currentPreview.metadata
-                val savedId =
-                    graph.sync.addAsmrPreview(currentPreview.copy(metadata = mergedMetadata))
-                if (playAfter) {
-                    graph.library.workDetails(savedId)?.let { saved ->
-                        graph.playback.playWork(saved, trackId)
-                        player()
-                    }
+        scope.launchGuarded(
+            onBusy = { savingPreview = it },
+            onError = { graph.messages.tryEmit(it.message ?: "保存作品失败") },
+        ) {
+            val mergedMetadata =
+                official.details?.preserving(currentPreview.metadata) ?: currentPreview.metadata
+            val savedId = graph.sync.addAsmrPreview(currentPreview.copy(metadata = mergedMetadata))
+            if (playAfter) {
+                graph.library.workDetails(savedId)?.let { saved ->
+                    graph.playback.playWork(saved, trackId)
+                    player()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                graph.messages.tryEmit(e.message ?: "保存作品失败")
-            } finally {
-                savingPreview = false
             }
         }
     }
 
+    fun runMessageAction(
+        successMessage: String? = null,
+        fallbackError: String,
+        block: suspend () -> Unit,
+    ) {
+        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: fallbackError) }) {
+            block()
+            successMessage?.let(graph.messages::tryEmit)
+        }
+    }
+
+    fun linkSiblingSubtitles(siblingId: String, srcName: String) {
+        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: "关联字幕失败") }) {
+            val count = graph.offline.linkSiblingSubtitles(detail.work.id, siblingId)
+            graph.messages.tryEmit(
+                if (count > 0) "已从 $srcName 关联 $count 条字幕" else "$srcName 暂无可关联字幕",
+            )
+        }
+    }
+
     val listState = rememberLazyListState()
-    val collapseThresholdPx =
-        with(androidx.compose.ui.platform.LocalDensity.current) { 180.dp.roundToPx() }
+    val collapseThresholdPx = with(LocalDensity.current) { 180.dp.roundToPx() }
     val headerCollapsed by
         remember(collapseThresholdPx) {
             derivedStateOf {
@@ -502,18 +501,8 @@ internal fun WorkDetailScreen(
                                             } else if (sections.size > 1) {
                                                 downloadSectionPicker = true
                                             } else {
-                                                scope.launch {
-                                                    runCatching {
-                                                        graph.offline.downloadWork(detail.work.id)
-                                                    }
-                                                        .onSuccess {
-                                                            graph.messages.tryEmit("已开始离线下载")
-                                                        }
-                                                        .onFailure {
-                                                            graph.messages.tryEmit(
-                                                                it.message ?: "下载失败",
-                                                            )
-                                                        }
+                                                runMessageAction("已开始离线下载", "下载失败") {
+                                                    graph.offline.downloadWork(detail.work.id)
                                                 }
                                             }
                                         }
@@ -582,7 +571,7 @@ internal fun WorkDetailScreen(
                 if (metaParts.isNotEmpty()) {
                     Text(
                         metaParts.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                        style = MaterialTheme.typography.bodySmall.tnum,
                         color = Muted,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
                     )
@@ -670,25 +659,7 @@ internal fun WorkDetailScreen(
                             AssistChip(
                                 onClick = {
                                     if (openWork != null) openWork(sibling.id)
-                                    else {
-                                        scope.launch {
-                                            runCatching {
-                                                graph.offline.linkSiblingSubtitles(
-                                                    detail.work.id,
-                                                    sibling.id,
-                                                )
-                                            }
-                                                .onSuccess { count ->
-                                                    graph.messages.tryEmit(
-                                                        if (count > 0) "已从 $srcName 关联 $count 条字幕"
-                                                        else "$srcName 暂无可关联字幕",
-                                                    )
-                                                }
-                                                .onFailure {
-                                                    graph.messages.tryEmit(it.message ?: "关联字幕失败")
-                                                }
-                                        }
-                                    }
+                                    else linkSiblingSubtitles(sibling.id, srcName)
                                 },
                                 label = { Text("同号来源：$srcName") },
                                 leadingIcon = {
@@ -696,25 +667,7 @@ internal fun WorkDetailScreen(
                                 },
                             )
                             AssistChip(
-                                onClick = {
-                                    scope.launch {
-                                        runCatching {
-                                            graph.offline.linkSiblingSubtitles(
-                                                detail.work.id,
-                                                sibling.id,
-                                            )
-                                        }
-                                            .onSuccess { count ->
-                                                graph.messages.tryEmit(
-                                                    if (count > 0) "已从 $srcName 关联 $count 条字幕"
-                                                    else "$srcName 暂无可关联字幕",
-                                                )
-                                            }
-                                            .onFailure {
-                                                graph.messages.tryEmit(it.message ?: "关联字幕失败")
-                                            }
-                                    }
-                                },
+                                onClick = { linkSiblingSubtitles(sibling.id, srcName) },
                                 label = { Text("复用 $srcName 字幕") },
                                 leadingIcon = {
                                     Icon(WhispIcons.Outlined.Subtitles, null, Modifier.size(16.dp))
@@ -881,10 +834,7 @@ internal fun WorkDetailScreen(
                                             else "${section.tracks.size} 曲"
                                         Text(
                                             sub,
-                                            style =
-                                                MaterialTheme.typography.bodySmall.merge(
-                                                    TabularNumeralStyle,
-                                                ),
+                                            style = MaterialTheme.typography.bodySmall.tnum,
                                             color = Muted,
                                         )
                                     }
@@ -1027,11 +977,11 @@ internal fun WorkDetailScreen(
         }
         // Pinned top bar appears cleanly once scrolled past cover, keeping navigation & play
         // reachable.
-        AnimatedVisibility(
+        WhispFadeVisibility(
             visible = headerCollapsed,
             modifier = Modifier.align(Alignment.TopCenter),
-            enter = fadeIn(tween(if (reduced) 0 else 160)),
-            exit = fadeOut(tween(if (reduced) 0 else 120)),
+            enterMs = 160,
+            exitMs = 120,
         ) {
             Row(
                 Modifier.fillMaxWidth()
@@ -1086,7 +1036,8 @@ internal fun WorkDetailScreen(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
             )
             sections.forEach { section ->
-                val sizeLabel = formatSectionBytes(section.totalBytes)
+                val sizeLabel =
+                    formatBytesCompact(section.totalBytes).takeIf { section.totalBytes > 0L }
                 val sub =
                     if (sizeLabel != null) "${section.tracks.size} 曲 · $sizeLabel"
                     else "${section.tracks.size} 曲"
@@ -1096,24 +1047,17 @@ internal fun WorkDetailScreen(
                     subtitle = sub,
                     onClick = {
                         dismiss()
-                        scope.launch {
-                            runCatching {
-                                graph.offline.downloadTracks(
-                                    detail.work.id,
-                                    section.tracks.map { it.id },
-                                )
-                            }
-                                .onSuccess {
-                                    graph.messages.tryEmit("已开始下载「${section.title}」")
-                                }
-                                .onFailure {
-                                    graph.messages.tryEmit(it.message ?: "下载失败")
-                                }
+                        runMessageAction("已开始下载「${section.title}」", "下载失败") {
+                            graph.offline.downloadTracks(
+                                detail.work.id,
+                                section.tracks.map { it.id },
+                            )
                         }
                     },
                 )
             }
-            val allSize = formatSectionBytes(detail.tracks.sumOf { it.size.coerceAtLeast(0L) })
+            val totalTrackBytes = detail.tracks.sumOf { it.size.coerceAtLeast(0L) }
+            val allSize = formatBytesCompact(totalTrackBytes).takeIf { totalTrackBytes > 0L }
             WhispSheetRow(
                 icon = WhispIcons.Outlined.FileDownload,
                 title = "下载全部版本",
@@ -1122,10 +1066,8 @@ internal fun WorkDetailScreen(
                     else "${detail.tracks.size} 曲",
                 onClick = {
                     dismiss()
-                    scope.launch {
-                        runCatching { graph.offline.downloadWork(detail.work.id) }
-                            .onSuccess { graph.messages.tryEmit("已开始离线下载") }
-                            .onFailure { graph.messages.tryEmit(it.message ?: "下载失败") }
+                    runMessageAction("已开始离线下载", "下载失败") {
+                        graph.offline.downloadWork(detail.work.id)
                     }
                 },
             )
@@ -1179,12 +1121,8 @@ internal fun WorkDetailScreen(
                     tint = MaterialTheme.colorScheme.error,
                     onClick = {
                         dismiss()
-                        scope.launch {
-                            runCatching {
-                                graph.offline.removeTrackOffline(detail.work.id, targetTrack.id)
-                            }
-                                .onSuccess { graph.messages.tryEmit("已移除此曲离线副本") }
-                                .onFailure { graph.messages.tryEmit(it.message ?: "移除失败") }
+                        runMessageAction("已移除此曲离线副本", "移除失败") {
+                            graph.offline.removeTrackOffline(detail.work.id, targetTrack.id)
                         }
                     },
                 )
@@ -1192,15 +1130,12 @@ internal fun WorkDetailScreen(
                 WhispSheetRow(
                     icon = WhispIcons.Outlined.Download,
                     title = "仅离线下载此曲",
-                    subtitle = formatSectionBytes(targetTrack.size),
+                    subtitle =
+                        formatBytesCompact(targetTrack.size).takeIf { targetTrack.size > 0L },
                     onClick = {
                         dismiss()
-                        scope.launch {
-                            runCatching {
-                                graph.offline.downloadTracks(detail.work.id, listOf(targetTrack.id))
-                            }
-                                .onSuccess { graph.messages.tryEmit("已开始离线下载此曲") }
-                                .onFailure { graph.messages.tryEmit(it.message ?: "下载失败") }
+                        runMessageAction("已开始离线下载此曲", "下载失败") {
+                            graph.offline.downloadTracks(detail.work.id, listOf(targetTrack.id))
                         }
                     },
                 )
@@ -1278,9 +1213,8 @@ internal fun WorkDetailScreen(
             confirmLabel = "移除",
             onConfirm = {
                 confirmRemoveOffline = false
-                scope.launch {
-                    runCatching { graph.offline.removeOffline(detail.work.id) }
-                        .onFailure { graph.messages.tryEmit(it.message ?: "移除失败") }
+                runMessageAction(fallbackError = "移除失败") {
+                    graph.offline.removeOffline(detail.work.id)
                 }
             },
             onDismiss = { confirmRemoveOffline = false },
@@ -1327,12 +1261,3 @@ internal fun WorkDetailScreen(
         }
     }
 }
-
-private fun formatSectionBytes(bytes: Long): String? =
-    when {
-        bytes >= 1024L * 1024 * 1024 ->
-            String.format(Locale.ROOT, "%.2f GiB", bytes / (1024.0 * 1024 * 1024))
-        bytes >= 1024L * 1024 -> String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024))
-        bytes > 0L -> "${(bytes + 1023) / 1024} KiB"
-        else -> null
-    }

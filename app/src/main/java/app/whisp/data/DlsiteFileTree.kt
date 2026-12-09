@@ -8,7 +8,6 @@ object DlsiteFileTree {
     private val safeNamePattern = Regex("[A-Za-z0-9_.-]{1,200}")
     private val illegalPathChars = Regex("[\\\\/\\u0000]")
     private val bonusPattern = Regex("特典|おまけ|omake|bonus|附赠", RegexOption.IGNORE_CASE)
-    private val supportedAudioExtensions = setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus")
 
     fun index(work: DlsiteOwnedWork, sourceId: String, tree: JsonObject): IndexedLibrary {
         val entity = work.entity(sourceId)
@@ -20,18 +19,21 @@ object DlsiteFileTree {
         var visited = 0
 
         fun resourceInfo(optimized: JsonObject): Pair<String, Long> {
-            val name = optimized.text("name")
+            val name = optimized.str("name")
             require(safeNamePattern.matches(name) && !name.contains("..")) { "DLsite 文件标识无效" }
             val size = optimized["length"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(0) ?: 0L
             return "dlsite-resource://${work.workno}/optimized/$name" to size
         }
 
-        fun subtitle(hash: String, relative: String): String? {
-            val item = files[hash] as? JsonObject ?: return null
-            val optimized =
-                (item["text"] as? JsonObject)?.get("optimized") as? JsonObject ?: return null
+        fun recordAttachment(
+            kind: String,
+            hash: String,
+            relative: String,
+            optimized: JsonObject,
+        ): String {
             val (uri, size) = resourceInfo(optimized)
-            val id = stableId("${entity.id}|subtitle|$hash")
+            val id =
+                stableId("${entity.id}|${if (kind == "subtitle") "subtitle" else "text"}|$hash")
             val fileName = relative.substringAfterLast('/')
             attachments[id] =
                 AttachmentEntity(
@@ -40,11 +42,18 @@ object DlsiteFileTree {
                     title = LibraryIndexer.trackTitle(fileName),
                     fileName = fileName,
                     relativePath = relative,
-                    kind = "subtitle",
+                    kind = kind,
                     uri = uri,
                     size = size,
                 )
             return id
+        }
+
+        fun subtitle(hash: String, relative: String): String? {
+            val item = files[hash] as? JsonObject ?: return null
+            val optimized =
+                (item["text"] as? JsonObject)?.get("optimized") as? JsonObject ?: return null
+            return recordAttachment("subtitle", hash, relative, optimized)
         }
 
         fun walk(children: JsonArray, parent: String, depth: Int) {
@@ -52,22 +61,22 @@ object DlsiteFileTree {
             children.forEach { element ->
                 require(++visited <= 20_000) { "作品文件数量过多" }
                 val node = element as? JsonObject ?: return@forEach
-                val name = node.text("name").replace(illegalPathChars, "_").trim()
+                val name = node.str("name").replace(illegalPathChars, "_").trim()
                 if (name.isBlank() || name in setOf(".", "..")) return@forEach
                 val path = listOf(parent, name).filter(String::isNotBlank).joinToString("/")
-                if (node.text("type") == "folder") {
+                if (node.str("type") == "folder") {
                     (node["children"] as? JsonArray)?.let { walk(it, path, depth + 1) }
                     return@forEach
                 }
-                if (node.text("type") == "hidden") return@forEach
-                val hash = node.text("hashname")
+                if (node.str("type") == "hidden") return@forEach
+                val hash = node.str("hashname")
                 val file = files[hash] as? JsonObject ?: return@forEach
                 if (!seen.add(path)) throw IOException("作品目录存在重复文件名")
-                if (file.text("type") == "audio") {
+                if (file.str("type") == "audio") {
                     val audio = file["audio"] as? JsonObject ?: return@forEach
                     val optimized = audio["optimized"] as? JsonObject ?: return@forEach
-                    val extension = optimized.text("name").substringAfterLast('.', "").lowercase()
-                    if (extension !in supportedAudioExtensions) return@forEach
+                    val extension = MediaFormats.extension(optimized.str("name"))
+                    if (extension !in MediaFormats.audio) return@forEach
                     val (uri, size) = resourceInfo(optimized)
                     val stem = name.substringBeforeLast('.', name)
                     val relative =
@@ -77,7 +86,7 @@ object DlsiteFileTree {
                     val id = stableId("${entity.id}|$path|$hash")
                     val seconds = optimized["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
                     val subtitleId =
-                        audio.text("vtt").takeIf(String::isNotBlank)?.let {
+                        audio.str("vtt").takeIf(String::isNotBlank)?.let {
                             subtitle(
                                 it,
                                 listOf(parent, "$stem.vtt")
@@ -101,26 +110,11 @@ object DlsiteFileTree {
                             uri = uri,
                             size = size,
                         )
-                } else if (
-                    file.text("type") == "text" &&
-                        name.substringAfterLast('.', "").lowercase() == "txt"
-                ) {
+                } else if (file.str("type") == "text" && MediaFormats.extension(name) == "txt") {
                     val optimized =
                         (file["text"] as? JsonObject)?.get("optimized") as? JsonObject
                             ?: return@forEach
-                    val (uri, size) = resourceInfo(optimized)
-                    val id = stableId("${entity.id}|text|$hash")
-                    attachments[id] =
-                        AttachmentEntity(
-                            id = id,
-                            workId = entity.id,
-                            title = LibraryIndexer.trackTitle(name),
-                            fileName = name,
-                            relativePath = path,
-                            kind = "script",
-                            uri = uri,
-                            size = size,
-                        )
+                    recordAttachment("script", hash, path, optimized)
                 }
             }
         }
@@ -134,5 +128,3 @@ object DlsiteFileTree {
         )
     }
 }
-
-private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()

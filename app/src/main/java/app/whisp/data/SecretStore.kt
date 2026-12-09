@@ -18,10 +18,7 @@ class SecretStoreException(message: String, cause: Throwable? = null) : IOExcept
 open class SecretStore {
     private val alias = "whisp-source-credentials"
     private var cachedKey: SecretKey? = null
-    private val cache =
-        object : LinkedHashMap<String, String>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: Map.Entry<String, String>): Boolean = size > 32
-        }
+    private val cache = lruMap<String, String>(32)
 
     @Synchronized
     private fun key(forceReload: Boolean = false, recreate: Boolean = false): SecretKey {
@@ -59,31 +56,36 @@ open class SecretStore {
     private fun isKeystoreFailure(e: Throwable): Boolean =
         e is GeneralSecurityException || e is ProviderException
 
-    open fun encrypt(value: String): String {
-        if (value.isEmpty()) return ""
-        return try {
-            encryptWith(value, key())
-        } catch (first: Exception) {
-            if (!isKeystoreFailure(first)) throw first
+    private fun withKeyRetry(
+        allowRecreate: Boolean,
+        failMessage: String,
+        block: (SecretKey) -> String,
+    ): String {
+        val attempts =
+            if (allowRecreate) listOf(false to false, true to false, false to true)
+            else listOf(false to false, true to false)
+        var lastError: Exception? = null
+        for ((reload, recreate) in attempts) {
             try {
-                encryptWith(value, key(forceReload = true))
-            } catch (second: Exception) {
-                if (!isKeystoreFailure(second)) throw second
-                try {
-                    encryptWith(value, key(recreate = true))
-                } catch (third: Exception) {
-                    if (!isKeystoreFailure(third)) throw third
-                    throw SecretStoreException("无法加密保存来源凭据", third)
-                }
+                return block(key(forceReload = reload, recreate = recreate))
+            } catch (e: Exception) {
+                if (!isKeystoreFailure(e)) throw e
+                lastError = e
             }
         }
+        throw SecretStoreException(failMessage, lastError)
     }
 
-    private fun encryptWith(value: String, secretKey: SecretKey): String {
-        val cipher =
-            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secretKey) }
-        val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    open fun encrypt(value: String): String {
+        if (value.isEmpty()) return ""
+        return withKeyRetry(allowRecreate = true, failMessage = "无法加密保存来源凭据") { secretKey ->
+            val cipher =
+                Cipher.getInstance("AES/GCM/NoPadding").apply {
+                    init(Cipher.ENCRYPT_MODE, secretKey)
+                }
+            val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
     }
 
     open fun decrypt(value: String): String {
@@ -94,32 +96,20 @@ open class SecretStore {
             } catch (e: IllegalArgumentException) {
                 throw SecretStoreException("来源凭据已损坏，请重新配置或登录", e)
             }
-        // AES-GCM requires a 12-byte IV plus at least a 16-byte authentication tag.
         if (bytes.size < 28) throw SecretStoreException("来源凭据已损坏，请重新配置或登录")
-        return try {
-            decryptWith(bytes, key())
-        } catch (first: Exception) {
-            if (!isKeystoreFailure(first)) throw first
-            try {
-                decryptWith(bytes, key(forceReload = true))
-            } catch (second: Exception) {
-                if (!isKeystoreFailure(second)) throw second
-                throw SecretStoreException("来源凭据已失效，请重新配置或登录", second)
-            }
+        return withKeyRetry(allowRecreate = false, failMessage = "来源凭据已失效，请重新配置或登录") { secretKey ->
+            Cipher.getInstance("AES/GCM/NoPadding")
+                .apply {
+                    init(
+                        Cipher.DECRYPT_MODE,
+                        secretKey,
+                        GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
+                    )
+                }
+                .doFinal(bytes.copyOfRange(12, bytes.size))
+                .toString(Charsets.UTF_8)
         }
     }
-
-    private fun decryptWith(bytes: ByteArray, secretKey: SecretKey): String =
-        Cipher.getInstance("AES/GCM/NoPadding")
-            .apply {
-                init(
-                    Cipher.DECRYPT_MODE,
-                    secretKey,
-                    GCMParameterSpec(128, bytes.copyOfRange(0, 12)),
-                )
-            }
-            .doFinal(bytes.copyOfRange(12, bytes.size))
-            .toString(Charsets.UTF_8)
 
     /** Key carries the ciphertext so password rotations never return stale entries. */
     fun decryptCached(source: SourceEntity): String =

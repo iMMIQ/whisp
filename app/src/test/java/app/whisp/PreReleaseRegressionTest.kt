@@ -360,7 +360,6 @@ class PreReleaseRegressionTest {
                 sources = sources,
                 offlineDir = java.io.File(tempDir, "offline"),
                 customArtworkDir = java.io.File(tempDir, "artwork"),
-                readAsset = { _, _ -> ByteArray(0) },
                 streamAsset = { _, _, _ -> 0L },
                 streamingCacheBytes = { 0L },
                 downloadCacheBytes = { 0L },

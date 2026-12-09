@@ -13,7 +13,6 @@ import android.os.PersistableBundle
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.accessibility.CaptioningManager
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -32,12 +31,6 @@ internal fun systemPrefersReducedMotion(context: Context): Boolean = runCatching
     ) == 0f
 }
     .getOrDefault(false)
-
-internal fun systemCaptionFontScale(context: Context): Float = runCatching {
-    context.getSystemService(CaptioningManager::class.java)?.fontScale ?: 1f
-}
-    .getOrDefault(1f)
-    .coerceIn(0.8f, 1.6f)
 
 internal fun copyTextWithPrivacy(
     context: Context,
@@ -77,14 +70,6 @@ internal class WhispHaptics(private val view: View, private val enabled: Boolean
                 else HapticFeedbackConstants.CLOCK_TICK,
             )
     }
-
-    fun reject() {
-        if (enabled)
-            view.performHapticFeedback(
-                if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT
-                else HapticFeedbackConstants.LONG_PRESS,
-            )
-    }
 }
 
 @Composable
@@ -107,9 +92,9 @@ internal fun openAudioOutput(context: Context) {
                 else Settings.ACTION_SOUND_SETTINGS,
             ),
         )
-    } catch (_: android.content.ActivityNotFoundException) {
-        Toast.makeText(context, "无法打开系统音频面板", Toast.LENGTH_SHORT).show()
-    } catch (_: SecurityException) {
-        Toast.makeText(context, "无法打开系统音频面板", Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+        if (e is android.content.ActivityNotFoundException || e is SecurityException) {
+            Toast.makeText(context, "无法打开系统音频面板", Toast.LENGTH_SHORT).show()
+        } else throw e
     }
 }

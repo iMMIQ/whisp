@@ -74,15 +74,16 @@ class MainActivity : ComponentActivity() {
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    private fun onUnlockSucceeded() {
+        appLocked = false
+        appLockError = null
+        updateBackgroundProtection()
+    }
+
     private val legacyCredentialLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                appLocked = false
-                appLockError = null
-                updateBackgroundProtection()
-            } else {
-                appLockError = "身份验证未完成，请重试"
-            }
+            if (result.resultCode == Activity.RESULT_OK) onUnlockSucceeded()
+            else appLockError = "身份验证未完成，请重试"
         }
 
     private fun triggerAppUnlock() {
@@ -92,29 +93,21 @@ class MainActivity : ComponentActivity() {
         authSignal =
             AppLockAuthenticator.authenticate(
                 context = this,
-                onSuccess = {
-                    appLocked = false
-                    appLockError = null
-                    updateBackgroundProtection()
-                },
-                onError = { msg -> appLockError = msg },
-                onLegacyCredentialIntent = { intent -> legacyCredentialLauncher.launch(intent) },
+                onSuccess = ::onUnlockSucceeded,
+                onError = { appLockError = it },
+                onLegacyCredentialIntent = legacyCredentialLauncher::launch,
             )
     }
 
     private fun requestNotificationsIfNeeded() {
         if (Build.VERSION.SDK_INT < 33 || notificationRequested) return
-        if (
+        notificationRequested = true
+        val granted =
             androidx.core.content.ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationRequested = true
-            return
-        }
-        notificationRequested = true
-        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (!granted) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun enqueueLaunchIntent(intent: Intent?) {
@@ -183,15 +176,10 @@ class MainActivity : ComponentActivity() {
                         },
                         graph.playback.audioOnly,
                     ) { (hasVideo, playing, aspectRatio), audioOnly ->
-                        Triple(hasVideo && playing && !audioOnly, aspectRatio, Unit)
+                        (hasVideo && playing && !audioOnly) to aspectRatio
                     }
                     .distinctUntilChanged()
-                    .collect { (eligible, aspectRatio, _) ->
-                        updateAutoPipParams(
-                            eligible && graph.playback.isVideoOutputActive(),
-                            aspectRatio,
-                        )
-                    }
+                    .collect { syncAutoPip(graph) }
             }
         }
         setContent {
@@ -209,19 +197,22 @@ class MainActivity : ComponentActivity() {
                     requestNotifications = ::requestNotificationsIfNeeded,
                     onVideoBoundsChanged = { rect ->
                         videoBounds = rect
-                        if (Build.VERSION.SDK_INT >= 31) {
-                            val st = graph.playback.state.value
-                            val eligible =
-                                st.hasVideo &&
-                                    st.playing &&
-                                    !graph.playback.audioOnly.value &&
-                                    graph.playback.isVideoOutputActive()
-                            updateAutoPipParams(eligible, st.videoAspectRatio)
-                        }
+                        syncAutoPip(graph)
                     },
                 )
             }
         }
+    }
+
+    private fun syncAutoPip(graph: AppGraph) {
+        if (Build.VERSION.SDK_INT < 31) return
+        val st = graph.playback.state.value
+        val eligible =
+            st.hasVideo &&
+                st.playing &&
+                !graph.playback.audioOnly.value &&
+                graph.playback.isVideoOutputActive()
+        runCatching { setPictureInPictureParams(buildPipParams(st.videoAspectRatio, eligible)) }
     }
 
     private fun buildPipParams(aspectRatio: Float, autoEnter: Boolean): PictureInPictureParams {
@@ -242,11 +233,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         return builder.build()
-    }
-
-    private fun updateAutoPipParams(eligible: Boolean, aspectRatio: Float) {
-        if (Build.VERSION.SDK_INT < 31) return
-        runCatching { setPictureInPictureParams(buildPipParams(aspectRatio, eligible)) }
     }
 
     override fun onUserLeaveHint() {

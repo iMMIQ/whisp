@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,9 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,15 +31,9 @@ import androidx.media3.exoplayer.offline.Download
 import app.whisp.AppGraph
 import app.whisp.DlsiteLoginActivity
 import app.whisp.R
-import app.whisp.data.SourceEntity
-import app.whisp.data.SourceKind
-import app.whisp.data.WhispImage
-import app.whisp.data.WorkEntity
-import app.whisp.data.kindType
+import app.whisp.data.*
 import app.whisp.system.LanDiscovery
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -87,8 +78,8 @@ internal fun SourcesPage(
 
     var adding by rememberSaveable { mutableStateOf(false) }
     var remoteKind by rememberSaveable { mutableStateOf<String?>(null) }
+    var asmrSheetOpen by rememberSaveable { mutableStateOf(false) }
     var editingAsmrSourceId by rememberSaveable { mutableStateOf<String?>(null) }
-    var addingCustomAsmr by rememberSaveable { mutableStateOf(false) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmingRemoveSource by remember { mutableStateOf<SourceEntity?>(null) }
     var confirmingRemoveOffline by remember { mutableStateOf<WorkEntity?>(null) }
@@ -98,15 +89,10 @@ internal fun SourcesPage(
     }
 
     fun runAction(block: suspend () -> Unit) {
-        scope.launch {
-            try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                graph.messages.tryEmit(e.message ?: "操作失败")
-            }
-        }
+        scope.launchGuarded(
+            onError = { graph.messages.tryEmit(it.message ?: "操作失败") },
+            block = block,
+        )
     }
 
     val login =
@@ -142,15 +128,12 @@ internal fun SourcesPage(
                 else
                     withContext(Dispatchers.IO) {
                         val workIds =
-                            ids.chunked(500)
-                                .flatMap { graph.library.dao.tracksByIds(it) }
+                            chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }
                                 .mapTo(LinkedHashSet()) { it.workId }
                                 .toList()
                         if (workIds.isEmpty()) emptyMap()
                         else
-                            workIds
-                                .chunked(500)
-                                .flatMap { graph.library.dao.tracksForWorks(it) }
+                            chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }
                                 .groupBy({ it.workId }, { it.id })
                     }
         }
@@ -190,22 +173,16 @@ internal fun SourcesPage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(sources, key = { it.id }) { source ->
-                val shape = RoundedCornerShape(18.dp)
                 val count = workCountsBySource[source.id] ?: 0
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(shape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                        .clickable {
-                            when (source.kindType) {
-                                SourceKind.ASMRONE -> online(source.id)
-                                SourceKind.DLSITE -> dlsite(source.id)
-                                else -> selectedId = source.id
-                            }
+                WhispCardRow(
+                    padding = PaddingValues(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+                    onClick = {
+                        when (source.kindType) {
+                            SourceKind.ASMRONE -> online(source.id)
+                            SourceKind.DLSITE -> dlsite(source.id)
+                            else -> selectedId = source.id
                         }
-                        .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    },
                 ) {
                     Box(
                         Modifier.size(42.dp)
@@ -250,7 +227,7 @@ internal fun SourcesPage(
                             }
                         Text(
                             statusText,
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                            style = MaterialTheme.typography.bodySmall.tnum,
                             color =
                                 if (source.error != null && source.id !in busy)
                                     MaterialTheme.colorScheme.error
@@ -342,14 +319,11 @@ internal fun SourcesPage(
                 val percentage =
                     states.map { it.percentDownloaded.takeIf { value -> value >= 0 } ?: 0f }.sum() /
                         trackIds.size.coerceAtLeast(1)
-                val shape = RoundedCornerShape(18.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(shape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                        .clickable { openWork(work.id) }
-                        .padding(12.dp),
+                WhispCard(
+                    radius = 18.dp,
+                    padding = PaddingValues(12.dp),
+                    spacing = 0.dp,
+                    onClick = { openWork(work.id) },
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Artwork(
@@ -374,8 +348,7 @@ internal fun SourcesPage(
                                     paused -> "已暂停 · ${percentage.toInt()}%"
                                     else -> "下载中 · ${percentage.toInt()}%"
                                 },
-                                style =
-                                    MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.bodySmall.tnum,
                                 color =
                                     when {
                                         failed -> MaterialTheme.colorScheme.error
@@ -446,7 +419,8 @@ internal fun SourcesPage(
                     subtitle = "连接 ASMR.ONE 镜像或自建 Kikoeru 服务器",
                     onClick = {
                         dismiss()
-                        addingCustomAsmr = true
+                        editingAsmrSourceId = null
+                        asmrSheetOpen = true
                     },
                 )
                 WhispSheetRow(
@@ -510,81 +484,57 @@ internal fun SourcesPage(
                         )
                     }
                 }
-                if (source.kindType in setOf(SourceKind.ASMRONE, SourceKind.DLSITE)) {
-                    WhispSheetRow(
-                        icon = WhispIcons.Outlined.Explore,
-                        title = "浏览",
-                        onClick = {
-                            dismiss()
-                            when (source.kindType) {
-                                SourceKind.ASMRONE -> online(source.id)
-                                SourceKind.DLSITE -> dlsite(source.id)
-                                else -> Unit
-                            }
-                        },
-                    )
-                } else {
-                    WhispSheetRow(
-                        icon = WhispIcons.Outlined.Refresh,
-                        title = "刷新",
-                        subtitle = "重新扫描此来源的音频与字幕",
-                        onClick = {
-                            graph.sync.scheduleScan(source.id)
-                            dismiss()
-                        },
-                    )
+                val kind = source.kindType
+                if (kind == SourceKind.ASMRONE || kind == SourceKind.DLSITE) {
+                    WhispSheetRow(icon = WhispIcons.Outlined.Explore, title = "浏览") {
+                        dismiss()
+                        if (kind == SourceKind.ASMRONE) online(source.id) else dlsite(source.id)
+                    }
                 }
-                if (source.kindType == SourceKind.ASMRONE) {
-                    WhispSheetRow(
-                        icon = WhispIcons.Outlined.Refresh,
-                        title = "更新已加入作品",
-                        onClick = {
-                            graph.sync.scheduleScan(source.id)
-                            dismiss()
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Refresh,
+                    title =
+                        when (kind) {
+                            SourceKind.ASMRONE -> "更新已加入作品"
+                            SourceKind.DLSITE -> "同步已购作品"
+                            else -> "刷新"
                         },
-                    )
+                    subtitle =
+                        if (kind != SourceKind.ASMRONE && kind != SourceKind.DLSITE) "重新扫描此来源的音频与字幕"
+                        else null,
+                ) {
+                    graph.sync.scheduleScan(source.id)
+                    dismiss()
+                }
+                if (kind == SourceKind.ASMRONE) {
                     WhispSheetRow(
                         icon = WhispIcons.Outlined.Tune,
                         title = "节点切换与账号登录",
                         subtitle =
                             if (source.username.isNotBlank()) "${source.root} · ${source.username}"
                             else source.root,
-                        onClick = {
-                            dismiss()
-                            editingAsmrSourceId = source.id
-                        },
-                    )
-                }
-                if (source.kindType == SourceKind.DLSITE) {
-                    WhispSheetRow(
-                        icon = WhispIcons.Outlined.Refresh,
-                        title = "同步已购作品",
-                        onClick = {
-                            graph.sync.scheduleScan(source.id)
-                            dismiss()
-                        },
-                    )
-                    WhispSheetRow(
-                        icon = WhispIcons.AutoMirrored.Outlined.Login,
-                        title = "重新登录",
-                        onClick = {
-                            dismiss()
-                            login.launch(
-                                Intent(graph.context, DlsiteLoginActivity::class.java)
-                                    .putExtra(DlsiteLoginActivity.SOURCE, source.id),
-                            )
-                        },
-                    )
+                    ) {
+                        dismiss()
+                        editingAsmrSourceId = source.id
+                        asmrSheetOpen = true
+                    }
+                } else if (kind == SourceKind.DLSITE) {
+                    WhispSheetRow(icon = WhispIcons.AutoMirrored.Outlined.Login, title = "重新登录") {
+                        dismiss()
+                        login.launch(
+                            Intent(graph.context, DlsiteLoginActivity::class.java)
+                                .putExtra(DlsiteLoginActivity.SOURCE, source.id),
+                        )
+                    }
                 }
                 WhispSheetRow(
                     icon = WhispIcons.Outlined.DeleteOutline,
-                    title = if (source.kindType == SourceKind.DLSITE) "退出账号" else "移除来源",
+                    title = if (kind == SourceKind.DLSITE) "退出账号" else "移除来源",
                     tint = MaterialTheme.colorScheme.error,
-                    onClick = {
-                        dismiss()
-                        confirmingRemoveSource = source
-                    },
-                )
+                ) {
+                    dismiss()
+                    confirmingRemoveSource = source
+                }
                 Spacer(Modifier.navigationBarsPadding().height(8.dp))
             }
         }
@@ -622,30 +572,30 @@ internal fun SourcesPage(
         SourceKind.of(raw)?.let { kind -> RemoteDialog(graph, kind) { remoteKind = null } }
     }
 
-    if (addingCustomAsmr) {
-        AsmrServerSheet(
-            graph = graph,
-            existing = null,
-            onSaved = { id ->
-                addingCustomAsmr = false
-                online(id)
-            },
-            onDismiss = { addingCustomAsmr = false },
-        )
-    }
-
-    sources
-        .firstOrNull { it.id == editingAsmrSourceId && it.kindType == SourceKind.ASMRONE }
-        ?.let { source ->
+    if (asmrSheetOpen) {
+        val editing = editingAsmrSourceId?.let { id ->
+            sources.firstOrNull { it.id == id && it.kindType == SourceKind.ASMRONE }
+        }
+        if (editingAsmrSourceId == null || editing != null) {
             AsmrServerSheet(
                 graph = graph,
-                existing = source,
-                onChanged = { graph.asmrCatalog.refresh(clearItems = false) },
-                onSaved = { editingAsmrSourceId = null },
-                onDismiss = { editingAsmrSourceId = null },
+                existing = editing,
+                onChanged = { if (editing != null) graph.asmrCatalog.refresh(clearItems = false) },
+                onSaved = { id ->
+                    asmrSheetOpen = false
+                    editingAsmrSourceId = null
+                    if (editing == null) online(id)
+                },
+                onDismiss = {
+                    asmrSheetOpen = false
+                    editingAsmrSourceId = null
+                },
             )
         }
+    }
 }
+
+private val NfsVersionOptions = listOf(3 to "NFS 3", 4 to "NFS 4.0", 42 to "NFS 4.2")
 
 @Composable
 private fun RemoteDialog(graph: AppGraph, kind: SourceKind, dismiss: () -> Unit) {
@@ -683,11 +633,7 @@ private fun RemoteDialog(graph: AppGraph, kind: SourceKind, dismiss: () -> Unit)
             Text(title, style = MaterialTheme.typography.headlineSmall, color = Cream)
             if (discoveredServices.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "发现的局域网设备",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Muted,
-                    )
+                    Text("发现的局域网设备", style = MaterialTheme.typography.labelLarge, color = Muted)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(discoveredServices, key = { "${it.name}|${it.host}:${it.port}" }) {
                             svc ->
@@ -705,83 +651,48 @@ private fun RemoteDialog(graph: AppGraph, kind: SourceKind, dismiss: () -> Unit)
                     }
                 }
             }
-            OutlinedTextField(
-                name,
-                { name = it },
-                Modifier.fillMaxWidth(),
-                label = { Text("名称") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-            )
-            OutlinedTextField(
-                address,
-                { address = it },
-                Modifier.fillMaxWidth(),
-                label = { Text("地址") },
-                placeholder = {
-                    Text(
-                        when (kind) {
-                            SourceKind.SMB -> "smb://nas.example/media/Audio/"
-                            SourceKind.NFS -> "nfs://nas.example/media/Audio"
-                            else -> "https://nas.example/Audio/"
-                        },
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+            WhispTextField(name, { name = it }, label = "名称")
+            WhispTextField(
+                value = address,
+                onValueChange = { address = it },
+                label = "地址",
+                placeholder =
+                    when (kind) {
+                        SourceKind.SMB -> "smb://nas.example/media/Audio/"
+                        SourceKind.NFS -> "nfs://nas.example/media/Audio"
+                        else -> "https://nas.example/Audio/"
+                    },
             )
             if (kind == SourceKind.NFS) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(3 to "3", 4 to "4.0", 42 to "4.2").forEachIndexed { index, (value, text)
-                        ->
-                        SegmentedButton(
-                            selected = version == value,
-                            onClick = { version = value },
-                            enabled = !connecting,
-                            shape = SegmentedButtonDefaults.itemShape(index, 3),
-                        ) {
-                            Text("NFS $text")
-                        }
-                    }
-                }
+                WhispSegmentedRow(
+                    options = NfsVersionOptions,
+                    selected =
+                        NfsVersionOptions.firstOrNull { it.first == version }
+                            ?: NfsVersionOptions[1],
+                    onSelect = { (value, _) -> version = value },
+                    label = { it.second },
+                    enabled = !connecting,
+                    tickHaptic = false,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
+                    WhispTextField(
                         uid,
                         { uid = it },
                         Modifier.weight(1f),
-                        label = { Text("UID") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = "UID",
+                        keyboardType = KeyboardType.Number,
                     )
-                    OutlinedTextField(
+                    WhispTextField(
                         gid,
                         { gid = it },
                         Modifier.weight(1f),
-                        label = { Text("GID") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = "GID",
+                        keyboardType = KeyboardType.Number,
                     )
                 }
             } else {
-                OutlinedTextField(
-                    username,
-                    { username = it },
-                    Modifier.fillMaxWidth(),
-                    label = { Text("账号") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                )
-                OutlinedTextField(
-                    password,
-                    { password = it },
-                    Modifier.fillMaxWidth(),
-                    label = { Text("密码") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    visualTransformation = PasswordVisualTransformation(),
-                )
+                WhispTextField(username, { username = it }, label = "账号")
+                WhispTextField(password, { password = it }, label = "密码", password = true)
                 if (kind == SourceKind.SMB) {
                     WhispToggleRow(
                         label = stringResource(R.string.label_smb_compat),
@@ -792,72 +703,42 @@ private fun RemoteDialog(graph: AppGraph, kind: SourceKind, dismiss: () -> Unit)
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    enabled = !connecting,
-                    onClick = close,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("取消")
-                }
-                Button(
-                    enabled = !connecting,
-                    onClick = {
-                        connecting = true
-                        error = null
-                        scope.launch {
-                            try {
-                                val id =
-                                    when (kind) {
-                                        SourceKind.SMB ->
-                                            graph.library.addSmb(
-                                                name,
-                                                address,
-                                                username,
-                                                password,
-                                                encrypt = if (allowUnencryptedSmb) false else null,
-                                            )
-                                        SourceKind.NFS ->
-                                            graph.library.addNfs(
-                                                name,
-                                                address,
-                                                version,
-                                                uid.trim().toIntOrNull() ?: error("UID 应为非负整数"),
-                                                gid.trim().toIntOrNull() ?: error("GID 应为非负整数"),
-                                            )
-                                        else ->
-                                            graph.library.addWebDav(
-                                                name,
-                                                address,
-                                                username,
-                                                password,
-                                            )
-                                    }
-                                graph.sync.scheduleScan(id, force = true)
-                                close()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                error = e.message ?: "连接失败"
-                            } finally {
-                                connecting = false
+            WhispSheetFooter(
+                confirmLabel = "连接",
+                busy = connecting,
+                confirmSpinner = true,
+                onCancel = close,
+                onConfirm = {
+                    error = null
+                    scope.launchGuarded(
+                        onBusy = { connecting = it },
+                        onError = { error = it.message ?: "连接失败" },
+                    ) {
+                        val id =
+                            when (kind) {
+                                SourceKind.SMB ->
+                                    graph.library.addSmb(
+                                        name,
+                                        address,
+                                        username,
+                                        password,
+                                        encrypt = if (allowUnencryptedSmb) false else null,
+                                    )
+                                SourceKind.NFS ->
+                                    graph.library.addNfs(
+                                        name,
+                                        address,
+                                        version,
+                                        uid.trim().toIntOrNull() ?: error("UID 应为非负整数"),
+                                        gid.trim().toIntOrNull() ?: error("GID 应为非负整数"),
+                                    )
+                                else -> graph.library.addWebDav(name, address, username, password)
                             }
-                        }
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    if (connecting) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text("连接", fontWeight = FontWeight.SemiBold)
+                        graph.sync.scheduleScan(id, force = true)
+                        close()
                     }
-                }
-            }
+                },
+            )
         }
     }
 }

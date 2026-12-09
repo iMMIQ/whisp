@@ -2,13 +2,10 @@
 package app.whisp.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,15 +16,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -74,23 +68,18 @@ internal fun AsmrServerSheet(
     val haptics = rememberWhispHaptics()
 
     LaunchedEffect(liveSource?.root) {
-        liveSource?.root?.let { latestRoot ->
-            if (!busy) root = latestRoot
-        }
+        liveSource?.root?.let { latestRoot -> if (!busy) root = latestRoot }
     }
 
     val candidateMirrors =
         remember(root) {
-            val trimmed = root.trim()
             val normalizedCustom = runCatching {
-                AsmrOneClient.normalizeRootUrl(trimmed).toString()
+                AsmrOneClient.normalizeRootUrl(root.trim()).toString()
             }
                 .getOrNull()
             if (normalizedCustom != null && normalizedCustom !in AsmrOneClient.MIRROR_PRESETS) {
                 AsmrOneClient.MIRROR_PRESETS + normalizedCustom
-            } else {
-                AsmrOneClient.MIRROR_PRESETS
-            }
+            } else AsmrOneClient.MIRROR_PRESETS
         }
 
     val fastestReachable =
@@ -98,41 +87,46 @@ internal fun AsmrServerSheet(
             probes.values.filter { it.reachable }.minByOrNull { it.latencyMs ?: Long.MAX_VALUE }
         }
 
+    fun runBusy(
+        fallbackError: String,
+        clearInfo: Boolean = true,
+        block: suspend () -> Unit,
+    ) {
+        errorMessage = null
+        if (clearInfo) infoMessage = null
+        scope.launchGuarded(
+            onBusy = { busy = it },
+            onError = { errorMessage = it.message ?: fallbackError },
+            block = block,
+        )
+    }
+
     fun runProbe(autoSelectFastest: Boolean = false) {
         if (probing) return
-        probing = true
         errorMessage = null
-        scope.launch {
-            try {
-                val results = AsmrOneClient.probeMirrors(graph.onlineHttp, candidateMirrors)
-                probes = results.associateBy { it.root.trimEnd('/') }
-                if (autoSelectFastest) {
-                    val best = results.firstOrNull { it.reachable }
-                    if (best == null) {
-                        errorMessage = "所有候选节点均不可达，请检查网络设置"
+        scope.launchGuarded(
+            onBusy = { probing = it },
+            onError = { errorMessage = it.message ?: "节点测速失败" },
+        ) {
+            val results = AsmrOneClient.probeMirrors(graph.onlineHttp, candidateMirrors)
+            probes = results.associateBy { it.root.trimEnd('/') }
+            if (autoSelectFastest) {
+                val best = results.firstOrNull { it.reachable }
+                if (best == null) {
+                    errorMessage = "所有候选节点均不可达，请检查网络设置"
+                } else {
+                    root = best.root
+                    val src = liveSource
+                    if (src != null && src.root.trimEnd('/') != best.root.trimEnd('/')) {
+                        val cleared = graph.library.switchAsmrMirror(src.id, best.root)
+                        infoMessage =
+                            if (cleared) "已切换至 ${best.host}（${best.latencyMs} ms），跨站点凭证已清除"
+                            else "已切换至最快节点 ${best.host}（${best.latencyMs} ms）"
+                        onChanged(src.id)
                     } else {
-                        root = best.root
-                        val src = liveSource
-                        if (src != null && src.root.trimEnd('/') != best.root.trimEnd('/')) {
-                            val cleared = graph.library.switchAsmrMirror(src.id, best.root)
-                            infoMessage =
-                                if (cleared) {
-                                    "已切换至 ${best.host}（${best.latencyMs} ms），跨站点凭证已清除"
-                                } else {
-                                    "已切换至最快节点 ${best.host}（${best.latencyMs} ms）"
-                                }
-                            onChanged(src.id)
-                        } else {
-                            infoMessage = "当前最快节点：${best.host}（${best.latencyMs} ms）"
-                        }
+                        infoMessage = "当前最快节点：${best.host}（${best.latencyMs} ms）"
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "节点测速失败"
-            } finally {
-                probing = false
             }
         }
     }
@@ -140,23 +134,13 @@ internal fun AsmrServerSheet(
     fun selectPresetMirror(preset: String) {
         haptics.tick()
         root = preset
-        errorMessage = null
         val src = liveSource ?: return
         if (src.root.trimEnd('/') == preset.trimEnd('/') || busy) return
-        busy = true
-        scope.launch {
-            try {
-                val cleared = graph.library.switchAsmrMirror(src.id, preset)
-                val host = preset.toHttpUrlOrNull()?.host ?: preset
-                infoMessage = if (cleared) "已切换至 $host，跨站点登录凭证已清除" else "已切换节点至 $host"
-                onChanged(src.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "切换节点失败"
-            } finally {
-                busy = false
-            }
+        runBusy("切换节点失败", clearInfo = false) {
+            val cleared = graph.library.switchAsmrMirror(src.id, preset)
+            val host = preset.toHttpUrlOrNull()?.host ?: preset
+            infoMessage = if (cleared) "已切换至 $host，跨站点登录凭证已清除" else "已切换节点至 $host"
+            onChanged(src.id)
         }
     }
 
@@ -178,10 +162,7 @@ internal fun AsmrServerSheet(
             )
 
             // 1. 节点切换与测速
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "服务器节点",
                     style = MaterialTheme.typography.labelLarge,
@@ -242,8 +223,7 @@ internal fun AsmrServerSheet(
                         label = {
                             Text(
                                 chipText,
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.labelMedium.tnum,
                                 color =
                                     when {
                                         probe != null && !probe.reachable ->
@@ -261,16 +241,8 @@ internal fun AsmrServerSheet(
 
             // 2. 账号登录与会话管理
             Text("ASMR.ONE 账号", style = MaterialTheme.typography.labelLarge, color = Muted)
-            if (liveSource != null && liveSource.secret.isNotBlank()) {
-                val cardShape = RoundedCornerShape(14.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(cardShape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+            if (liveSource != null && isLoggedIn) {
+                WhispCard(radius = 14.dp, padding = PaddingValues(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             WhispIcons.Outlined.AccountCircle,
@@ -300,21 +272,10 @@ internal fun AsmrServerSheet(
                         OutlinedButton(
                             enabled = !busy,
                             onClick = {
-                                busy = true
-                                errorMessage = null
-                                infoMessage = null
-                                scope.launch {
-                                    try {
-                                        val session = graph.library.verifyAsmrSession(liveSource.id)
-                                        infoMessage = "会话有效：${session.username.ifBlank { "已认证" }}"
-                                        onChanged(liveSource.id)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        errorMessage = e.message ?: "会话校验失败"
-                                    } finally {
-                                        busy = false
-                                    }
+                                runBusy("会话校验失败") {
+                                    val session = graph.library.verifyAsmrSession(liveSource.id)
+                                    infoMessage = "会话有效：${session.username.ifBlank { "已认证" }}"
+                                    onChanged(liveSource.id)
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -325,21 +286,10 @@ internal fun AsmrServerSheet(
                         OutlinedButton(
                             enabled = !busy,
                             onClick = {
-                                busy = true
-                                errorMessage = null
-                                infoMessage = null
-                                scope.launch {
-                                    try {
-                                        graph.library.logoutAsmrOne(liveSource.id)
-                                        infoMessage = "已退出当前账号"
-                                        onChanged(liveSource.id)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        errorMessage = e.message ?: "退出失败"
-                                    } finally {
-                                        busy = false
-                                    }
+                                runBusy("退出失败") {
+                                    graph.library.logoutAsmrOne(liveSource.id)
+                                    infoMessage = "已退出当前账号"
+                                    onChanged(liveSource.id)
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -350,57 +300,40 @@ internal fun AsmrServerSheet(
                     }
                 }
             } else {
-                OutlinedTextField(
+                WhispTextField(
                     value = accountInput,
                     onValueChange = { accountInput = it },
-                    label = { Text("账号 / 邮箱") },
-                    singleLine = true,
+                    label = "账号 / 邮箱",
                     enabled = !busy,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.fillMaxWidth().testTag("asmr-login-user"),
-                    shape = RoundedCornerShape(14.dp),
+                    keyboardType = KeyboardType.Email,
+                    modifier = Modifier.testTag("asmr-login-user"),
                 )
-                OutlinedTextField(
+                WhispTextField(
                     value = passwordInput,
                     onValueChange = { passwordInput = it },
-                    label = { Text("密码") },
-                    singleLine = true,
+                    label = "密码",
                     enabled = !busy,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth().testTag("asmr-login-pass"),
-                    shape = RoundedCornerShape(14.dp),
+                    password = true,
+                    modifier = Modifier.testTag("asmr-login-pass"),
                 )
                 Button(
                     enabled = !busy && accountInput.isNotBlank() && passwordInput.isNotEmpty(),
                     onClick = {
-                        busy = true
-                        errorMessage = null
-                        infoMessage = null
-                        scope.launch {
-                            try {
-                                val targetId =
-                                    liveSource?.id
-                                        ?: graph.library.addAsmrOne(name = name, root = root)
-                                activeSourceId = targetId
-                                val session =
-                                    graph.library.loginAsmrOne(
-                                        sourceId = targetId,
-                                        username = accountInput,
-                                        password = passwordInput,
-                                        rootOverride = root,
-                                    )
-                                passwordInput = ""
-                                infoMessage = "登录成功：${session.username}"
-                                onChanged(targetId)
-                                if (existing == null) onSaved(targetId)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                errorMessage = e.message ?: "登录失败"
-                            } finally {
-                                busy = false
-                            }
+                        runBusy("登录失败") {
+                            val targetId =
+                                liveSource?.id ?: graph.library.addAsmrOne(name = name, root = root)
+                            activeSourceId = targetId
+                            val session =
+                                graph.library.loginAsmrOne(
+                                    sourceId = targetId,
+                                    username = accountInput,
+                                    password = passwordInput,
+                                    rootOverride = root,
+                                )
+                            passwordInput = ""
+                            infoMessage = "登录成功：${session.username}"
+                            onChanged(targetId)
+                            if (existing == null) onSaved(targetId)
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(46.dp).testTag("asmr-login-submit"),
@@ -437,46 +370,27 @@ internal fun AsmrServerSheet(
 
             AnimatedVisibility(visible = showAdvanced) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("名称") },
-                        singleLine = true,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    OutlinedTextField(
+                    WhispTextField(name, { name = it }, label = "名称", enabled = !busy)
+                    WhispTextField(
                         value = root,
                         onValueChange = { root = it },
-                        label = { Text("API 地址（HTTPS）") },
-                        placeholder = { Text("https://api.asmr-200.com/") },
-                        singleLine = true,
+                        label = "API 地址（HTTPS）",
+                        placeholder = "https://api.asmr-200.com/",
                         enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
                     )
-                    OutlinedTextField(
+                    WhispTextField(
                         value = manualToken,
                         onValueChange = { manualToken = it },
-                        label = {
-                            Text(
-                                if (isLoggedIn) "手动覆盖令牌（留空保持现有，输入空格清除）"
-                                else "Bearer Token（私有 Kikoeru 可选）",
-                            )
-                        },
-                        singleLine = true,
+                        label =
+                            if (isLoggedIn) "手动覆盖令牌（留空保持现有，输入空格清除）"
+                            else "Bearer Token（私有 Kikoeru 可选）",
                         enabled = !busy,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        password = true,
                     )
                 }
             }
 
-            infoMessage?.let {
-                Text(it, color = Rose, style = MaterialTheme.typography.bodySmall)
-            }
+            infoMessage?.let { Text(it, color = Rose, style = MaterialTheme.typography.bodySmall) }
             errorMessage?.let {
                 Text(
                     it,
@@ -491,69 +405,44 @@ internal fun AsmrServerSheet(
                     root.trim().trimEnd('/') != liveSource.root.trimEnd('/') ||
                     manualToken.isNotEmpty()
 
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = close,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(if (liveSource == null) "取消" else "完成")
-                }
-                if (hasConfigChanges) {
-                    Button(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            errorMessage = null
-                            scope.launch {
-                                try {
-                                    val src = liveSource
-                                    val id =
-                                        if (src != null) {
-                                            val nextToken =
-                                                when {
-                                                    manualToken.isEmpty() -> null
-                                                    manualToken.isBlank() -> ""
-                                                    else -> manualToken.trim()
-                                                }
-                                            val cleared =
-                                                graph.library.updateAsmrOneConfig(
-                                                    src.id,
-                                                    name,
-                                                    root,
-                                                    nextToken,
-                                                )
-                                            if (cleared) {
-                                                graph.messages.tryEmit(
-                                                    "已切换至新站点，原登录凭证已自动清除",
-                                                )
+            WhispSheetFooter(
+                cancelLabel = if (liveSource == null) "取消" else "完成",
+                confirmLabel = if (hasConfigChanges) (if (busy) "保存中" else "保存配置") else null,
+                busy = busy,
+                onCancel = close,
+                onConfirm =
+                    if (hasConfigChanges) {
+                        {
+                            runBusy("保存失败", clearInfo = false) {
+                                val src = liveSource
+                                val id =
+                                    if (src != null) {
+                                        val nextToken =
+                                            when {
+                                                manualToken.isEmpty() -> null
+                                                manualToken.isBlank() -> ""
+                                                else -> manualToken.trim()
                                             }
-                                            src.id
-                                        } else {
-                                            graph.library.addAsmrOne(name, root, manualToken.trim())
+                                        if (
+                                            graph.library.updateAsmrOneConfig(
+                                                src.id,
+                                                name,
+                                                root,
+                                                nextToken,
+                                            )
+                                        ) {
+                                            graph.messages.tryEmit("已切换至新站点，原登录凭证已自动清除")
                                         }
-                                    onChanged(id)
-                                    onSaved(id)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    errorMessage = e.message ?: "保存失败"
-                                } finally {
-                                    busy = false
-                                }
+                                        src.id
+                                    } else {
+                                        graph.library.addAsmrOne(name, root, manualToken.trim())
+                                    }
+                                onChanged(id)
+                                onSaved(id)
                             }
-                        },
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(if (busy) "保存中" else "保存配置", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
+                        }
+                    } else null,
+            )
         }
     }
 }

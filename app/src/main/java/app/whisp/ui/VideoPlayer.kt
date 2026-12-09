@@ -5,11 +5,8 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.provider.Settings
+import android.view.Window
 import androidx.activity.compose.LocalActivity
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -123,6 +120,14 @@ internal fun VideoOutput(
     }
 }
 
+internal fun Window.setScreenBrightness(value: Float) {
+    val lp = attributes
+    if (lp.screenBrightness != value) {
+        lp.screenBrightness = value
+        attributes = lp
+    }
+}
+
 private enum class FullscreenDragMode {
     None,
     Seek,
@@ -174,11 +179,7 @@ internal fun FullScreenVideo(
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             if (window != null && originalBrightness != null) {
-                val lp = window.attributes
-                if (lp.screenBrightness != originalBrightness) {
-                    lp.screenBrightness = originalBrightness
-                    window.attributes = lp
-                }
+                window.setScreenBrightness(originalBrightness)
             }
             bars?.show(WindowInsetsCompat.Type.systemBars())
             if (oldBehavior != null) bars.systemBarsBehavior = oldBehavior
@@ -231,7 +232,6 @@ internal fun FullScreenVideo(
         }
         onPauseOrDispose { foreground = false }
     }
-    val reduced = LocalReducedMotion.current
     LaunchedEffect(controls, state.playing, interaction, foreground, scrubbing, locked) {
         if (controls && state.playing && foreground && !scrubbing && !locked) {
             delay(3500)
@@ -295,173 +295,151 @@ internal fun FullScreenVideo(
                     val slopPx = viewConfiguration.touchSlop
                     val audioManager =
                         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                    try {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            var mode = FullscreenDragMode.None
-                            val startPos = playback.currentPosition()
-                            var seekTarget = startPos
-                            val maxVol =
-                                audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
-                            var floatVol =
-                                audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toFloat()
-                                    ?: 0f
-                            val window = activity?.window
-                            var floatBrightness =
-                                window?.attributes?.screenBrightness?.takeIf { it >= 0f }
-                                    ?: runCatching {
-                                            Settings.System.getInt(
-                                                context.contentResolver,
-                                                Settings.System.SCREEN_BRIGHTNESS,
-                                            ) / 255f
-                                        }
-                                        .getOrDefault(0.5f)
-                            // Hold anywhere for 420 ms without dragging to engage temporary 2x
-                            // fast-forward.
-                            val speedHoldJob =
-                                if (active && currentState.playing) {
-                                    scope.launch {
-                                        delay(420L)
-                                        if (mode == FullscreenDragMode.None) {
-                                            mode = FullscreenDragMode.Speed2x
-                                            draggingHud = true
-                                            playback.setTemporarySpeed(2.0f)
-                                            haptics.tick()
-                                            hudText = "2.0x 倍速播放中"
-                                            hudSubText = "松手恢复原速"
-                                        }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var mode = FullscreenDragMode.None
+                        val startPos = playback.currentPosition()
+                        var seekTarget = startPos
+                        val maxVol =
+                            audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                        var floatVol =
+                            audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toFloat()
+                                ?: 0f
+                        val window = activity?.window
+                        var floatBrightness =
+                            window?.attributes?.screenBrightness?.takeIf { it >= 0f }
+                                ?: runCatching {
+                                        Settings.System.getInt(
+                                            context.contentResolver,
+                                            Settings.System.SCREEN_BRIGHTNESS,
+                                        ) / 255f
                                     }
-                                } else null
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change =
-                                        event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                            ?: break
-                                    if (!change.pressed) {
-                                        if (mode == FullscreenDragMode.Seek && active) {
-                                            playback.seek(seekTarget)
-                                        }
-                                        break
-                                    }
-                                    val delta = change.positionChange()
-                                    totalDx += delta.x
-                                    totalDy += delta.y
-                                    if (
-                                        mode == FullscreenDragMode.None &&
-                                            (abs(totalDx) > slopPx || abs(totalDy) > slopPx)
-                                    ) {
-                                        speedHoldJob?.cancel()
-                                    }
+                                    .getOrDefault(0.5f)
+                        // Hold anywhere for 420 ms without dragging to engage temporary 2x
+                        // fast-forward.
+                        val speedHoldJob =
+                            if (active && currentState.playing) {
+                                scope.launch {
+                                    delay(420L)
                                     if (mode == FullscreenDragMode.None) {
-                                        if (
-                                            abs(totalDx) > slopPx &&
-                                                abs(totalDx) > abs(totalDy) * 1.2f
-                                        ) {
-                                            if (active && state.durationMs > 0L) {
-                                                mode = FullscreenDragMode.Seek
-                                                draggingHud = true
-                                                haptics.tick()
-                                            }
-                                        } else if (
-                                            abs(totalDy) > slopPx &&
-                                                abs(totalDy) > abs(totalDx) * 1.2f
-                                        ) {
-                                            mode =
-                                                if (down.position.x < size.width / 2f)
-                                                    FullscreenDragMode.Brightness
-                                                else FullscreenDragMode.Volume
+                                        mode = FullscreenDragMode.Speed2x
+                                        draggingHud = true
+                                        playback.setTemporarySpeed(2.0f)
+                                        haptics.tick()
+                                        hudText = "2.0x 倍速播放中"
+                                        hudSubText = "松手恢复原速"
+                                    }
+                                }
+                            } else null
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change =
+                                    event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                if (!change.pressed) {
+                                    if (mode == FullscreenDragMode.Seek && active) {
+                                        playback.seek(seekTarget)
+                                    }
+                                    break
+                                }
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (
+                                    mode == FullscreenDragMode.None &&
+                                        (abs(totalDx) > slopPx || abs(totalDy) > slopPx)
+                                ) {
+                                    speedHoldJob?.cancel()
+                                }
+                                if (mode == FullscreenDragMode.None) {
+                                    if (
+                                        abs(totalDx) > slopPx && abs(totalDx) > abs(totalDy) * 1.2f
+                                    ) {
+                                        if (active && state.durationMs > 0L) {
+                                            mode = FullscreenDragMode.Seek
                                             draggingHud = true
+                                            haptics.tick()
                                         }
+                                    } else if (
+                                        abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx) * 1.2f
+                                    ) {
+                                        mode =
+                                            if (down.position.x < size.width / 2f)
+                                                FullscreenDragMode.Brightness
+                                            else FullscreenDragMode.Volume
+                                        draggingHud = true
                                     }
-                                    when (mode) {
-                                        FullscreenDragMode.Seek -> {
-                                            change.consume()
-                                            val spanMs =
-                                                minOf(state.durationMs, 180_000L)
-                                                    .coerceAtLeast(30_000L)
-                                            val shift =
-                                                ((totalDx /
-                                                        size.width.toFloat().coerceAtLeast(1f)) *
-                                                        spanMs)
-                                                    .toLong()
-                                            seekTarget =
-                                                (startPos + shift).coerceIn(0L, state.durationMs)
-                                            val diffSec = ((seekTarget - startPos) / 1000L).toInt()
-                                            val sign = if (diffSec >= 0) "+" else "−"
-                                            hudText =
-                                                "${clock(seekTarget)} (${sign}${abs(diffSec)}s)"
-                                            hudSubText =
-                                                latestPreviewCaption?.invoke(seekTarget)?.takeIf {
-                                                    it.isNotBlank()
-                                                }
-                                        }
-                                        FullscreenDragMode.Brightness -> {
-                                            change.consume()
-                                            val step =
-                                                -delta.y / (size.height * 0.65f).coerceAtLeast(1f)
-                                            floatBrightness =
-                                                (floatBrightness + step).coerceIn(0.02f, 1f)
-                                            window?.let { win ->
-                                                val lp = win.attributes
-                                                lp.screenBrightness = floatBrightness
-                                                win.attributes = lp
+                                }
+                                when (mode) {
+                                    FullscreenDragMode.Seek -> {
+                                        change.consume()
+                                        val spanMs =
+                                            minOf(state.durationMs, 180_000L).coerceAtLeast(30_000L)
+                                        val shift =
+                                            ((totalDx / size.width.toFloat().coerceAtLeast(1f)) *
+                                                    spanMs)
+                                                .toLong()
+                                        seekTarget =
+                                            (startPos + shift).coerceIn(0L, state.durationMs)
+                                        val diffSec = ((seekTarget - startPos) / 1000L).toInt()
+                                        val sign = if (diffSec >= 0) "+" else "−"
+                                        hudText = "${clock(seekTarget)} ($sign${abs(diffSec)}s)"
+                                        hudSubText =
+                                            latestPreviewCaption?.invoke(seekTarget)?.takeIf {
+                                                it.isNotBlank()
                                             }
-                                            hudText = "亮度 ${(floatBrightness * 100).roundToInt()}%"
-                                            hudSubText = null
-                                        }
-                                        FullscreenDragMode.Volume -> {
-                                            change.consume()
-                                            val step =
-                                                (-delta.y /
-                                                    (size.height * 0.65f).coerceAtLeast(1f)) *
-                                                    maxVol
-                                            floatVol =
-                                                (floatVol + step).coerceIn(0f, maxVol.toFloat())
-                                            val nextVol = floatVol.roundToInt()
-                                            audioManager?.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                nextVol,
-                                                0,
-                                            )
-                                            val pct =
-                                                if (maxVol > 0) (nextVol * 100 / maxVol) else 0
-                                            hudText = "音量 $pct%"
-                                            hudSubText = null
-                                        }
-                                        FullscreenDragMode.Speed2x -> {
-                                            change.consume()
-                                        }
-                                        FullscreenDragMode.None -> Unit
                                     }
-                                }
-                            } finally {
-                                speedHoldJob?.cancel()
-                                if (mode == FullscreenDragMode.Speed2x) {
-                                    playback.restoreConfiguredSpeed()
-                                }
-                                if (draggingHud) {
-                                    draggingHud = false
-                                    hudToken++
+                                    FullscreenDragMode.Brightness -> {
+                                        change.consume()
+                                        val step =
+                                            -delta.y / (size.height * 0.65f).coerceAtLeast(1f)
+                                        floatBrightness =
+                                            (floatBrightness + step).coerceIn(0.02f, 1f)
+                                        window?.setScreenBrightness(floatBrightness)
+                                        hudText = "亮度 ${(floatBrightness * 100).roundToInt()}%"
+                                        hudSubText = null
+                                    }
+                                    FullscreenDragMode.Volume -> {
+                                        change.consume()
+                                        val step =
+                                            (-delta.y / (size.height * 0.65f).coerceAtLeast(1f)) *
+                                                maxVol
+                                        floatVol = (floatVol + step).coerceIn(0f, maxVol.toFloat())
+                                        val nextVol = floatVol.roundToInt()
+                                        audioManager?.setStreamVolume(
+                                            AudioManager.STREAM_MUSIC,
+                                            nextVol,
+                                            0,
+                                        )
+                                        val pct = if (maxVol > 0) (nextVol * 100 / maxVol) else 0
+                                        hudText = "音量 $pct%"
+                                        hudSubText = null
+                                    }
+                                    FullscreenDragMode.Speed2x -> change.consume()
+                                    FullscreenDragMode.None -> Unit
                                 }
                             }
-                        }
-                    } finally {
-                        if (draggingHud) {
-                            draggingHud = false
-                            hudToken++
+                        } finally {
+                            speedHoldJob?.cancel()
+                            if (mode == FullscreenDragMode.Speed2x)
+                                playback.restoreConfiguredSpeed()
+                            if (draggingHud) {
+                                draggingHud = false
+                                hudToken++
+                            }
                         }
                     }
                 },
         )
-        AnimatedVisibility(
+        WhispFadeVisibility(
             visible = hudText != null,
             modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(tween(if (reduced) 0 else 100)),
-            exit = fadeOut(tween(if (reduced) 0 else 150)),
+            enterMs = 100,
+            exitMs = 150,
         ) {
             Column(
                 Modifier.widthIn(max = 300.dp)
@@ -474,7 +452,7 @@ internal fun FullScreenVideo(
             ) {
                 Text(
                     hudText.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium.merge(TabularNumeralStyle),
+                    style = MaterialTheme.typography.titleMedium.tnum,
                     color = Cream,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -492,11 +470,11 @@ internal fun FullScreenVideo(
                     }
             }
         }
-        AnimatedVisibility(
+        WhispFadeVisibility(
             visible = locked && showUnlockHint,
             modifier = Modifier.align(Alignment.CenterStart).displayCutoutPadding().padding(20.dp),
-            enter = fadeIn(tween(if (reduced) 0 else 140)),
-            exit = fadeOut(tween(if (reduced) 0 else 140)),
+            enterMs = 140,
+            exitMs = 140,
         ) {
             val pillShape = RoundedCornerShape(999.dp)
             Row(
@@ -518,11 +496,11 @@ internal fun FullScreenVideo(
                 Text("点击解锁", style = MaterialTheme.typography.labelLarge, color = Cream)
             }
         }
-        AnimatedVisibility(
-            !locked && (controls || !state.playing),
-            Modifier.align(Alignment.TopCenter),
-            enter = fadeIn(tween(if (reduced) 0 else 140)),
-            exit = fadeOut(tween(if (reduced) 0 else 140)),
+        WhispFadeVisibility(
+            visible = !locked && (controls || !state.playing),
+            modifier = Modifier.align(Alignment.TopCenter),
+            enterMs = 140,
+            exitMs = 140,
         ) {
             Row(
                 Modifier.fillMaxWidth()
@@ -603,10 +581,10 @@ internal fun FullScreenVideo(
                     }
                 }
             }
-            AnimatedVisibility(
-                !locked && (controls || !state.playing),
-                enter = fadeIn(tween(if (reduced) 0 else 140)),
-                exit = fadeOut(tween(if (reduced) 0 else 140)),
+            WhispFadeVisibility(
+                visible = !locked && (controls || !state.playing),
+                enterMs = 140,
+                exitMs = 140,
             ) {
                 Column(
                     Modifier.fillMaxWidth()
@@ -656,8 +634,7 @@ internal fun FullScreenVideo(
                         ) {
                             Text(
                                 formatSpeedLabel(state.speed),
-                                style =
-                                    MaterialTheme.typography.labelMedium.merge(TabularNumeralStyle),
+                                style = MaterialTheme.typography.labelMedium.tnum,
                                 color = if (abs(state.speed - 1f) > 0.01f) Rose else Cream,
                             )
                         }
@@ -674,19 +651,14 @@ internal fun FullScreenVideo(
                                 playback.previous()
                                 interaction++
                             }
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).clickable(enabled = active) {
-                                    haptics.tick()
-                                    playback.skip(-skipSeconds * 1000L)
-                                    interaction++
-                                },
-                                contentAlignment = Alignment.Center,
+                            SkipActionButton(
+                                skipSeconds,
+                                forward = false,
+                                enabled = active,
+                                size = 44.dp,
                             ) {
-                                SkipSecondsIcon(
-                                    seconds = skipSeconds,
-                                    forward = false,
-                                    tint = if (active) Cream else Cream.copy(alpha = 0.35f),
-                                )
+                                playback.skip(-skipSeconds * 1000L)
+                                interaction++
                             }
                             FilledIconButton(
                                 onClick = {
@@ -710,19 +682,14 @@ internal fun FullScreenVideo(
                                     modifier = Modifier.size(26.dp),
                                 )
                             }
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).clickable(enabled = active) {
-                                    haptics.tick()
-                                    playback.skip(skipSeconds * 1000L)
-                                    interaction++
-                                },
-                                contentAlignment = Alignment.Center,
+                            SkipActionButton(
+                                skipSeconds,
+                                forward = true,
+                                enabled = active,
+                                size = 44.dp,
                             ) {
-                                SkipSecondsIcon(
-                                    seconds = skipSeconds,
-                                    forward = true,
-                                    tint = if (active) Cream else Cream.copy(alpha = 0.35f),
-                                )
+                                playback.skip(skipSeconds * 1000L)
+                                interaction++
                             }
                             IconAction(
                                 WhispIcons.Outlined.SkipNext,
