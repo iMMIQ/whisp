@@ -22,6 +22,7 @@ class LibraryMigrationIntegrationTest {
         context.deleteDatabase(name)
         val database =
             Room.databaseBuilder(context, LibraryDatabase::class.java, name)
+                .addMigrations(LibraryDatabase.MIGRATION_1_2)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         try {
@@ -62,7 +63,7 @@ class LibraryMigrationIntegrationTest {
             dao.upsertTrackPosition("t1", 10_000L, 123L)
             dao.upsertTrackSubtitleOffset("t1", 500L, 124L)
 
-            assertEquals(1, database.openHelper.readableDatabase.version)
+            assertEquals(2, database.openHelper.readableDatabase.version)
             assertEquals(listOf("w1"), dao.searchWorkIdsFts("whisper*"))
             val summary = dao.observeWorkProgressSummaries().first().single()
             assertEquals(0.25f, summary.fraction()!!, 0.001f)

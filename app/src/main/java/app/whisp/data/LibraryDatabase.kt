@@ -3,6 +3,8 @@ package app.whisp.data
 
 import androidx.paging.PagingSource
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -545,9 +547,90 @@ interface LibraryDao {
             PlaylistEntity::class,
             PlaylistItemEntity::class,
         ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
+
+    companion object {
+        /**
+         * Idempotent migration from v1 (both v0.5.0-rc.6 and fresh v0.5.0-rc.7 installs) to v2:
+         * adds work search/tag/volume columns, rebuilds works_fts with updated columns/separators,
+         * and creates playlists / playlist_items tables without losing existing user data.
+         */
+        val MIGRATION_1_2: Migration =
+            object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    val existingColumns = buildSet {
+                        db.query("PRAGMA table_info(`works`)").use { cursor ->
+                            val nameIdx = cursor.getColumnIndex("name")
+                            while (cursor.moveToNext()) {
+                                if (nameIdx >= 0) add(cursor.getString(nameIdx))
+                            }
+                        }
+                    }
+                    if ("searchMetadata" !in existingColumns) {
+                        db.execSQL(
+                            "ALTER TABLE `works` ADD COLUMN `searchMetadata` TEXT NOT NULL DEFAULT ''",
+                        )
+                    }
+                    if ("userTags" !in existingColumns) {
+                        db.execSQL(
+                            "ALTER TABLE `works` ADD COLUMN `userTags` TEXT NOT NULL DEFAULT ''",
+                        )
+                    }
+                    if ("volumeOffsetDb" !in existingColumns) {
+                        db.execSQL(
+                            "ALTER TABLE `works` ADD COLUMN `volumeOffsetDb` REAL NOT NULL DEFAULT 0.0",
+                        )
+                    }
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_works_rj` ON `works` (`rj`)")
+                    db.execSQL(
+                        "DROP TRIGGER IF EXISTS `room_fts_content_sync_works_fts_BEFORE_UPDATE`",
+                    )
+                    db.execSQL(
+                        "DROP TRIGGER IF EXISTS `room_fts_content_sync_works_fts_BEFORE_DELETE`",
+                    )
+                    db.execSQL(
+                        "DROP TRIGGER IF EXISTS `room_fts_content_sync_works_fts_AFTER_UPDATE`",
+                    )
+                    db.execSQL(
+                        "DROP TRIGGER IF EXISTS `room_fts_content_sync_works_fts_AFTER_INSERT`",
+                    )
+                    db.execSQL("DROP TABLE IF EXISTS `works_fts`")
+                    db.execSQL(
+                        "CREATE VIRTUAL TABLE IF NOT EXISTS `works_fts` USING FTS4(`title` TEXT NOT NULL, `rj` TEXT, `artist` TEXT NOT NULL, `originalTitle` TEXT NOT NULL, `searchMetadata` TEXT NOT NULL, `userTags` TEXT NOT NULL, tokenize=unicode61 `separators=_-./()[]【】「」『』,，、`, content=`works`)",
+                    )
+                    db.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_works_fts_BEFORE_UPDATE BEFORE UPDATE ON `works` BEGIN DELETE FROM `works_fts` WHERE `docid`=OLD.`rowid`; END",
+                    )
+                    db.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_works_fts_BEFORE_DELETE BEFORE DELETE ON `works` BEGIN DELETE FROM `works_fts` WHERE `docid`=OLD.`rowid`; END",
+                    )
+                    db.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_works_fts_AFTER_UPDATE AFTER UPDATE ON `works` BEGIN INSERT INTO `works_fts`(`docid`, `title`, `rj`, `artist`, `originalTitle`, `searchMetadata`, `userTags`) VALUES (NEW.`rowid`, NEW.`title`, NEW.`rj`, NEW.`artist`, NEW.`originalTitle`, NEW.`searchMetadata`, NEW.`userTags`); END",
+                    )
+                    db.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_works_fts_AFTER_INSERT AFTER INSERT ON `works` BEGIN INSERT INTO `works_fts`(`docid`, `title`, `rj`, `artist`, `originalTitle`, `searchMetadata`, `userTags`) VALUES (NEW.`rowid`, NEW.`title`, NEW.`rj`, NEW.`artist`, NEW.`originalTitle`, NEW.`searchMetadata`, NEW.`userTags`); END",
+                    )
+                    db.execSQL("INSERT INTO `works_fts`(`works_fts`) VALUES('rebuild')")
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `playlists` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                    )
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `playlist_items` (`id` TEXT NOT NULL, `playlistId` TEXT NOT NULL, `workId` TEXT NOT NULL, `trackId` TEXT NOT NULL, `position` INTEGER NOT NULL, `startMs` INTEGER, `endMs` INTEGER, `label` TEXT, `addedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`playlistId`) REFERENCES `playlists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`workId`) REFERENCES `works`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`trackId`) REFERENCES `tracks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_playlist_items_playlistId_position` ON `playlist_items` (`playlistId`, `position`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_playlist_items_workId` ON `playlist_items` (`workId`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_playlist_items_trackId` ON `playlist_items` (`trackId`)",
+                    )
+                }
+            }
+    }
 }

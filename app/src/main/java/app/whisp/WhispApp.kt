@@ -29,6 +29,7 @@ class AppGraph(val context: Context) {
 
     val database: LibraryDatabase =
         Room.databaseBuilder(context, LibraryDatabase::class.java, "whisp.db")
+            .addMigrations(LibraryDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 
