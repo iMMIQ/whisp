@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.playback
+
+import androidx.media3.common.util.UnstableApi
+import app.whisp.data.BookmarkEntity
+import app.whisp.data.LibraryStore
+import app.whisp.data.SettingsStore
+import app.whisp.data.SubtitleTimeline
+import app.whisp.ui.clock
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** A-B loop editing, sleep timer commands, anchor jump, and quick-bookmark capture. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PlaybackLoopControls(
+    private val scope: CoroutineScope,
+    private val library: LibraryStore,
+    private val settings: SettingsStore,
+    private val messages: MutableSharedFlow<String>,
+    private val coordinator: PlaybackCoordinator,
+) {
+    fun startSleepTimerFromSystem(minutes: Int) {
+        scope.launch {
+            runCatching { coordinator.ensurePlayer() }
+            coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
+        }
+    }
+
+    fun quickBookmarkCurrent() {
+        val player = coordinator.activePlayer ?: return
+        val item = player.currentMediaItem ?: return
+        val trackId = item.mediaId
+        val workId = item.mediaMetadata.extras?.getString("workId") ?: return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val cues = coordinator.subtitles.cues.value
+        val offsetMs = library.subtitleOffsetFor(trackId)
+        val cueIndex = SubtitleTimeline.anchor(cues, (pos - offsetMs).coerceAtLeast(0L))
+        val title =
+            cues.getOrNull(cueIndex)?.text?.takeIf { it.isNotBlank() }
+                ?: item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+                ?: clock(pos)
+        scope.launch {
+            library.saveBookmark(
+                BookmarkEntity(
+                    id = UUID.randomUUID().toString(),
+                    workId = workId,
+                    trackId = trackId,
+                    positionMs = pos,
+                    title = title,
+                ),
+            )
+            messages.tryEmit("已保存片段 · ${clock(pos)}")
+        }
+    }
+
+    fun jumpToTimerStartAnchor() {
+        val anchor =
+            coordinator.activeTimer?.lastStartAnchor
+                ?: settings.sleepStartAnchor.value?.let {
+                    TimerStartAnchor(it.trackId, it.positionMs, it.workId)
+                }
+                ?: return
+        val player = coordinator.activePlayer
+        val index = player?.let { coordinator.indexOfTrack(it, anchor.trackId) }
+        if (player != null && index != null) {
+            player.seekTo(index, anchor.positionMs)
+            coordinator.activeTimer?.clearStartAnchor()
+            scope.launch { settings.saveSleepStartAnchor(null) }
+        } else if (anchor.workId.isNotBlank()) {
+            scope.launch {
+                val detail = withContext(Dispatchers.IO) { library.workDetails(anchor.workId) }
+                if (detail != null) {
+                    coordinator.activeTimer?.clearStartAnchor()
+                    settings.saveSleepStartAnchor(null)
+                    coordinator.playWork(detail, anchor.trackId, startPosition = anchor.positionMs)
+                } else {
+                    messages.tryEmit("原作品已移除，无法回到定时起点")
+                }
+            }
+        }
+    }
+
+    fun setTimer(minutes: Int) {
+        coordinator.activeTimer?.setMinutes(minutes)
+    }
+
+    fun extendTimer(deltaMinutes: Int) {
+        coordinator.activeTimer?.extendMinutes(deltaMinutes)
+    }
+
+    fun setStopAfterTrack(enabled: Boolean) {
+        coordinator.activeTimer?.setStopAfterTrack(enabled)
+    }
+
+    fun setLoop(start: Long, end: Long) {
+        coordinator.loopDraftStart.value = -1L
+        coordinator.activeLoop?.set(start, end)
+    }
+
+    fun setLoopDraftStart(positionMs: Long) {
+        val player = coordinator.activePlayer ?: return
+        if (player.currentMediaItem == null) return
+        val duration = player.duration.takeIf { it > 0 }
+        val clamped =
+            if (duration != null) positionMs.coerceIn(0L, duration)
+            else positionMs.coerceAtLeast(0L)
+        coordinator.activeLoop?.clear()
+        coordinator.loopDraftStart.value = clamped
+    }
+
+    fun adjustLoop(deltaStartMs: Long = 0L, deltaEndMs: Long = 0L, preview: Boolean = false) {
+        val loop = coordinator.activeLoop ?: return
+        val player = coordinator.activePlayer ?: return
+        val duration = player.duration.takeIf { it > 0L }
+        if (loop.active) {
+            val minSpan = 500L
+            val maxEnd = duration ?: Long.MAX_VALUE
+            var nextStart = loop.startMs
+            var nextEnd = loop.endMs.coerceAtMost(maxEnd)
+            if (deltaStartMs != 0L) {
+                val upperStart = (nextEnd - minSpan).coerceAtLeast(0L)
+                nextStart = (loop.startMs + deltaStartMs).coerceIn(0L, upperStart)
+            }
+            if (deltaEndMs != 0L) {
+                val lowerEnd = (nextStart + minSpan).coerceAtMost(maxEnd)
+                nextEnd = (loop.endMs + deltaEndMs).coerceIn(lowerEnd, maxEnd)
+            }
+            if (nextEnd - nextStart >= minSpan) {
+                loop.set(nextStart, nextEnd)
+                if (preview) {
+                    val previewTarget =
+                        if (deltaEndMs != 0L && deltaStartMs == 0L) {
+                            (nextEnd - 1_500L).coerceAtLeast(nextStart)
+                        } else {
+                            nextStart
+                        }
+                    player.seekTo(previewTarget)
+                }
+            }
+        } else if (coordinator.loopDraftStart.value >= 0L && deltaStartMs != 0L) {
+            val upper = duration ?: Long.MAX_VALUE
+            val next = (coordinator.loopDraftStart.value + deltaStartMs).coerceIn(0L, upper)
+            coordinator.loopDraftStart.value = next
+            if (preview) player.seekTo(next)
+        }
+    }
+
+    fun restoreLastClearedLoop() {
+        val prev = coordinator.activeLoop?.lastClearedBySeek ?: return
+        val player = coordinator.activePlayer ?: return
+        coordinator.activeLoop?.set(prev.startMs, prev.endMs)
+        player.seekTo(prev.startMs)
+    }
+
+    fun dismissClearedLoop() {
+        coordinator.activeLoop?.dismissClearedHistory()
+        coordinator.lastClearedLoop.value = null
+    }
+
+    fun markLoopStart() {
+        val player = coordinator.activePlayer ?: return
+        if (player.currentMediaItem == null) return
+        coordinator.loopDraftStart.value = player.currentPosition.coerceAtLeast(0L)
+    }
+
+    fun markLoopEnd(): Boolean {
+        val player = coordinator.activePlayer ?: return false
+        val start = coordinator.loopDraftStart.value
+        val end = player.currentPosition.coerceAtLeast(0L)
+        if (start < 0L || end - start < 500L) {
+            coordinator.reportError("循环区间需至少 0.5 秒")
+            return false
+        }
+        coordinator.loopDraftStart.value = -1L
+        coordinator.activeLoop?.set(start, end)
+        return true
+    }
+
+    fun clearLoop() {
+        coordinator.loopDraftStart.value = -1L
+        coordinator.activeLoop?.clear()
+    }
+}

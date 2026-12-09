@@ -1,49 +1,31 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import android.content.Intent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
 import app.whisp.AppGraph
-import app.whisp.R
 import app.whisp.data.*
-import java.util.Locale
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
-
-private data class WorkDownloadSummary(
-    val offline: Boolean,
-    val downloading: Boolean,
-    val paused: Boolean,
-    val progress: Float,
-)
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 sealed interface WorkDetailTarget {
     data class Library(val workId: String) : WorkDetailTarget
@@ -141,88 +123,20 @@ internal fun WorkDetailScreen(
             }
 
     if (effectiveDetail == null) {
-        Box(
-            Modifier.fillMaxSize()
-                .statusBarsPadding()
-                .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.align(Alignment.TopStart).padding(8.dp)) {
-                IconAction(
-                    WhispIcons.AutoMirrored.Outlined.ArrowBack,
-                    if (isPreview) "返回检索" else stringResource(R.string.action_back_library),
-                    action = back,
-                )
-            }
-            when {
-                officialPlayerWorkno != null ->
-                    WhispEmptyState(
-                        icon = WhispIcons.AutoMirrored.Outlined.OpenInNew,
-                        title = "使用官方播放器",
-                        subtitle = "该作品可在 DLsite Play 中播放。",
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                if (graph.playback.state.value.playWhenReady) {
-                                    graph.playback.togglePlay()
-                                }
-                                runCatching {
-                                    graph.context.startActivity(
-                                        Intent(
-                                                Intent.ACTION_VIEW,
-                                                "https://play.dlsite.com/work/${officialPlayerWorkno}"
-                                                    .toUri(),
-                                            )
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }
-                                    .onFailure { graph.messages.tryEmit("未找到可打开链接的应用") }
-                            },
-                        ) {
-                            Text("打开 DLsite Play")
-                        }
-                    }
-                previewLoading ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(color = Rose)
-                        Text(
-                            if (isDlsiteOwned) "正在读取曲目目录" else "正在加载作品",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Muted,
-                        )
-                    }
-                previewError != null ->
-                    WhispEmptyState(
-                        icon =
-                            if (previewAuthRequired) WhispIcons.Outlined.AccountCircle
-                            else WhispIcons.Outlined.CloudOff,
-                        title = if (previewAuthRequired) "需要重新登录" else "加载失败",
-                        subtitle = previewError,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilledTonalButton(onClick = { previewReload++ }) { Text("重试") }
-                            if (target is WorkDetailTarget.AsmrPreview) {
-                                OutlinedButton(onClick = { showPreviewServerSheet = true }) {
-                                    Text(if (previewAuthRequired) "重新登录" else "切换节点")
-                                }
-                            }
-                        }
-                    }
-            }
-        }
-        if (showPreviewServerSheet && target is WorkDetailTarget.AsmrPreview) {
-            val previewSource = sourceList.firstOrNull { it.id == target.sourceId }
-            AsmrServerSheet(
-                graph = graph,
-                existing = previewSource,
-                onChanged = { previewReload++ },
-                onSaved = { showPreviewServerSheet = false },
-                onDismiss = { showPreviewServerSheet = false },
-            )
-        }
+        DetailLoadingState(
+            graph = graph,
+            target = target,
+            sourceList = sourceList,
+            officialPlayerWorkno = officialPlayerWorkno,
+            previewLoading = previewLoading,
+            previewError = previewError,
+            previewAuthRequired = previewAuthRequired,
+            showPreviewServerSheet = showPreviewServerSheet,
+            onRetry = { previewReload++ },
+            onOpenServerSheet = { showPreviewServerSheet = true },
+            onDismissServerSheet = { showPreviewServerSheet = false },
+            back = back,
+        )
         return
     }
 
@@ -330,7 +244,6 @@ internal fun WorkDetailScreen(
                         (detail.tracks.size * 100f)
             WorkDownloadSummary(complete, active, paused, pct.coerceIn(0f, 1f))
         }
-    val (offline, downloading, downloadPaused, downloadProgress) = downloadSummary
 
     val sections =
         remember(detail.tracks, settings.editionPreference) {
@@ -432,335 +345,54 @@ internal fun WorkDetailScreen(
                     .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
         ) {
             item(key = "detail-header") {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = 260.dp, max = 420.dp)
-                        .aspectRatio(1.16f)
-                        .background(MaterialTheme.colorScheme.surface),
-                ) {
-                    Artwork(
-                        image = coverImage,
-                        description = detail.work.title,
-                        modifier = Modifier.matchParentSize(),
-                        sharedKey = detail.work.id,
-                    )
-                    Box(
-                        Modifier.matchParentSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to bg.copy(alpha = .50f),
-                                    0.28f to Color.Transparent,
-                                    0.54f to bg.copy(alpha = .52f),
-                                    0.84f to bg.copy(alpha = .94f),
-                                    1.0f to bg,
-                                ),
-                            ),
-                    )
-                    CompositionLocalProvider(LocalCoverControls provides true) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            IconAction(
-                                WhispIcons.AutoMirrored.Outlined.ArrowBack,
-                                if (isPreview) "返回检索"
-                                else stringResource(R.string.action_back_library),
-                                action = back,
-                            )
-                            if (inLibrary) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    IconAction(
-                                        if (detail.work.favorite) WhispIcons.Filled.Favorite
-                                        else WhispIcons.Outlined.FavoriteBorder,
-                                        stringResource(R.string.action_favorite),
-                                        if (detail.work.favorite) Rose else Cream,
-                                        enabled = true,
-                                        feedback = true,
-                                    ) {
-                                        scope.launch {
-                                            graph.library.toggleFavorite(detail.work.id)
-                                        }
-                                    }
-                                    Box(contentAlignment = Alignment.Center) {
-                                        IconAction(
-                                            when {
-                                                offline -> WhispIcons.Outlined.DownloadDone
-                                                downloadPaused ->
-                                                    WhispIcons.Outlined.PauseCircleOutline
-                                                else -> WhispIcons.Outlined.Download
-                                            },
-                                            stringResource(R.string.action_download),
-                                            if (offline || downloading || downloadPaused) Rose
-                                            else Cream,
-                                            haptic = HapticKind.Tick,
-                                        ) {
-                                            if (offline || downloading || downloadPaused) {
-                                                downloadManage = true
-                                            } else if (sections.size > 1) {
-                                                downloadSectionPicker = true
-                                            } else {
-                                                runMessageAction("已开始离线下载", "下载失败") {
-                                                    graph.offline.downloadWork(detail.work.id)
-                                                }
-                                            }
-                                        }
-                                        if (downloading) {
-                                            CircularProgressIndicator(
-                                                progress = {
-                                                    downloadProgress.coerceAtLeast(0.08f)
-                                                },
-                                                modifier = Modifier.size(34.dp),
-                                                color = Rose,
-                                                trackColor = Rose.copy(alpha = 0.22f),
-                                                strokeWidth = 2.dp,
-                                            )
-                                        }
-                                    }
-                                    IconAction(
-                                        WhispIcons.Outlined.MoreHoriz,
-                                        stringResource(R.string.action_work_info),
-                                        haptic = HapticKind.Tick,
-                                    ) {
-                                        information = true
-                                    }
-                                }
+                DetailHeader(
+                    detail = detail,
+                    target = target,
+                    inLibrary = inLibrary,
+                    coverImage = coverImage,
+                    downloadSummary = downloadSummary,
+                    totalDurationMs = totalDurationMs,
+                    official = official,
+                    asmrSourceForReview = asmrSourceForReview,
+                    asmrNumericWorkId = asmrNumericWorkId,
+                    asmrReviewState = asmrReviewState,
+                    siblingWorks = siblingWorks,
+                    sourceList = sourceList,
+                    resume = resume,
+                    finished = finished,
+                    savingPreview = savingPreview,
+                    back = back,
+                    onToggleFavorite = {
+                        scope.launch { graph.library.toggleFavorite(detail.work.id) }
+                    },
+                    onDownloadClick = {
+                        val (offline, downloading, downloadPaused) = downloadSummary
+                        if (offline || downloading || downloadPaused) {
+                            downloadManage = true
+                        } else if (sections.size > 1) {
+                            downloadSectionPicker = true
+                        } else {
+                            runMessageAction("已开始离线下载", "下载失败") {
+                                graph.offline.downloadWork(detail.work.id)
                             }
                         }
-                    }
-                    Column(
-                        Modifier.align(Alignment.BottomStart)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                    ) {
-                        Text(
-                            detail.work.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = Cream,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (detail.work.artist.isNotBlank()) {
-                            Text(
-                                detail.work.artist,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Cream.copy(alpha = 0.80f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 6.dp),
-                            )
-                        }
-                    }
-                }
-                val metaParts =
-                    remember(
-                        detail.tracks.size,
-                        totalDurationMs,
-                        detail.work.rj,
-                        official.details,
-                    ) {
-                        buildList {
-                            if (detail.tracks.isNotEmpty()) add("${detail.tracks.size} 曲")
-                            if (totalDurationMs > 0L) add(clock(totalDurationMs))
-                            detail.work.rj?.let { add(it) }
-                            official.details?.statistics?.rating?.let {
-                                add("★ " + String.format(Locale.ROOT, "%.2f", it))
-                            }
-                        }
-                    }
-                if (metaParts.isNotEmpty()) {
-                    Text(
-                        metaParts.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall.tnum,
-                        color = Muted,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
-                    )
-                }
-                OfficialCircle(official.details, filter)
-                if (asmrSourceForReview != null && asmrNumericWorkId != null) {
-                    val asmrLoggedIn = asmrSourceForReview.secret.isNotBlank()
-                    val reviewSummary =
-                        remember(asmrReviewState) {
-                            asmrReviewState
-                                ?.let { rev ->
-                                    buildList {
-                                            rev.progressLabel?.let(::add)
-                                            rev.rating?.let { add("${it}星") }
-                                        }
-                                        .joinToString(" · ")
-                                        .ifBlank { if (rev.reviewText.isNotBlank()) "已写评价" else "" }
-                                }
-                                .orEmpty()
-                        }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (asmrLoggedIn) {
-                            FilterChip(
-                                selected = reviewSummary.isNotBlank(),
-                                onClick = { showAsmrReviewSheet = true },
-                                leadingIcon = {
-                                    Icon(
-                                        WhispIcons.Outlined.Bookmarks,
-                                        null,
-                                        Modifier.size(16.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        if (reviewSummary.isNotBlank()) "ASMR.ONE · $reviewSummary"
-                                        else "标记到 ASMR.ONE 列表",
-                                    )
-                                },
-                            )
-                        } else if (target is WorkDetailTarget.AsmrPreview) {
-                            AssistChip(
-                                onClick = { showPreviewServerSheet = true },
-                                leadingIcon = {
-                                    Icon(
-                                        WhispIcons.Outlined.AccountCircle,
-                                        null,
-                                        Modifier.size(16.dp),
-                                    )
-                                },
-                                label = { Text("登录同步 ASMR.ONE 列表") },
-                            )
-                        }
-                    }
-                }
-                val userTagList =
-                    remember(detail.work.userTags) { parseUserTags(detail.work.userTags) }
-                if (userTagList.isNotEmpty()) {
-                    LazyRow(
-                        Modifier.fillMaxWidth().padding(top = 4.dp),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(userTagList, key = { it }) { tag ->
-                            SuggestionChip(
-                                onClick = { information = true },
-                                label = { Text("#$tag") },
-                            )
-                        }
-                    }
-                }
-                if (inLibrary && siblingWorks.isNotEmpty()) {
-                    LazyRow(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(siblingWorks, key = { it.id }) { sibling ->
-                            val srcName =
-                                sourceList.firstOrNull { it.id == sibling.sourceId }?.name
-                                    ?: sibling.origin.uppercase()
-                            AssistChip(
-                                onClick = {
-                                    if (openWork != null) openWork(sibling.id)
-                                    else linkSiblingSubtitles(sibling.id, srcName)
-                                },
-                                label = { Text("同号来源：$srcName") },
-                                leadingIcon = {
-                                    Icon(WhispIcons.Outlined.Lan, null, Modifier.size(16.dp))
-                                },
-                            )
-                            AssistChip(
-                                onClick = { linkSiblingSubtitles(sibling.id, srcName) },
-                                label = { Text("复用 $srcName 字幕") },
-                                leadingIcon = {
-                                    Icon(WhispIcons.Outlined.Subtitles, null, Modifier.size(16.dp))
-                                },
-                            )
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (inLibrary) {
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                graph.playback.playWork(detail, restart = finished)
-                                player()
-                            },
-                            modifier = Modifier.weight(1f).height(52.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Icon(WhispIcons.Filled.PlayArrow, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                when {
-                                    finished -> stringResource(R.string.action_replay_work)
-                                    resume -> stringResource(R.string.action_resume_work)
-                                    else -> stringResource(R.string.action_play_work)
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Box(
-                            Modifier.size(52.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .border(
-                                    0.5.dp,
-                                    MaterialTheme.colorScheme.outlineVariant,
-                                    RoundedCornerShape(16.dp),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IconAction(
-                                WhispIcons.Outlined.Shuffle,
-                                stringResource(R.string.action_shuffle),
-                                Cream,
-                                haptic = HapticKind.Tick,
-                            ) {
-                                graph.playback.playWork(detail, shuffle = true)
-                                player()
-                            }
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                commitPreview(playAfter = true)
-                            },
-                            enabled = !savingPreview && detail.tracks.isNotEmpty(),
-                            modifier = Modifier.weight(1f).height(52.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Icon(WhispIcons.Filled.PlayArrow, null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (savingPreview) "准备中" else "立即试听",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                haptics.confirm()
-                                commitPreview(playAfter = false)
-                            },
-                            enabled = !savingPreview,
-                            modifier = Modifier.height(52.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Icon(WhispIcons.Outlined.Add, null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (savingPreview) "加入中" else "加入作品库",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
+                    },
+                    onOpenInfo = { information = true },
+                    onOpenAsmrReview = { showAsmrReviewSheet = true },
+                    onOpenPreviewServerSheet = { showPreviewServerSheet = true },
+                    onOpenWork = openWork,
+                    onLinkSiblingSubtitles = ::linkSiblingSubtitles,
+                    onPlayPrimary = {
+                        graph.playback.playWork(detail, restart = finished)
+                        player()
+                    },
+                    onShufflePlay = {
+                        graph.playback.playWork(detail, shuffle = true)
+                        player()
+                    },
+                    onCommitPreview = { playAfter -> commitPreview(playAfter = playAfter) },
+                    filter = filter,
+                )
             }
             stickyHeader(key = "detail-tabs") {
                 Column(
@@ -805,105 +437,42 @@ internal fun WorkDetailScreen(
             }
             when (tab) {
                 "曲目" ->
-                    sections.forEach { section ->
-                        if (sections.size > 1) {
-                            item(key = "section:${section.key}") {
-                                val sectionDuration =
-                                    remember(section.tracks) {
-                                        section.tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
-                                    }
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(
-                                            start = 20.dp,
-                                            end = 12.dp,
-                                            top = 14.dp,
-                                            bottom = 4.dp,
-                                        ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            section.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = Cream,
-                                        )
-                                        val sub =
-                                            if (sectionDuration > 0L)
-                                                "${section.tracks.size} 曲 · ${clock(sectionDuration)}"
-                                            else "${section.tracks.size} 曲"
-                                        Text(
-                                            sub,
-                                            style = MaterialTheme.typography.bodySmall.tnum,
-                                            color = Muted,
-                                        )
-                                    }
-                                    if (inLibrary) {
-                                        IconAction(
-                                            WhispIcons.AutoMirrored.Outlined.QueueMusic,
-                                            "将${section.title}加入歌单",
-                                            Muted,
-                                            haptic = HapticKind.Tick,
-                                        ) {
-                                            playlistAddTarget =
-                                                PlaylistAddRequest(
-                                                    workId = detail.work.id,
-                                                    trackIds = section.tracks.map { it.id },
-                                                )
-                                        }
-                                    }
-                                    IconAction(
-                                        WhispIcons.Outlined.PlayArrow,
-                                        "播放${section.title}",
-                                        Rose,
-                                        haptic = HapticKind.Confirm,
-                                    ) {
-                                        if (inLibrary) {
-                                            graph.playback.playWork(
-                                                detail,
-                                                section.tracks.first().id,
-                                                startPosition = 0,
-                                            )
-                                            player()
-                                        } else {
-                                            commitPreview(
-                                                playAfter = true,
-                                                trackId = section.tracks.first().id,
-                                            )
-                                        }
-                                    }
-                                }
+                    detailTracksSection(
+                        sections = sections,
+                        inLibrary = inLibrary,
+                        activeTrackId = playback.trackId,
+                        onAddSectionToPlaylist = { section ->
+                            playlistAddTarget =
+                                PlaylistAddRequest(
+                                    workId = detail.work.id,
+                                    trackIds = section.tracks.map { it.id },
+                                )
+                        },
+                        onPlaySection = { section ->
+                            if (inLibrary) {
+                                graph.playback.playWork(
+                                    detail,
+                                    section.tracks.first().id,
+                                    startPosition = 0,
+                                )
+                                player()
+                            } else {
+                                commitPreview(
+                                    playAfter = true,
+                                    trackId = section.tracks.first().id,
+                                )
                             }
-                        }
-                        items(section.tracks, key = { it.id }) { track ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.weight(1f)) {
-                                    TrackRow(track, playback.trackId == track.id) {
-                                        haptics.tick()
-                                        if (inLibrary) {
-                                            graph.playback.playWork(detail, track.id)
-                                            player()
-                                        } else {
-                                            commitPreview(playAfter = true, trackId = track.id)
-                                        }
-                                    }
-                                }
-                                if (inLibrary) {
-                                    IconAction(
-                                        WhispIcons.Outlined.MoreVert,
-                                        "曲目操作",
-                                        Muted,
-                                        haptic = HapticKind.Tick,
-                                    ) {
-                                        trackMenuTarget = track
-                                    }
-                                }
+                        },
+                        onPlayTrack = { track ->
+                            if (inLibrary) {
+                                graph.playback.playWork(detail, track.id)
+                                player()
+                            } else {
+                                commitPreview(playAfter = true, trackId = track.id)
                             }
-                        }
-                    }
+                        },
+                        onTrackMenu = { trackMenuTarget = it },
+                    )
                 else -> {
                     dlsiteContent(
                         tab = tab,
@@ -924,52 +493,11 @@ internal fun WorkDetailScreen(
                         filter = filter,
                     )
                     if (tab == "资料" && inLibrary) {
-                        if (scripts.isNotEmpty()) {
-                            item(key = "header-scripts") {
-                                Text(
-                                    "台本",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = Cream,
-                                    modifier =
-                                        Modifier.padding(
-                                            start = 20.dp,
-                                            end = 20.dp,
-                                            top = 20.dp,
-                                            bottom = 8.dp,
-                                        ),
-                                )
-                            }
-                        }
-                        items(scripts, key = { it.id }) {
-                            ResourceRow(it.title, WhispIcons.Outlined.Description) {
-                                attachment = it
-                            }
-                        }
-                        if (extras.isNotEmpty()) {
-                            item(key = "header-extras") {
-                                Text(
-                                    "附赠",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = Cream,
-                                    modifier =
-                                        Modifier.padding(
-                                            start = 20.dp,
-                                            end = 20.dp,
-                                            top = 20.dp,
-                                            bottom = 8.dp,
-                                        ),
-                                )
-                            }
-                        }
-                        items(extras, key = { it.id }) {
-                            ResourceRow(
-                                it.title,
-                                if (it.kind == "image") WhispIcons.Outlined.Image
-                                else WhispIcons.AutoMirrored.Outlined.InsertDriveFile,
-                            ) {
-                                attachment = it
-                            }
-                        }
+                        detailAttachmentsSection(
+                            scripts = scripts,
+                            extras = extras,
+                            onOpenAttachment = { attachment = it },
+                        )
                     }
                 }
             }
@@ -977,287 +505,54 @@ internal fun WorkDetailScreen(
         }
         // Pinned top bar appears cleanly once scrolled past cover, keeping navigation & play
         // reachable.
-        WhispFadeVisibility(
+        DetailPinnedTopBar(
             visible = headerCollapsed,
-            modifier = Modifier.align(Alignment.TopCenter),
-            enterMs = 160,
-            exitMs = 120,
-        ) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .background(bg.copy(alpha = 0.96f))
-                    .statusBarsPadding()
-                    .height(52.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconAction(
-                    WhispIcons.AutoMirrored.Outlined.ArrowBack,
-                    if (isPreview) "返回检索" else stringResource(R.string.action_back_library),
-                    action = back,
-                )
-                Text(
-                    shortTitle(detail.work.title).ifBlank { detail.work.title },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Cream,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                )
-                IconAction(
-                    WhispIcons.Filled.PlayArrow,
-                    stringResource(R.string.action_play_work),
-                    Rose,
-                    haptic = HapticKind.Confirm,
-                ) {
-                    if (inLibrary) {
-                        graph.playback.playWork(detail, restart = finished)
-                        player()
-                    } else {
-                        commitPreview(playAfter = true)
-                    }
+            title = detail.work.title,
+            isPreview = isPreview,
+            back = back,
+            onPlay = {
+                if (inLibrary) {
+                    graph.playback.playWork(detail, restart = finished)
+                    player()
+                } else {
+                    commitPreview(playAfter = true)
                 }
-            }
-        }
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 
-    if (downloadSectionPicker && inLibrary) {
-        WhispSheet(onDismissRequest = { downloadSectionPicker = false }) { dismiss ->
-            Text(
-                "选择离线下载版本",
-                style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-            )
-            Text(
-                "多版本作品可只下载指定格式以节省存储空间",
-                style = MaterialTheme.typography.bodySmall,
-                color = Muted,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
-            )
-            sections.forEach { section ->
-                val sizeLabel =
-                    formatBytesCompact(section.totalBytes).takeIf { section.totalBytes > 0L }
-                val sub =
-                    if (sizeLabel != null) "${section.tracks.size} 曲 · $sizeLabel"
-                    else "${section.tracks.size} 曲"
-                WhispSheetRow(
-                    icon = WhispIcons.Outlined.Download,
-                    title = section.title,
-                    subtitle = sub,
-                    onClick = {
-                        dismiss()
-                        runMessageAction("已开始下载「${section.title}」", "下载失败") {
-                            graph.offline.downloadTracks(
-                                detail.work.id,
-                                section.tracks.map { it.id },
-                            )
-                        }
-                    },
-                )
-            }
-            val totalTrackBytes = detail.tracks.sumOf { it.size.coerceAtLeast(0L) }
-            val allSize = formatBytesCompact(totalTrackBytes).takeIf { totalTrackBytes > 0L }
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.FileDownload,
-                title = "下载全部版本",
-                subtitle =
-                    if (allSize != null) "${detail.tracks.size} 曲 · $allSize"
-                    else "${detail.tracks.size} 曲",
-                onClick = {
-                    dismiss()
-                    runMessageAction("已开始离线下载", "下载失败") {
-                        graph.offline.downloadWork(detail.work.id)
-                    }
-                },
-            )
-            Spacer(Modifier.navigationBarsPadding().height(8.dp))
-        }
-    }
-    trackMenuTarget?.let { targetTrack ->
-        val isTrackOffline = allDownloads[targetTrack.id]?.state == Download.STATE_COMPLETED
-        WhispSheet(onDismissRequest = { trackMenuTarget = null }) { dismiss ->
-            Text(
-                targetTrack.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = Cream,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-            )
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.PlayArrow,
-                title = "下一首播放",
-                subtitle = "插入到当前播放曲目之后",
-                onClick = {
-                    dismiss()
-                    graph.playback.appendToQueue(detail.work, listOf(targetTrack), playNext = true)
-                },
-            )
-            WhispSheetRow(
-                icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
-                title = "加入播放队列末尾",
-                onClick = {
-                    dismiss()
-                    graph.playback.appendToQueue(detail.work, listOf(targetTrack), playNext = false)
-                },
-            )
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.BookmarkAdd,
-                title = "加入自定义歌单",
-                onClick = {
-                    dismiss()
-                    playlistAddTarget =
-                        PlaylistAddRequest(
-                            workId = detail.work.id,
-                            trackIds = listOf(targetTrack.id),
-                        )
-                },
-            )
-            if (isTrackOffline) {
-                WhispSheetRow(
-                    icon = WhispIcons.Outlined.DeleteOutline,
-                    title = "移除此曲离线副本",
-                    tint = MaterialTheme.colorScheme.error,
-                    onClick = {
-                        dismiss()
-                        runMessageAction("已移除此曲离线副本", "移除失败") {
-                            graph.offline.removeTrackOffline(detail.work.id, targetTrack.id)
-                        }
-                    },
-                )
-            } else {
-                WhispSheetRow(
-                    icon = WhispIcons.Outlined.Download,
-                    title = "仅离线下载此曲",
-                    subtitle =
-                        formatBytesCompact(targetTrack.size).takeIf { targetTrack.size > 0L },
-                    onClick = {
-                        dismiss()
-                        runMessageAction("已开始离线下载此曲", "下载失败") {
-                            graph.offline.downloadTracks(detail.work.id, listOf(targetTrack.id))
-                        }
-                    },
-                )
-            }
-            Spacer(Modifier.navigationBarsPadding().height(8.dp))
-        }
-    }
-    playlistAddTarget?.let { req ->
-        AddToPlaylistSheet(
-            graph = graph,
-            request = req,
-            onDismiss = { playlistAddTarget = null },
-        )
-    }
-    if (downloadManage && inLibrary) {
-        WhispSheet(onDismissRequest = { downloadManage = false }) { dismiss ->
-            Text(
-                when {
-                    offline -> "已离线保存"
-                    downloadPaused -> "下载已暂停 · ${(downloadProgress * 100).toInt()}%"
-                    else -> "离线下载中 · ${(downloadProgress * 100).toInt()}%"
-                },
-                style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-            )
-            if (downloading || downloadPaused) {
-                LinearProgressIndicator(
-                    progress = { downloadProgress },
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 4.dp)
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                    color = Rose,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                )
-            }
-            if (downloading) {
-                WhispSheetRow(
-                    icon = WhispIcons.Outlined.Pause,
-                    title = "暂停下载",
-                    onClick = {
-                        graph.offline.pauseDownloads()
-                        dismiss()
-                    },
-                )
-            } else if (downloadPaused) {
-                WhispSheetRow(
-                    icon = WhispIcons.Outlined.PlayArrow,
-                    title = "继续下载",
-                    onClick = {
-                        graph.offline.resumeDownloads()
-                        dismiss()
-                    },
-                )
-            }
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.DeleteOutline,
-                title = "移除离线副本",
-                subtitle = "清理此作品已下载的本地音频与附件",
-                tint = MaterialTheme.colorScheme.error,
-                onClick = {
-                    dismiss()
-                    confirmRemoveOffline = true
-                },
-            )
-            Spacer(Modifier.navigationBarsPadding().height(8.dp))
-        }
-    }
-    if (confirmRemoveOffline) {
-        WhispConfirmDialog(
-            title = "移除离线副本",
-            message = "移除「${shortTitle(detail.work.title).ifBlank { detail.work.title }}」的本地离线文件？",
-            confirmLabel = "移除",
-            onConfirm = {
-                confirmRemoveOffline = false
-                runMessageAction(fallbackError = "移除失败") {
-                    graph.offline.removeOffline(detail.work.id)
-                }
-            },
-            onDismiss = { confirmRemoveOffline = false },
-        )
-    }
-    if (information && inLibrary) {
-        InfoDialog(detail, graph, onRemoved = back) { information = false }
-    }
-    if (showAsmrReviewSheet && asmrSourceForReview != null && asmrNumericWorkId != null) {
-        AsmrReviewSheet(
-            graph = graph,
-            sourceId = asmrSourceForReview.id,
-            workId = asmrNumericWorkId,
-            rjCode = detail.work.rj.orEmpty(),
-            workTitle = detail.work.title,
-            initialReview = asmrReviewState,
-            onUpdated = { updated ->
-                asmrReviewState = updated
-                graph.asmrCatalog.updateWorkReview(asmrNumericWorkId, updated)
-            },
-            onRequestLogin = { showPreviewServerSheet = true },
-            onDismiss = { showAsmrReviewSheet = false },
-        )
-    }
-    if (showPreviewServerSheet && asmrSourceForReview != null) {
-        AsmrServerSheet(
-            graph = graph,
-            existing = asmrSourceForReview,
-            onSaved = { showPreviewServerSheet = false },
-            onDismiss = { showPreviewServerSheet = false },
-        )
-    }
-    attachment?.let { item ->
-        when {
-            item.kind == "image" ->
-                WhispImageLightbox(
-                    image = WhispImage.Asset(item.id),
-                    title = item.title,
-                    onDismiss = { attachment = null },
-                )
-            item.kind == "document" || item.fileName.endsWith(".pdf", ignoreCase = true) ->
-                PdfViewerDialog(item, graph) { attachment = null }
-            else -> AttachmentDialog(item, graph) { attachment = null }
-        }
-    }
+    DetailSheetsHost(
+        graph = graph,
+        detail = detail,
+        inLibrary = inLibrary,
+        sections = sections,
+        downloadSummary = downloadSummary,
+        allDownloads = allDownloads,
+        downloadSectionPicker = downloadSectionPicker,
+        onDismissDownloadSectionPicker = { downloadSectionPicker = false },
+        trackMenuTarget = trackMenuTarget,
+        onDismissTrackMenu = { trackMenuTarget = null },
+        playlistAddTarget = playlistAddTarget,
+        onSetPlaylistAddTarget = { playlistAddTarget = it },
+        downloadManage = downloadManage,
+        onDismissDownloadManage = { downloadManage = false },
+        confirmRemoveOffline = confirmRemoveOffline,
+        onSetConfirmRemoveOffline = { confirmRemoveOffline = it },
+        information = information,
+        onDismissInformation = { information = false },
+        showAsmrReviewSheet = showAsmrReviewSheet,
+        onDismissAsmrReviewSheet = { showAsmrReviewSheet = false },
+        showPreviewServerSheet = showPreviewServerSheet,
+        onOpenPreviewServerSheet = { showPreviewServerSheet = true },
+        onDismissPreviewServerSheet = { showPreviewServerSheet = false },
+        asmrSourceForReview = asmrSourceForReview,
+        asmrNumericWorkId = asmrNumericWorkId,
+        asmrReviewState = asmrReviewState,
+        onAsmrReviewUpdated = { asmrReviewState = it },
+        attachment = attachment,
+        onDismissAttachment = { attachment = null },
+        onRunMessageAction = ::runMessageAction,
+        back = back,
+    )
 }

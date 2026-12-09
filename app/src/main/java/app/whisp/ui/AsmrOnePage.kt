@@ -6,10 +6,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
@@ -22,8 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,190 +27,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
-data class AsmrCatalogState(
-    val items: List<AsmrWork> = emptyList(),
-    val page: Int = 0,
-    val hasMore: Boolean = true,
-    val totalCount: Int? = null,
-    val refreshing: Boolean = false,
-    val refreshError: String? = null,
-    val authRequired: Boolean = false,
-    val appending: Boolean = false,
-    val appendError: String? = null,
-)
-
-/** Lightweight stateful pagination replacing Paging 3 + AsmrPagingSource. */
-class AsmrCatalogController(
-    private val scope: CoroutineScope,
-    private val fetchPage: suspend (AsmrQuery, Int) -> AsmrPage,
-    private val rememberSearch: suspend (String) -> Unit = {},
-) {
-    val query = MutableStateFlow<AsmrQuery?>(null)
-    val state = MutableStateFlow(AsmrCatalogState())
-    val facets = MutableStateFlow<List<AsmrFacet>>(emptyList())
-
-    private var refreshJob: Job? = null
-    private var appendJob: Job? = null
-    private val knownFacets = LinkedHashSet<AsmrFacet>()
-
-    fun submit(next: AsmrQuery) {
-        val previous = query.value
-        query.value = next
-        if (next.mode == AsmrQueryMode.CATALOG && next.text.isNotBlank()) {
-            scope.launch { rememberSearch(next.text) }
-        }
-        refresh(clearItems = previous != next)
-    }
-
-    fun refresh(clearItems: Boolean = false) {
-        val active = query.value ?: return
-        refreshJob?.cancel()
-        appendJob?.cancel()
-        state.update {
-            if (clearItems) AsmrCatalogState(refreshing = true)
-            else
-                it.copy(
-                    refreshing = true,
-                    refreshError = null,
-                    authRequired = false,
-                    appending = false,
-                    appendError = null,
-                )
-        }
-        refreshJob = scope.launch {
-            val currentJob = coroutineContext[Job]
-            try {
-                val page = withContext(Dispatchers.IO) { fetchPage(active, 1) }
-                if (refreshJob !== currentJob) return@launch
-                recordFacets(page.works)
-                state.value =
-                    AsmrCatalogState(
-                        items = page.works,
-                        page = 1,
-                        hasMore = page.hasMore,
-                        totalCount = page.totalCount,
-                        refreshing = false,
-                    )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (refreshJob !== currentJob) return@launch
-                state.update {
-                    it.copy(
-                        refreshing = false,
-                        refreshError = e.message ?: "连接失败",
-                        authRequired = e is AsmrAuthRequiredException,
-                    )
-                }
-            }
-        }
-    }
-
-    fun loadNextPage() {
-        val active = query.value ?: return
-        val current = state.value
-        if (
-            current.refreshing ||
-                current.appending ||
-                !current.hasMore ||
-                current.appendError != null
-        ) {
-            return
-        }
-        val nextPage = current.page + 1
-        state.update { it.copy(appending = true, appendError = null) }
-        appendJob = scope.launch {
-            val currentJob = coroutineContext[Job]
-            try {
-                val page = withContext(Dispatchers.IO) { fetchPage(active, nextPage) }
-                if (appendJob !== currentJob) return@launch
-                recordFacets(page.works)
-                state.update { prev ->
-                    val seen = prev.items.mapTo(HashSet()) { it.workId }
-                    prev.copy(
-                        items = prev.items + page.works.filter { it.workId !in seen },
-                        page = nextPage,
-                        hasMore = page.hasMore,
-                        totalCount = page.totalCount ?: prev.totalCount,
-                        appending = false,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (appendJob !== currentJob) return@launch
-                state.update {
-                    it.copy(appending = false, appendError = e.message ?: "加载失败")
-                }
-            }
-        }
-    }
-
-    fun retryAppend() {
-        state.update { it.copy(appendError = null) }
-        loadNextPage()
-    }
-
-    fun updateWorkReview(workId: Long, review: AsmrReviewState?) {
-        val active = query.value
-        state.update { current ->
-            val removeFromFilteredReviews =
-                active?.isReviews == true &&
-                    (review == null ||
-                        !review.hasAny ||
-                        (active.reviewFilter.isNotEmpty() &&
-                            review.progress != active.reviewFilter))
-            if (removeFromFilteredReviews) {
-                current.copy(items = current.items.filterNot { it.id == workId })
-            } else {
-                current.copy(
-                    items =
-                        current.items.map { item ->
-                            if (item.id == workId) item.copy(review = review) else item
-                        },
-                )
-            }
-        }
-    }
-
-    fun removeWork(workId: Long) {
-        state.update { current ->
-            current.copy(items = current.items.filterNot { it.id == workId })
-        }
-    }
-
-    private fun recordFacets(works: List<AsmrWork>) {
-        var changed = false
-        for (work in works) {
-            for (facet in work.facets) {
-                if (knownFacets.size < 200 && knownFacets.add(facet)) changed = true
-            }
-        }
-        if (changed) facets.value = knownFacets.toList()
-    }
-}
-
-private fun AsmrQuery.forCatalog(text: String = this.text, order: String = this.order) =
-    copy(
-        text = text,
-        order = order,
-        mode = AsmrQueryMode.CATALOG,
-        playlistId = "",
-        playlistName = "",
-    )
-
-private fun AsmrQuery.forReviews(filter: String = reviewFilter) =
-    copy(mode = AsmrQueryMode.REVIEWS, reviewFilter = filter, playlistId = "", playlistName = "")
-
-private data class AsmrGridItem(
-    val work: AsmrWork,
-    val entity: WorkEntity,
-    val image: WhispImage?,
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -560,92 +373,14 @@ internal fun AsmrOnePage(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(gridItems, key = { it.entity.id }) { item ->
-                                val work = item.work
-                                WhispCardRow(
-                                    radius = 16.dp,
-                                    padding =
-                                        PaddingValues(
-                                            start = 10.dp,
-                                            top = 10.dp,
-                                            bottom = 10.dp,
-                                            end = 4.dp,
-                                        ),
-                                    onClick = { open(work) },
-                                ) {
-                                    Artwork(
-                                        image = item.image,
-                                        description = work.title,
-                                        modifier =
-                                            Modifier.size(width = 116.dp, height = 87.dp)
-                                                .clip(RoundedCornerShape(11.dp)),
-                                    )
-                                    Column(Modifier.weight(1f).padding(start = 14.dp, end = 4.dp)) {
-                                        Text(
-                                            work.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = Cream,
-                                            fontSize = 15.sp,
-                                            lineHeight = 21.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (work.artist.isNotBlank()) {
-                                            Text(
-                                                work.artist,
-                                                Modifier.padding(top = 6.dp),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = Muted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        val reviewBadge =
-                                            remember(work.review) {
-                                                work.review
-                                                    ?.let { rev ->
-                                                        listOfNotNull(
-                                                                rev.progressLabel,
-                                                                rev.rating?.let { "${it}星" },
-                                                            )
-                                                            .joinToString(" · ")
-                                                    }
-                                                    .orEmpty()
-                                            }
-                                        Row(
-                                            Modifier.padding(top = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            if (work.rj.isNotBlank()) {
-                                                Text(
-                                                    work.rj,
-                                                    style =
-                                                        MaterialTheme.typography.labelSmall.tnum,
-                                                    color = Muted.copy(alpha = 0.75f),
-                                                )
-                                            }
-                                            if (reviewBadge.isNotBlank()) {
-                                                Text(
-                                                    reviewBadge,
-                                                    style =
-                                                        MaterialTheme.typography.labelSmall.tnum,
-                                                    color = Rose,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    IconAction(
-                                        icon = WhispIcons.Outlined.Bookmarks,
-                                        label = "更新列表标记",
-                                        tint =
-                                            if (work.review?.hasAny == true) Rose
-                                            else Muted.copy(alpha = 0.8f),
-                                        haptic = HapticKind.Tick,
-                                    ) {
+                                AsmrWorkListRow(
+                                    item = item,
+                                    onOpen = { open(item.work) },
+                                    onReviewClick = {
                                         if (!isLoggedIn) showServerSheet = true
-                                        else reviewTarget = work
-                                    }
-                                }
+                                        else reviewTarget = item.work
+                                    },
+                                )
                             }
                             item {
                                 CatalogAppend(state.appending, state.appendError) {
@@ -739,63 +474,20 @@ internal fun AsmrOnePage(
                     }
                 }
             }
-            // Float suggestions as an overlay so focusing the search bar never causes layout shift.
-            WhispFadeVisibility(visible = showSuggestions) {
-                Box(
-                    Modifier.fillMaxSize().background(ScrimDark.copy(alpha = 0.42f)).clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        focus.clearFocus()
-                        editing = false
-                    },
-                ) {
-                    val cardShape = RoundedCornerShape(16.dp)
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clip(cardShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {}
-                            .padding(vertical = 4.dp),
-                    ) {
-                        suggestedHistory.forEach { value ->
-                            SuggestionRow(WhispIcons.Outlined.History, Muted, value, Cream) {
-                                submit(query.copy(text = value))
-                            }
-                        }
-                        suggestedFacets.forEach { facet ->
-                            SuggestionRow(
-                                WhispIcons.Outlined.FilterList,
-                                Rose,
-                                "${facet.label} · ${facet.name}",
-                                Rose,
-                            ) {
-                                submit(
-                                    query.copy(
-                                        text = "",
-                                        facets = (query.facets + facet).distinct(),
-                                    ),
-                                )
-                            }
-                        }
-                        if (suggestedHistory.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    scope.launch { graph.settings.clearAsmrSearchHistory() }
-                                },
-                                Modifier.align(Alignment.End).padding(end = 8.dp),
-                            ) {
-                                Text("清除记录", fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-            }
+            AsmrSuggestionsOverlay(
+                visible = showSuggestions,
+                suggestedHistory = suggestedHistory,
+                suggestedFacets = suggestedFacets,
+                onDismiss = {
+                    focus.clearFocus()
+                    editing = false
+                },
+                onSelectHistory = { value -> submit(query.copy(text = value)) },
+                onSelectFacet = { facet ->
+                    submit(query.copy(text = "", facets = (query.facets + facet).distinct()))
+                },
+                onClearHistory = { scope.launch { graph.settings.clearAsmrSearchHistory() } },
+            )
         }
     }
     if (filters) {
@@ -848,171 +540,5 @@ internal fun AsmrOnePage(
             onRequestLogin = { showServerSheet = true },
             onDismiss = { reviewTarget = null },
         )
-    }
-}
-
-@Composable
-private fun SuggestionRow(
-    icon: ImageVector,
-    iconTint: Color,
-    text: String,
-    textColor: Color,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = iconTint)
-        Text(
-            text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = textColor,
-            modifier = Modifier.weight(1f).padding(start = 12.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun CatalogAppend(appending: Boolean, error: String?, retry: () -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
-        when {
-            appending ->
-                CircularProgressIndicator(Modifier.size(24.dp), color = Rose, strokeWidth = 2.dp)
-            error != null -> TextButton(onClick = retry) { Text("重试") }
-        }
-    }
-}
-
-@Composable
-private fun AsmrFilters(
-    query: AsmrQuery,
-    choices: List<AsmrFacet>,
-    close: () -> Unit,
-    apply: (AsmrQuery) -> Unit,
-) {
-    var selected by remember { mutableStateOf(query.facets) }
-    var subtitles by remember { mutableStateOf(query.subtitlesOnly) }
-    var kind by remember { mutableStateOf("va") }
-    var name by rememberSaveable { mutableStateOf("") }
-    WhispSheet(close) { dismiss ->
-        Column(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .navigationBarsPadding()
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("筛选", style = MaterialTheme.typography.headlineSmall, color = Cream)
-            WhispTabBar(
-                options = listOf("va" to "声优", "circle" to "社团", "tagw" to "标签"),
-                selected = kind,
-                onSelect = { value ->
-                    kind = value
-                    name = ""
-                },
-            )
-            WhispTextField(
-                value = name,
-                onValueChange = { name = it.take(160) },
-                modifier = Modifier.testTag("asmr-facet-input"),
-                placeholder =
-                    when (kind) {
-                        "va" -> "输入声优名"
-                        "circle" -> "输入社团名"
-                        else -> "输入标签"
-                    },
-                trailingIcon = {
-                    IconAction(
-                        WhispIcons.Outlined.Add,
-                        "添加筛选",
-                        Rose,
-                        enabled = name.isNotBlank() && '$' !in name,
-                        haptic = HapticKind.Tick,
-                    ) {
-                        selected = (selected + AsmrFacet(kind, name.trim())).distinct()
-                        name = ""
-                    }
-                },
-            )
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 200.dp)) {
-                items(
-                    choices
-                        .filter {
-                            it.kind == kind &&
-                                (name.isBlank() || it.name.contains(name, true)) &&
-                                it !in selected
-                        }
-                        .take(20),
-                    key = { "${it.kind}|${it.name}" },
-                ) { facet ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selected = (selected + facet).distinct()
-                                name = ""
-                            }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            facet.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Cream,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            WhispIcons.Outlined.Add,
-                            null,
-                            tint = Muted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-            if (selected.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(selected, key = { "${it.kind}|${it.name}" }) { facet ->
-                        RemovableFilterChip(facet.name, iconSize = 16.dp) {
-                            selected = selected - facet
-                        }
-                    }
-                }
-            }
-            WhispToggleRow(
-                label = "有字幕",
-                checked = subtitles,
-                onCheckedChange = { subtitles = it },
-            )
-            WhispSheetFooter(
-                cancelLabel = "重置",
-                confirmLabel = "应用",
-                onCancel = {
-                    selected = emptyList()
-                    subtitles = false
-                },
-                onConfirm = {
-                    val pending =
-                        name
-                            .trim()
-                            .takeIf { it.isNotBlank() && '$' !in it }
-                            ?.let { AsmrFacet(kind, it) }
-                    apply(
-                        query.copy(
-                            facets = (selected + listOfNotNull(pending)).distinct(),
-                            subtitlesOnly = subtitles,
-                        ),
-                    )
-                    dismiss()
-                },
-            )
-        }
     }
 }

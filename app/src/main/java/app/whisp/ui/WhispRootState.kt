@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.ui
+
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.offline.Download
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.rememberNavBackStack
+import app.whisp.AppGraph
+import app.whisp.data.*
+import app.whisp.system.ExternalLaunchAction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.withContext
+
+/** Per-tab navigation back-stack controller and system-back fallback coordinator. */
+@Stable
+internal class WhispNavigator(
+    val tabStacks: List<NavBackStack<NavKey>>,
+    private val activeTabState: MutableIntState,
+    val tabReselects: SnapshotStateList<Int>,
+    private val backFallback: OnBackPressedCallback,
+) {
+    var activeTabIndex: Int
+        get() = activeTabState.intValue
+        set(value) {
+            activeTabState.intValue = value
+        }
+
+    val stack: NavBackStack<NavKey>
+        get() = tabStacks[activeTabIndex]
+
+    val route: WhispRoute
+        get() = (stack.lastOrNull() as? WhispRoute) ?: WhispRoute.Library
+
+    fun push(next: WhispRoute, from: WhispRoute? = null) {
+        if ((from == null || stack.lastOrNull() == from) && stack.lastOrNull() != next) {
+            backFallback.isEnabled = true
+            stack.add(next)
+        }
+    }
+
+    fun pushToTab(tabIndex: Int, next: WhispRoute) {
+        activeTabIndex = tabIndex
+        val targetStack = tabStacks[tabIndex]
+        if (targetStack.lastOrNull() != next) {
+            backFallback.isEnabled = true
+            targetStack.add(next)
+        }
+    }
+
+    fun pop(expected: WhispRoute) {
+        if (stack.size > 1 && stack.lastOrNull() == expected) stack.removeAt(stack.lastIndex)
+    }
+
+    fun popBack() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        else if (activeTabIndex != 0) activeTabIndex = 0
+    }
+
+    fun openDetailFromPlayer(workId: String) {
+        if (stack.lastOrNull() is WhispRoute.Player && stack.size > 1) {
+            stack.removeAt(stack.lastIndex)
+        }
+        push(WhispRoute.Detail(workId))
+    }
+
+    fun selectTab(index: Int) {
+        if (index == activeTabIndex) {
+            if (stack.size > 1) {
+                while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            } else {
+                tabReselects[index] = tabReselects[index] + 1
+            }
+        } else {
+            activeTabIndex = index
+        }
+    }
+}
+
+@Composable
+internal fun rememberWhispNavigator(): WhispNavigator {
+    // Independent saved back stacks per top-level tab preserve navigation & scroll state.
+    val tabStacks =
+        listOf(
+            rememberNavBackStack(WhispRoute.Library),
+            rememberNavBackStack(WhispRoute.Sources),
+            rememberNavBackStack(WhispRoute.Settings),
+        )
+    val activeTabState = rememberSaveable { mutableIntStateOf(0) }
+    val tabReselects = remember { mutableStateListOf(0, 0, 0) }
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Register before NavDisplay so its gesture handler takes precedence. Enable this
+    // fallback synchronously with push: the system can send Back before recomposition.
+    val backFallback =
+        remember(dispatcher, tabStacks) {
+            object : OnBackPressedCallback(false) {
+                override fun handleOnBackPressed() {
+                    val active = tabStacks[activeTabState.intValue]
+                    if (active.size > 1) active.removeAt(active.lastIndex)
+                    else if (activeTabState.intValue != 0) activeTabState.intValue = 0
+                }
+            }
+        }
+    DisposableEffect(dispatcher, lifecycleOwner, backFallback) {
+        dispatcher.addCallback(lifecycleOwner, backFallback)
+        onDispose { backFallback.remove() }
+    }
+    val nav =
+        remember(tabStacks, backFallback) {
+            WhispNavigator(tabStacks, activeTabState, tabReselects, backFallback)
+        }
+    SideEffect { backFallback.isEnabled = nav.stack.size > 1 || nav.activeTabIndex != 0 }
+    return nav
+}
+
+/**
+ * Observes only the single active/resumable work; ignores periodic positionMs ticks when already
+ * playing a track so Room observeDetails() is never torn down every 15 seconds.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@Composable
+internal fun rememberActivePlaybackSession(
+    graph: AppGraph,
+): State<Pair<WorkDetails, TrackEntity>?> =
+    remember(graph) {
+            val latestIdentity =
+                graph.library
+                    .observeLatestProgress()
+                    .map { it?.let { p -> p.workId to p.trackId } }
+                    .distinctUntilChanged()
+            combine(
+                    graph.playback.openingTrackId,
+                    graph.playback.state.map { it.trackId }.distinctUntilChanged(),
+                    graph.playback.queueTracks,
+                    latestIdentity,
+                ) { openId, playingId, queued, latest ->
+                    val displayedId = openId ?: playingId
+                    val resolvedTrack = displayedId?.let { id ->
+                        queued.firstOrNull { it.id == id }
+                    }
+                    val fallback = if (displayedId == null) latest else null
+                    Triple(displayedId, resolvedTrack, fallback)
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { (displayedId, queuedTrack, fallback) ->
+                    flow {
+                        val resolvedTrack =
+                            queuedTrack
+                                ?: if (displayedId != null) {
+                                    withContext(Dispatchers.IO) { graph.library.track(displayedId) }
+                                } else null
+                        val workId = resolvedTrack?.workId ?: fallback?.first
+                        if (workId == null) {
+                            emit(null)
+                        } else {
+                            emitAll(
+                                graph.library.observeDetails(workId).map { detail ->
+                                    if (detail == null) null
+                                    else {
+                                        val track =
+                                            resolvedTrack
+                                                ?: detail.tracks.firstOrNull {
+                                                    it.id == fallback?.second
+                                                }
+                                                ?: detail.tracks.firstOrNull()
+                                        if (track != null) detail to track else null
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+        }
+        .collectAsStateWithLifecycle(initialValue = null)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+internal fun WhispRootSideEffects(
+    graph: AppGraph,
+    navigator: WhispNavigator,
+    sources: List<SourceEntity>,
+    state: PlaybackState,
+    current: WorkDetails?,
+    isPlayerRoute: Boolean,
+    playerRequest: Int,
+    launchCounter: Int,
+    launchAction: ExternalLaunchAction?,
+    snackbar: SnackbarHostState,
+    requestNotifications: () -> Unit,
+) {
+    val openingId by graph.playback.openingTrackId.collectAsStateWithLifecycle()
+    val playbackError by graph.playback.error.collectAsStateWithLifecycle()
+    val speakerGuardPrompt by graph.playback.speakerGuardPrompt.collectAsStateWithLifecycle()
+    val hasActiveDownloads by
+        remember(graph) {
+                graph.media.downloads
+                    .map { map ->
+                        map.values.any {
+                            it.state == Download.STATE_DOWNLOADING ||
+                                it.state == Download.STATE_QUEUED
+                        }
+                    }
+                    .distinctUntilChanged()
+            }
+            .collectAsStateWithLifecycle(initialValue = false)
+
+    // Defer notification permission request until playback or downloads actually begin.
+    LaunchedEffect(state.playWhenReady, openingId, hasActiveDownloads) {
+        if (state.playWhenReady || openingId != null || hasActiveDownloads) {
+            requestNotifications()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(graph, lifecycleOwner, isPlayerRoute) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            graph.playback.refreshPlayer()
+            if (isPlayerRoute) graph.playback.observeTimeline() else awaitCancellation()
+        }
+    }
+
+    var handledPlayerRequest by rememberSaveable { mutableIntStateOf(0) }
+    var handledLaunchCounter by rememberSaveable { mutableIntStateOf(0) }
+    suspend fun ensureAsmrSourceId(): String? =
+        sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
+            ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+
+    LaunchedEffect(playerRequest, current?.work?.id) {
+        if (playerRequest > handledPlayerRequest && current != null) {
+            handledPlayerRequest = playerRequest
+            navigator.push(WhispRoute.Player)
+        }
+    }
+    LaunchedEffect(launchCounter, launchAction, current?.work?.id) {
+        val action = launchAction ?: return@LaunchedEffect
+        if (launchCounter <= handledLaunchCounter) return@LaunchedEffect
+        when (action) {
+            ExternalLaunchAction.OpenPlayer -> {
+                if (current != null) {
+                    handledLaunchCounter = launchCounter
+                    navigator.push(WhispRoute.Player)
+                }
+            }
+            ExternalLaunchAction.OpenStorage -> {
+                handledLaunchCounter = launchCounter
+                navigator.pushToTab(2, WhispRoute.Storage)
+            }
+            is ExternalLaunchAction.StartSleepTimer -> {
+                handledLaunchCounter = launchCounter
+                graph.playback.startSleepTimerFromSystem(action.minutes)
+                graph.messages.tryEmit("已开启 ${action.minutes} 分钟助眠定时")
+            }
+            is ExternalLaunchAction.OpenWorkCode -> {
+                handledLaunchCounter = launchCounter
+                val existing =
+                    withContext(Dispatchers.IO) { graph.library.dao.workByRj(action.code) }
+                if (existing != null) {
+                    navigator.pushToTab(0, WhispRoute.Detail(existing.id))
+                } else if (action.asmrId != null) {
+                    val sourceId = ensureAsmrSourceId()
+                    if (sourceId != null) {
+                        navigator.pushToTab(1, WhispRoute.AsmrPreview(sourceId, action.asmrId))
+                    } else {
+                        graph.messages.tryEmit("未找到 ${action.code}")
+                    }
+                } else {
+                    graph.messages.tryEmit("作品库中未找到 ${action.code}")
+                }
+            }
+            is ExternalLaunchAction.SearchQuery -> {
+                handledLaunchCounter = launchCounter
+                val matches =
+                    withContext(Dispatchers.IO) { graph.library.searchWorkIds(action.query) }
+                if (matches.size == 1) {
+                    navigator.pushToTab(0, WhispRoute.Detail(matches.first()))
+                } else {
+                    val sourceId = ensureAsmrSourceId()
+                    if (sourceId != null) {
+                        graph.asmrCatalog.submit(
+                            AsmrQuery(sourceId = sourceId, text = action.query),
+                        )
+                        navigator.pushToTab(1, WhispRoute.AsmrOne(sourceId))
+                    } else {
+                        graph.messages.tryEmit("已收到关键词：${action.query}")
+                    }
+                }
+            }
+            is ExternalLaunchAction.PlayExternalMedia -> {
+                handledLaunchCounter = launchCounter
+                graph.playback.playExternalUri(action.uri, action.mimeType)
+            }
+        }
+    }
+
+    LaunchedEffect(graph) { graph.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(playbackError) {
+        playbackError?.let {
+            snackbar.showSnackbar(it)
+            graph.playback.error.value = null
+        }
+    }
+    speakerGuardPrompt?.let { promptMessage ->
+        WhispConfirmDialog(
+            title = "外放提醒",
+            message = promptMessage,
+            confirmLabel = "继续外放",
+            destructive = false,
+            onConfirm = graph.playback::confirmSpeakerPlayback,
+            onDismiss = graph.playback::dismissSpeakerGuard,
+        )
+    }
+}

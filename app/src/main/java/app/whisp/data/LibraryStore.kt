@@ -12,10 +12,8 @@ import androidx.paging.cachedIn
 import androidx.room.withTransaction
 import java.io.File
 import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okio.Buffer
 import okio.BufferedSink
 
@@ -48,6 +46,8 @@ class LibraryStore(
 ) {
     val dao: LibraryDao = database.library()
     private val workLocks = KeyedMutex<String>()
+    private val playlistStore = LibraryPlaylistStore(database, dao)
+    private val sourceMutations = LibrarySourceMutations(dao, sources)
 
     val sourceList: StateFlow<List<SourceEntity>> by lazy {
         dao.observeSources().stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -337,36 +337,11 @@ class LibraryStore(
     suspend fun deleteBookmark(id: String) = dao.deleteBookmark(id)
 
     // Playlists CRUD
-    suspend fun createPlaylist(name: String): String =
-        withContext(Dispatchers.IO) {
-            val clean = name.trim().take(80)
-            require(clean.isNotBlank()) { "请输入歌单名称" }
-            val now = System.currentTimeMillis()
-            val id = UUID.randomUUID().toString()
-            dao.putPlaylist(PlaylistEntity(id = id, name = clean, createdAt = now, updatedAt = now))
-            id
-        }
+    suspend fun createPlaylist(name: String): String = playlistStore.createPlaylist(name)
 
-    suspend fun renamePlaylist(id: String, name: String) =
-        withContext(Dispatchers.IO) {
-            val clean = name.trim().take(80)
-            require(clean.isNotBlank()) { "请输入歌单名称" }
-            dao.renamePlaylist(id, clean, System.currentTimeMillis())
-        }
+    suspend fun renamePlaylist(id: String, name: String) = playlistStore.renamePlaylist(id, name)
 
-    suspend fun deletePlaylist(id: String) = withContext(Dispatchers.IO) { dao.deletePlaylist(id) }
-
-    private suspend fun appendPlaylistItems(
-        playlistId: String,
-        build: (now: Long, startPos: Int) -> List<PlaylistItemEntity>,
-    ) =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val now = System.currentTimeMillis()
-                dao.putPlaylistItems(build(now, dao.maxPlaylistPosition(playlistId) + 1))
-                dao.touchPlaylist(playlistId, now)
-            }
-        }
+    suspend fun deletePlaylist(id: String) = playlistStore.deletePlaylist(id)
 
     suspend fun addToPlaylist(
         playlistId: String,
@@ -375,62 +350,16 @@ class LibraryStore(
         startMs: Long? = null,
         endMs: Long? = null,
         label: String? = null,
-    ) =
-        appendPlaylistItems(playlistId) { now, pos ->
-            listOf(
-                PlaylistItemEntity(
-                    id = UUID.randomUUID().toString(),
-                    playlistId = playlistId,
-                    workId = workId,
-                    trackId = trackId,
-                    position = pos,
-                    startMs = startMs,
-                    endMs = endMs,
-                    label = label,
-                    addedAt = now,
-                ),
-            )
-        }
+    ) = playlistStore.addToPlaylist(playlistId, workId, trackId, startMs, endMs, label)
 
-    suspend fun addTracksToPlaylist(playlistId: String, workId: String, trackIds: List<String>) {
-        if (trackIds.isEmpty()) return
-        appendPlaylistItems(playlistId) { now, startPos ->
-            trackIds.mapIndexed { idx, trackId ->
-                PlaylistItemEntity(
-                    id = UUID.randomUUID().toString(),
-                    playlistId = playlistId,
-                    workId = workId,
-                    trackId = trackId,
-                    position = startPos + idx,
-                    addedAt = now,
-                )
-            }
-        }
-    }
+    suspend fun addTracksToPlaylist(playlistId: String, workId: String, trackIds: List<String>) =
+        playlistStore.addTracksToPlaylist(playlistId, workId, trackIds)
 
     suspend fun removePlaylistItem(playlistId: String, itemId: String) =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                dao.deletePlaylistItem(itemId)
-                dao.touchPlaylist(playlistId, System.currentTimeMillis())
-            }
-        }
+        playlistStore.removePlaylistItem(playlistId, itemId)
 
     suspend fun movePlaylistItem(playlistId: String, itemId: String, delta: Int) =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val items = dao.playlistItems(playlistId).toMutableList()
-                val from = items.indexOfFirst { it.id == itemId }
-                if (from < 0) return@withTransaction
-                val to = (from + delta).coerceIn(0, items.lastIndex)
-                if (from == to) return@withTransaction
-                val moved = items.removeAt(from)
-                items.add(to, moved)
-                val now = System.currentTimeMillis()
-                dao.putPlaylistItems(items.mapIndexed { idx, item -> item.copy(position = idx) })
-                dao.touchPlaylist(playlistId, now)
-            }
-        }
+        playlistStore.movePlaylistItem(playlistId, itemId, delta)
 
     fun dlsiteDetails(id: String): Flow<DlsiteDetails?> =
         dao.observeDlsiteMetadata(id)
@@ -570,37 +499,10 @@ class LibraryStore(
             sources.streamRemoteToSink(work.sourceId, id, uri, sink, limit)
         }
 
-    suspend fun addLocal(root: String, name: String): String {
-        val id = stableId(root)
-        dao.putSource(SourceEntity(id, name, SourceKind.LOCAL.raw, root))
-        return id
-    }
+    suspend fun addLocal(root: String, name: String): String = sourceMutations.addLocal(root, name)
 
-    suspend fun addWebDav(name: String, root: String, username: String, password: String): String {
-        val url = root.trim().toHttpUrlOrNull() ?: error("请输入有效的 HTTPS 地址")
-        require(url.scheme == "https" || isLoopbackHost(url.host)) { "请使用 HTTPS 连接 NAS" }
-        require(url.hasNoUserInfo() && url.query == null && url.fragment == null) { "账号请填写在账号栏" }
-        val normalized =
-            url.newBuilder()
-                .apply { if (!url.encodedPath.endsWith('/')) addPathSegment("") }
-                .build()
-                .toString()
-        val id = stableId("$normalized|$username")
-        val source =
-            SourceEntity(
-                id,
-                name.ifBlank { url.host },
-                SourceKind.WEBDAV.raw,
-                normalized,
-                username.trim(),
-                sources.secrets.encrypt(password),
-            )
-        withContext(Dispatchers.IO) {
-            sources.dav.list(normalized.toHttpUrlOrNull()!!, source, password)
-        }
-        dao.putSource(source)
-        return id
-    }
+    suspend fun addWebDav(name: String, root: String, username: String, password: String): String =
+        sourceMutations.addWebDav(name, root, username, password)
 
     suspend fun addSmb(
         name: String,
@@ -608,24 +510,7 @@ class LibraryStore(
         username: String,
         password: String,
         encrypt: Boolean? = null,
-    ): String {
-        val address = SmbAddress.parse(root, encrypt)
-        val account = username.trim()
-        SmbAccount.parse(account)
-        val id = stableId("smb|${address.normalized}|$account")
-        val source =
-            SourceEntity(
-                id,
-                name.ifBlank { address.host },
-                SourceKind.SMB.raw,
-                address.normalized,
-                account,
-                sources.secrets.encrypt(password),
-            )
-        withContext(Dispatchers.IO) { sources.smb.check(source, password) }
-        dao.putSource(source)
-        return id
-    }
+    ): String = sourceMutations.addSmb(name, root, username, password, encrypt)
 
     suspend fun addNfs(
         name: String,
@@ -633,143 +518,35 @@ class LibraryStore(
         version: Int = 4,
         uid: Int = 65534,
         gid: Int = 65534,
-    ): String {
-        val address = NfsAddress.parse(root, version, uid, gid)
-        val id = stableId("nfs|${address.normalized}")
-        val source =
-            SourceEntity(id, name.ifBlank { address.host }, SourceKind.NFS.raw, address.normalized)
-        withContext(Dispatchers.IO) { sources.nfs.check(source) }
-        dao.putSource(source)
-        return id
-    }
+    ): String = sourceMutations.addNfs(name, root, version, uid, gid)
 
     suspend fun addAsmrOne(
         name: String = "ASMR.ONE",
         root: String = AsmrOneClient.API_ROOT,
         token: String = "",
-    ): String {
-        val url = AsmrOneClient.normalizeRootUrl(root)
-        val normalized = url.toString()
-        val isDefault = normalized == AsmrOneClient.API_ROOT && token.isBlank()
-        val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
-        val existing = dao.source(id)
-        if (existing != null) {
-            updateAsmrOneConfig(
-                sourceId = id,
-                name = name,
-                root = normalized,
-                token = token.takeIf { it.isNotBlank() },
-            )
-            return id
-        }
-        val encrypted = if (token.isNotBlank()) sources.secrets.encrypt(token.trim()) else ""
-        dao.putSource(
-            SourceEntity(
-                id = id,
-                name = name.trim().ifBlank { url.host },
-                kind = SourceKind.ASMRONE.raw,
-                root = normalized,
-                secret = encrypted,
-            ),
-        )
-        sources.secrets.evict(id)
-        return id
-    }
-
-    private suspend fun requireAsmrSource(sourceId: String): SourceEntity {
-        val source = dao.source(sourceId) ?: error("来源已移除")
-        require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
-        return source
-    }
+    ): String = sourceMutations.addAsmrOne(name, root, token)
 
     suspend fun updateAsmrOneConfig(
         sourceId: String,
         name: String,
         root: String,
         token: String? = null,
-    ): Boolean {
-        val existing = requireAsmrSource(sourceId)
-        val url = AsmrOneClient.normalizeRootUrl(root)
-        val normalized = url.toString()
-        val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
-        val sameCluster = oldHost.isNotEmpty() && AsmrOneClient.sameTrustCluster(oldHost, url.host)
-        val hadAuth = existing.secret.isNotBlank() || existing.username.isNotBlank()
-        val clearedAuth = !sameCluster && token == null && hadAuth
-        val nextSecret =
-            when {
-                token != null && token.isBlank() -> ""
-                token != null -> sources.secrets.encrypt(token.trim())
-                sameCluster -> existing.secret
-                else -> ""
-            }
-        val nextUsername =
-            when {
-                token != null -> ""
-                sameCluster -> existing.username
-                else -> ""
-            }
-        dao.putSource(
-            existing.copy(
-                name = name.trim().ifBlank { url.host },
-                root = normalized,
-                username = nextUsername,
-                secret = nextSecret,
-                error = null,
-            ),
-        )
-        sources.secrets.evict(sourceId)
-        return clearedAuth
-    }
+    ): Boolean = sourceMutations.updateAsmrOneConfig(sourceId, name, root, token)
 
-    suspend fun switchAsmrMirror(sourceId: String, newRoot: String): Boolean {
-        val existing = requireAsmrSource(sourceId)
-        return updateAsmrOneConfig(sourceId, existing.name, newRoot, token = null)
-    }
+    suspend fun switchAsmrMirror(sourceId: String, newRoot: String): Boolean =
+        sourceMutations.switchAsmrMirror(sourceId, newRoot)
 
     suspend fun loginAsmrOne(
         sourceId: String,
         username: String,
         password: String,
         rootOverride: String? = null,
-    ): AsmrSession {
-        val existing = requireAsmrSource(sourceId)
-        val targetUrl = AsmrOneClient.normalizeRootUrl(rootOverride ?: existing.root)
-        val session =
-            withContext(Dispatchers.IO) {
-                AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
-            }
-        val encrypted = sources.secrets.encrypt(session.token)
-        val latest = requireAsmrSource(sourceId)
-        dao.putSource(
-            latest.copy(
-                root = targetUrl.toString(),
-                username = session.username,
-                secret = encrypted,
-                error = null,
-            ),
-        )
-        sources.secrets.evict(sourceId)
-        return session
-    }
+    ): AsmrSession = sourceMutations.loginAsmrOne(sourceId, username, password, rootOverride)
 
-    suspend fun verifyAsmrSession(sourceId: String): AsmrSession {
-        val existing = requireAsmrSource(sourceId)
-        val session = withContext(Dispatchers.IO) { sources.asmrClient(existing).verifySession() }
-        if (
-            session.username.isNotBlank() &&
-                (existing.username != session.username || existing.error != null)
-        ) {
-            dao.putSource(existing.copy(username = session.username, error = null))
-        }
-        return session
-    }
+    suspend fun verifyAsmrSession(sourceId: String): AsmrSession =
+        sourceMutations.verifyAsmrSession(sourceId)
 
-    suspend fun logoutAsmrOne(sourceId: String) {
-        val existing = dao.source(sourceId) ?: return
-        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
-        dao.putSource(existing.copy(username = "", secret = "", error = null))
-        sources.secrets.evict(sourceId)
-    }
+    suspend fun logoutAsmrOne(sourceId: String) = sourceMutations.logoutAsmrOne(sourceId)
 }
 
 internal fun buildSearchMetadata(details: DlsiteDetails?): String {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.playback
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -16,20 +15,13 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.*
-import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
-import app.whisp.MainActivity
 import app.whisp.WhispApp
 import app.whisp.data.ProgressEntity
 import app.whisp.data.Settings
-import app.whisp.data.chunkedQuery
 import app.whisp.system.SleepShakeDetector
 import app.whisp.system.WhispShortcuts
 import app.whisp.system.WhispWidgetProvider
-import com.google.common.collect.ImmutableList
-import com.google.common.util.concurrent.Futures
-import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.SettableFuture
 import kotlin.math.abs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -268,42 +260,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun updateMediaButtonPreferences() {
-        val currentSession = session ?: return
-        val skipSec = (currentSkipMs / 1000L).toInt()
-        val backIcon =
-            when (skipSec) {
-                5 -> CommandButton.ICON_SKIP_BACK_5
-                15 -> CommandButton.ICON_SKIP_BACK_15
-                30 -> CommandButton.ICON_SKIP_BACK_30
-                else -> CommandButton.ICON_SKIP_BACK_10
-            }
-        val forwardIcon =
-            when (skipSec) {
-                5 -> CommandButton.ICON_SKIP_FORWARD_5
-                15 -> CommandButton.ICON_SKIP_FORWARD_15
-                30 -> CommandButton.ICON_SKIP_FORWARD_30
-                else -> CommandButton.ICON_SKIP_FORWARD_10
-            }
-        val buttons =
-            listOf(
-                CommandButton.Builder(backIcon)
-                    .setDisplayName("后退${skipSec}秒")
-                    .setPlayerCommand(Player.COMMAND_SEEK_BACK)
-                    .build(),
-                CommandButton.Builder(forwardIcon)
-                    .setDisplayName("前进${skipSec}秒")
-                    .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
-                    .build(),
-                CommandButton.Builder(CommandButton.ICON_BOOKMARK_UNFILLED)
-                    .setDisplayName("保存片段")
-                    .setSessionCommand(SessionCommand(QUICK_BOOKMARK, Bundle.EMPTY))
-                    .build(),
-                CommandButton.Builder(CommandButton.ICON_PLUS)
-                    .setDisplayName("定时+15分")
-                    .setSessionCommand(SessionCommand(EXTEND_TIMER, Bundle.EMPTY))
-                    .build(),
-            )
-        currentSession.setMediaButtonPreferences(buttons)
+        session?.setMediaButtonPreferences(buildMediaButtonPreferences(currentSkipMs))
     }
 
     private fun installPlayerListener() {
@@ -432,209 +389,15 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    private fun buildMediaSession(): MediaLibrarySession {
-        val sessionPlayer =
-            object : ForwardingSimpleBasePlayer(player) {
-                override fun getState(): State =
-                    super.getState()
-                        .buildUpon()
-                        .setSeekBackIncrementMs(currentSkipMs)
-                        .setSeekForwardIncrementMs(currentSkipMs)
-                        .build()
-
-                override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-                    if (playWhenReady) {
-                        if (graph.playback.isBlockedBySpeakerGuard()) {
-                            graph.messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
-                            return Futures.immediateVoidFuture()
-                        }
-                        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
-                        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0)
-                            player.prepare()
-                    }
-                    return super.handleSetPlayWhenReady(playWhenReady)
-                }
-
-                override fun handleSeek(
-                    mediaItemIndex: Int,
-                    positionMs: Long,
-                    seekCommand: Int,
-                ): ListenableFuture<*> {
-                    if (seekCommand == Player.COMMAND_SEEK_BACK) {
-                        val target = (player.currentPosition - currentSkipMs).coerceAtLeast(0L)
-                        return super.handleSeek(
-                            player.currentMediaItemIndex,
-                            target,
-                            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                        )
-                    }
-                    if (seekCommand == Player.COMMAND_SEEK_FORWARD) {
-                        val dur = player.duration.takeIf { it > 0L }
-                        val raw = player.currentPosition + currentSkipMs
-                        val target = if (dur != null) raw.coerceAtMost(dur) else raw
-                        return super.handleSeek(
-                            player.currentMediaItemIndex,
-                            target,
-                            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                        )
-                    }
-                    if (
-                        player.playbackState == Player.STATE_ENDED &&
-                            seekCommand == Player.COMMAND_SEEK_TO_DEFAULT_POSITION
-                    ) {
-                        return super.handleSeek(0, 0, Player.COMMAND_SEEK_TO_MEDIA_ITEM)
-                    }
-                    return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
-                }
-            }
-        val catalog = ResumeCatalog(graph.library, graph.settings, graph.playback)
-        return MediaLibrarySession.Builder(
-                this,
-                sessionPlayer,
-                object : MediaLibrarySession.Callback {
-                    override fun onConnect(
-                        session: MediaSession,
-                        controller: MediaSession.ControllerInfo,
-                    ): MediaSession.ConnectionResult {
-                        val isSelf =
-                            controller.uid == android.os.Process.myUid() &&
-                                controller.packageName == packageName
-                        if (!controller.isTrusted && !isSelf)
-                            return MediaSession.ConnectionResult.reject()
-                        val commands =
-                            MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
-                                .buildUpon()
-                                .add(SessionCommand(TIMER, Bundle.EMPTY))
-                                .add(SessionCommand(LOOP, Bundle.EMPTY))
-                                .add(SessionCommand(QUICK_BOOKMARK, Bundle.EMPTY))
-                                .add(SessionCommand(EXTEND_TIMER, Bundle.EMPTY))
-                                .build()
-                        return MediaSession.ConnectionResult.AcceptedResultBuilder(
-                                session,
-                                controller,
-                            )
-                            .setAvailableSessionCommands(commands)
-                            .build()
-                    }
-
-                    override fun onGetLibraryRoot(
-                        session: MediaLibrarySession,
-                        browser: MediaSession.ControllerInfo,
-                        params: LibraryParams?,
-                    ): ListenableFuture<LibraryResult<MediaItem>> =
-                        Futures.immediateFuture(
-                            LibraryResult.ofItem(
-                                ResumeCatalog.folderItem(
-                                    if (params?.isRecent == true) RECENT_ROOT
-                                    else ResumeCatalog.ROOT,
-                                    "Whisp",
-                                ),
-                                params,
-                            ),
-                        )
-
-                    override fun onGetChildren(
-                        session: MediaLibrarySession,
-                        browser: MediaSession.ControllerInfo,
-                        parentId: String,
-                        page: Int,
-                        pageSize: Int,
-                        params: LibraryParams?,
-                    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                        if (parentId !in ResumeCatalog.VALID_PARENTS) {
-                            return Futures.immediateFuture(
-                                LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
-                            )
-                        }
-                        return scope.ioResult {
-                            val items =
-                                if (page == 0) catalog.childrenFor(parentId) else emptyList()
-                            LibraryResult.ofItemList(items, params)
-                        }
-                    }
-
-                    override fun onGetItem(
-                        session: MediaLibrarySession,
-                        browser: MediaSession.ControllerInfo,
-                        mediaId: String,
-                    ): ListenableFuture<LibraryResult<MediaItem>> = scope.ioResult {
-                        val item = catalog.itemFor(mediaId)
-                        if (item == null) LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-                        else LibraryResult.ofItem(item, null)
-                    }
-
-                    override fun onAddMediaItems(
-                        session: MediaSession,
-                        controller: MediaSession.ControllerInfo,
-                        mediaItems: List<MediaItem>,
-                    ): ListenableFuture<List<MediaItem>> = scope.ioResult {
-                        mediaItems.map { item ->
-                            val track = graph.library.dao.track(item.mediaId) ?: error("音轨不可用")
-                            val work = graph.library.dao.work(track.workId) ?: error("作品不可用")
-                            graph.playback.mediaItem(track, work)
-                        }
-                    }
-
-                    override fun onCustomCommand(
-                        session: MediaSession,
-                        controller: MediaSession.ControllerInfo,
-                        customCommand: SessionCommand,
-                        args: Bundle,
-                    ): ListenableFuture<SessionResult> {
-                        when (customCommand.customAction) {
-                            TIMER -> timer.setMinutes(args.getInt("minutes", 0))
-                            LOOP -> loop.set(args.getLong("start", -1), args.getLong("end", -1))
-                            QUICK_BOOKMARK -> graph.playback.quickBookmarkCurrent()
-                            EXTEND_TIMER -> {
-                                val mins = args.getInt("minutes", 15).coerceIn(1, 60)
-                                timer.extendMinutes(mins)
-                                graph.messages.tryEmit("已延长定时 $mins 分钟")
-                            }
-                            else ->
-                                return Futures.immediateFuture(
-                                    SessionResult(SessionError.ERROR_NOT_SUPPORTED),
-                                )
-                        }
-                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-                    }
-
-                    override fun onPlaybackResumption(
-                        session: MediaSession,
-                        controller: MediaSession.ControllerInfo,
-                        isForPlayback: Boolean,
-                    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.ioResult {
-                        val snapshot = catalog.snapshot() ?: error("暂无播放记录")
-                        if (isForPlayback) {
-                            val items = graph.playback.mediaItems(snapshot.tracks, snapshot.work)
-                            MediaSession.MediaItemsWithStartPosition(
-                                items,
-                                snapshot.position.index,
-                                snapshot.position.positionMs,
-                            )
-                        } else {
-                            MediaSession.MediaItemsWithStartPosition(
-                                listOf(catalog.recentItem(snapshot)),
-                                0,
-                                snapshot.position.positionMs,
-                            )
-                        }
-                    }
-                },
-            )
-            .setSessionActivity(
-                PendingIntent.getActivity(
-                    this,
-                    0,
-                    Intent(this, MainActivity::class.java)
-                        .setAction(MainActivity.OPEN_PLAYER)
-                        .addFlags(
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
-                        ),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                ),
-            )
-            .build()
-    }
+    private fun buildMediaSession(): MediaLibrarySession =
+        buildPlaybackMediaSession(
+            graph = graph,
+            player = player,
+            loop = loop,
+            timer = timer,
+            scope = scope,
+            currentSkipMs = { currentSkipMs },
+        )
 
     private fun observeSettings() {
         var prev: Settings? = null
@@ -690,60 +453,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private suspend fun applyHideArtworkChange(hide: Boolean) {
-        val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
-        if (items.isNotEmpty()) {
-            val metadataByTrack =
-                withContext(Dispatchers.IO) {
-                    val tracks =
-                        chunkedQuery(items.map { it.mediaId }.distinct()) {
-                            graph.library.dao.tracksByIds(it)
-                        }
-                    val works =
-                        chunkedQuery(tracks.map { it.workId }.distinct()) {
-                                graph.library.dao.worksByIds(it)
-                            }
-                            .associateBy { it.id }
-                    val artworkByCover =
-                        if (hide) emptyMap()
-                        else
-                            works.values
-                                .mapNotNull { it.coverId }
-                                .distinct()
-                                .mapNotNull { id ->
-                                    graph.images.thumbnailBytes(id)?.let { id to it }
-                                }
-                                .toMap()
-                    tracks
-                        .mapNotNull { track ->
-                            works[track.workId]?.let { work ->
-                                track.id to
-                                    graph.playback.mediaMetadata(
-                                        track,
-                                        work,
-                                        hide,
-                                        work.coverId?.let(artworkByCover::get),
-                                    )
-                            }
-                        }
-                        .toMap()
-                }
-            for ((index, old) in items.withIndex()) {
-                val metadata = metadataByTrack[old.mediaId] ?: continue
-                if (
-                    index < player.mediaItemCount &&
-                        player.getMediaItemAt(index).mediaId == old.mediaId
-                ) {
-                    val current = player.getMediaItemAt(index)
-                    player.replaceMediaItem(
-                        index,
-                        current.buildUpon().setMediaMetadata(metadata).build(),
-                    )
-                }
-            }
-        }
-        val hasRecent = withContext(Dispatchers.IO) { graph.library.dao.latestProgress() != null }
-        session?.notifyChildrenChanged(RECENT_ROOT, if (hasRecent) 1 else 0, null)
-        session?.notifyChildrenChanged(ResumeCatalog.ROOT, if (hide) 1 else 3, null)
+        refreshSessionArtworkVisibility(graph, player, session, hide)
         refreshSystemSurfaces()
     }
 
@@ -945,20 +655,4 @@ class PlaybackService : MediaLibraryService() {
         WhispWidgetProvider.requestUpdate(this)
         super.onDestroy()
     }
-}
-
-internal fun <T> CoroutineScope.ioResult(block: suspend () -> T): ListenableFuture<T> {
-    val future = SettableFuture.create<T>()
-    val job =
-        launch(Dispatchers.IO) {
-            try {
-                future.set(block())
-            } catch (e: CancellationException) {
-                future.cancel(false)
-            } catch (e: Throwable) {
-                future.setException(e)
-            }
-        }
-    future.addListener({ if (future.isCancelled) job.cancel() }, Runnable::run)
-    return future
 }

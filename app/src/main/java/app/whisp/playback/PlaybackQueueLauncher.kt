@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.playback
+
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.core.net.toUri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
+import app.whisp.data.*
+import kotlin.random.Random
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+
+/** Queue launching, playlist/work/external URI preparation, and MediaItem construction. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class PlaybackQueueLauncher(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val library: LibraryStore,
+    private val images: WhispImages,
+    private val settings: SettingsStore,
+    private val messages: MutableSharedFlow<String>,
+    private val coordinator: PlaybackCoordinator,
+) {
+    private var openJob: Job? = null
+    private var bookmarkLoopJob: Job? = null
+    private var pendingStartPlaying = true
+
+    fun isOpening(): Boolean = openJob?.isActive == true
+
+    fun togglePendingPlay(): Boolean {
+        pendingStartPlaying = !pendingStartPlaying
+        return pendingStartPlaying
+    }
+
+    fun launchLatestResume() {
+        openJob = scope.launch {
+            withContext(Dispatchers.IO) { library.latestDetails() }?.let(::playWork)
+        }
+    }
+
+    fun cancelBookmarkLoop() {
+        bookmarkLoopJob?.cancel()
+        bookmarkLoopJob = null
+    }
+
+    private fun launchOpen(
+        fallbackError: String,
+        initialTrackId: String? = null,
+        block: suspend () -> Unit,
+    ) {
+        coordinator.error.value = null
+        cancelBookmarkLoop()
+        openJob?.cancel()
+        pendingStartPlaying = true
+        coordinator.openingTrackId.value = initialTrackId
+        openJob = scope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                coordinator.reportError(e.message ?: fallbackError)
+            } finally {
+                if (openJob === currentCoroutineContext()[Job]) {
+                    coordinator.openingTrackId.value = null
+                }
+            }
+        }
+    }
+
+    private fun applyQueueAndStart(
+        player: ExoPlayer,
+        tracks: List<TrackEntity>,
+        items: List<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+        shuffledIndices: IntArray? = null,
+    ) {
+        coordinator.queueSnapshot.clear()
+        tracks.forEach { coordinator.queueSnapshot[it.id] = it }
+        coordinator.clearActiveErrorInfo()
+        if (shuffledIndices != null) {
+            player.setMediaItems(items, shuffledIndices[0], 0L)
+            player.setShuffleOrder(
+                ShuffleOrder.DefaultShuffleOrder(shuffledIndices, Random.nextLong()),
+            )
+            player.shuffleModeEnabled = true
+        } else {
+            player.shuffleModeEnabled = false
+            player.setMediaItems(items, startIndex, startPositionMs)
+        }
+        player.prepare()
+        if (pendingStartPlaying) player.play() else player.pause()
+        coordinator.refreshFromPlayer(player, queueDirty = true)
+    }
+
+    fun playWork(
+        detail: WorkDetails,
+        trackId: String? = null,
+        shuffle: Boolean = false,
+        restart: Boolean = false,
+        startPosition: Long? = null,
+    ) {
+        if (
+            coordinator.guardSpeakerPlayback {
+                playWork(detail, trackId, shuffle, restart, startPosition)
+            }
+        ) {
+            return
+        }
+        launchOpen("无法播放该作品", trackId ?: detail.tracks.firstOrNull()?.id) {
+            val savedProgress =
+                if (!restart && !shuffle && trackId == null && startPosition == null)
+                    library.progress(detail.work.id)
+                else null
+            val rawQueue =
+                TrackSections.queue(
+                    detail.tracks,
+                    trackId ?: savedProgress?.trackId,
+                    settings.settings.value.editionPreference,
+                )
+            val ordered = library.availableTracks(detail.work, rawQueue)
+            if (ordered.isEmpty() || (trackId != null && ordered.none { it.id == trackId })) {
+                coordinator.reportError("音轨文件不可用，请检查来源或重新下载")
+                return@launchOpen
+            }
+            val shuffledIndices = if (shuffle) ordered.indices.shuffled().toIntArray() else null
+            val resume =
+                when {
+                    shuffle -> QueuePosition(shuffledIndices!![0], 0L)
+                    restart -> QueuePosition(0, 0L)
+                    trackId != null ->
+                        QueuePosition(
+                            ordered.indexOfFirst { it.id == trackId }.coerceAtLeast(0),
+                            startPosition?.coerceAtLeast(0L) ?: 0L,
+                        )
+                    else -> {
+                        val pos = PlaybackQueue.resume(ordered, savedProgress)
+                        QueuePosition(pos.index, startPosition?.coerceAtLeast(0L) ?: pos.positionMs)
+                    }
+                }
+            val selectedTrack = ordered[resume.index]
+            coordinator.openingTrackId.value = selectedTrack.id
+            // Parallelize service binding and batch URI resolution to slash cold-start latency.
+            val (player, prebuiltItems, continuingSame) =
+                coroutineScope {
+                    val playerDeferred = async { coordinator.ensurePlayer() }
+                    val itemsDeferred = async(Dispatchers.IO) { mediaItems(ordered, detail.work) }
+                    val resolvedPlayer = playerDeferred.await()
+                    val currentQueueIds =
+                        (0 until resolvedPlayer.mediaItemCount).map {
+                            resolvedPlayer.getMediaItemAt(it).mediaId
+                        }
+                    val same =
+                        !restart &&
+                            !shuffle &&
+                            startPosition == null &&
+                            resolvedPlayer.currentMediaItem?.mediaId == selectedTrack.id
+                    if (same && currentQueueIds == ordered.map { it.id }) {
+                        itemsDeferred.cancel()
+                        Triple(resolvedPlayer, null, true)
+                    } else {
+                        Triple(resolvedPlayer, itemsDeferred.await(), same)
+                    }
+                }
+            if (continuingSame) coordinator.subtitles.retry(selectedTrack.id)
+            if (continuingSame && prebuiltItems == null) {
+                coordinator.queueSnapshot.clear()
+                ordered.forEach { coordinator.queueSnapshot[it.id] = it }
+                player.shuffleModeEnabled = false
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(resume.index, 0)
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                if (pendingStartPlaying) player.play() else player.pause()
+                coordinator.refreshFromPlayer(player, queueDirty = true)
+                return@launchOpen
+            }
+            val resumePosition =
+                if (continuingSame) player.currentPosition.coerceAtLeast(0L) else resume.positionMs
+            applyQueueAndStart(
+                player = player,
+                tracks = ordered,
+                items = prebuiltItems!!,
+                startIndex = resume.index,
+                startPositionMs = resumePosition,
+                shuffledIndices = shuffledIndices,
+            )
+        }
+    }
+
+    fun playBookmark(detail: WorkDetails, bookmark: BookmarkEntity, repeat: Boolean = false) {
+        playWork(detail, bookmark.trackId, startPosition = bookmark.positionMs)
+        val launchedOpen = openJob
+        if (repeat && bookmark.endMs != null && bookmark.endMs > bookmark.positionMs) {
+            bookmarkLoopJob = scope.launch {
+                launchedOpen?.join()
+                if (launchedOpen?.isCancelled == true) return@launch
+                if (coordinator.state.value.trackId == bookmark.trackId) {
+                    coordinator.setLoop(bookmark.positionMs, bookmark.endMs)
+                }
+            }
+        }
+    }
+
+    fun playPlaylist(
+        playlistId: String,
+        startItemId: String? = null,
+        shuffle: Boolean = false,
+    ) {
+        if (coordinator.guardSpeakerPlayback { playPlaylist(playlistId, startItemId, shuffle) }) {
+            return
+        }
+        launchOpen("无法播放歌单") {
+            val resolved =
+                withContext(Dispatchers.IO) {
+                    val rawItems = library.dao.playlistItems(playlistId)
+                    if (rawItems.isEmpty()) return@withContext emptyList()
+                    val tracksById =
+                        chunkedQuery(rawItems.map { it.trackId }.distinct()) {
+                                library.dao.tracksByIds(it)
+                            }
+                            .associateBy { it.id }
+                    val worksById =
+                        chunkedQuery(rawItems.map { it.workId }.distinct()) {
+                                library.dao.worksByIds(it)
+                            }
+                            .associateBy { it.id }
+                    rawItems.mapNotNull { item ->
+                        val track = tracksById[item.trackId] ?: return@mapNotNull null
+                        val work = worksById[item.workId] ?: return@mapNotNull null
+                        Triple(item, track, work)
+                    }
+                }
+            if (resolved.isEmpty()) {
+                coordinator.reportError("歌单中暂无可播放曲目")
+                return@launchOpen
+            }
+            val startIndex =
+                if (shuffle) 0
+                else resolved.indexOfFirst { it.first.id == startItemId }.coerceAtLeast(0)
+            val firstEntry = resolved[startIndex]
+            coordinator.openingTrackId.value = firstEntry.second.id
+            val (player, items) =
+                coroutineScope {
+                    val playerDeferred = async { coordinator.ensurePlayer() }
+                    val itemsDeferred =
+                        async(Dispatchers.IO) {
+                            mediaItemsForEntries(resolved.map { it.second to it.third })
+                        }
+                    playerDeferred.await() to itemsDeferred.await()
+                }
+            val shuffledIndices =
+                if (shuffle && items.size > 1) items.indices.shuffled().toIntArray() else null
+            applyQueueAndStart(
+                player = player,
+                tracks = resolved.map { it.second },
+                items = items,
+                startIndex = startIndex,
+                startPositionMs = firstEntry.first.startMs?.coerceAtLeast(0L) ?: 0L,
+                shuffledIndices = shuffledIndices,
+            )
+            val endMs = firstEntry.first.endMs
+            val startMs = firstEntry.first.startMs ?: 0L
+            if (!shuffle && endMs != null && endMs > startMs) coordinator.setLoop(startMs, endMs)
+        }
+    }
+
+    fun appendToQueue(work: WorkEntity, tracks: List<TrackEntity>, playNext: Boolean = false) {
+        if (tracks.isEmpty()) return
+        val player = coordinator.activePlayer
+        if (player == null || player.mediaItemCount == 0) {
+            scope.launch {
+                val detail = withContext(Dispatchers.IO) { library.workDetails(work.id) }
+                if (detail != null) playWork(detail, tracks.first().id)
+            }
+            return
+        }
+        scope.launch {
+            try {
+                val available = library.availableTracks(work, tracks)
+                if (available.isEmpty()) {
+                    coordinator.reportError("音轨文件不可用，请检查来源或重新下载")
+                    return@launch
+                }
+                val items = withContext(Dispatchers.IO) { mediaItems(available, work) }
+                available.forEach { coordinator.queueSnapshot[it.id] = it }
+                val insertAt =
+                    if (playNext)
+                        (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
+                    else player.mediaItemCount
+                player.addMediaItems(insertAt, items)
+                coordinator.refreshFromPlayer(player, queueDirty = true)
+                messages.tryEmit(
+                    if (playNext) "已设为下一首播放（${available.size} 曲）"
+                    else "已加入播放队列（${available.size} 曲）",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                coordinator.reportError(e.message ?: "加入队列失败")
+            }
+        }
+    }
+
+    fun playExternalUri(uri: Uri, mimeType: String? = null) {
+        if (coordinator.guardSpeakerPlayback { playExternalUri(uri, mimeType) }) return
+        launchOpen("无法打开外部媒体文件") {
+            val displayName =
+                withContext(Dispatchers.IO) { resolveDisplayName(uri) }
+                    ?: uri.lastPathSegment
+                    ?: "外部媒体"
+            val player = coordinator.ensurePlayer()
+            val hide = settings.settingsUpdates.first().hideArtwork
+            val metadata =
+                MediaMetadata.Builder()
+                    .setTitle(if (hide) "正在收听" else displayName)
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .build()
+            val item =
+                MediaItem.Builder()
+                    .setMediaId("external|$uri")
+                    .setUri(uri)
+                    .setMimeType(mimeType ?: MediaFormats.videoMimeType(displayName))
+                    .setMediaMetadata(metadata)
+                    .build()
+            applyQueueAndStart(player, emptyList(), listOf(item), 0, 0L)
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+    }
+        .getOrNull()
+
+    fun detachTracks(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        coordinator.subtitles.removeCached(ids)
+        ids.forEach(coordinator.queueSnapshot::remove)
+        val player = coordinator.activePlayer ?: return
+        val currentId = player.currentMediaItem?.mediaId
+        if (currentId != null && currentId in ids) {
+            openJob?.cancel()
+            coordinator.openingTrackId.value = null
+            player.pause()
+            player.clearMediaItems()
+            coordinator.refreshFromPlayer(player)
+            return
+        }
+        for (i in player.mediaItemCount - 1 downTo 0) {
+            if (player.getMediaItemAt(i).mediaId in ids) player.removeMediaItem(i)
+        }
+        coordinator.refreshFromPlayer(player)
+    }
+
+    fun mediaMetadata(
+        track: TrackEntity,
+        work: WorkEntity,
+        hide: Boolean,
+        artworkBytes: ByteArray? = if (hide) null else images.thumbnailBytes(work.coverId),
+    ): MediaMetadata {
+        val extras = Bundle().apply { putString("workId", work.id) }
+        val builder =
+            MediaMetadata.Builder()
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setExtras(extras)
+        if (hide) {
+            builder.setTitle("正在收听")
+        } else {
+            builder.setTitle(track.title)
+            if (work.artist.isNotBlank()) builder.setArtist(work.artist)
+            builder.setAlbumTitle(work.title)
+            artworkBytes?.let {
+                builder.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+        }
+        return builder.build()
+    }
+
+    suspend fun mediaItem(track: TrackEntity, work: WorkEntity): MediaItem =
+        mediaItemsForEntries(listOf(track to work)).single()
+
+    suspend fun mediaItems(tracks: List<TrackEntity>, work: WorkEntity): List<MediaItem> =
+        mediaItemsForEntries(tracks.map { it to work })
+
+    suspend fun mediaItemsForEntries(
+        entries: List<Pair<TrackEntity, WorkEntity>>,
+    ): List<MediaItem> {
+        if (entries.isEmpty()) return emptyList()
+        val hide = settings.settingsUpdates.first().hideArtwork
+        val artworkByCover =
+            if (hide) emptyMap()
+            else
+                entries
+                    .mapNotNull { it.second.coverId }
+                    .distinct()
+                    .mapNotNull { coverId ->
+                        images.thumbnailBytes(coverId)?.let { coverId to it }
+                    }
+                    .toMap()
+        val urisByTrackId = HashMap<String, String>(entries.size)
+        entries
+            .groupBy { it.second.id }
+            .values
+            .forEach { group ->
+                urisByTrackId.putAll(
+                    library.resolveTrackUris(group.map { it.first }, group.first().second),
+                )
+            }
+        return entries.map { (track, work) ->
+            val uri = urisByTrackId[track.id] ?: library.resolveTrackUri(track, work)
+            MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(uri.toUri())
+                .setMimeType(MediaFormats.videoMimeType(track.fileName))
+                .setCustomCacheKey(track.id)
+                .setMediaMetadata(
+                    mediaMetadata(track, work, hide, work.coverId?.let(artworkByCover::get)),
+                )
+                .build()
+        }
+    }
+}

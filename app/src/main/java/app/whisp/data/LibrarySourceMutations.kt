@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/** Source registration, connection validation, and ASMR.ONE mirror/session configuration. */
+internal class LibrarySourceMutations(
+    private val dao: LibraryDao,
+    private val sources: SourceRegistry,
+) {
+    suspend fun addLocal(root: String, name: String): String {
+        val id = stableId(root)
+        dao.putSource(SourceEntity(id, name, SourceKind.LOCAL.raw, root))
+        return id
+    }
+
+    suspend fun addWebDav(name: String, root: String, username: String, password: String): String {
+        val url = root.trim().toHttpUrlOrNull() ?: error("请输入有效的 HTTPS 地址")
+        require(url.scheme == "https" || isLoopbackHost(url.host)) { "请使用 HTTPS 连接 NAS" }
+        require(url.hasNoUserInfo() && url.query == null && url.fragment == null) { "账号请填写在账号栏" }
+        val normalized =
+            url.newBuilder()
+                .apply { if (!url.encodedPath.endsWith('/')) addPathSegment("") }
+                .build()
+                .toString()
+        val id = stableId("$normalized|$username")
+        val source =
+            SourceEntity(
+                id,
+                name.ifBlank { url.host },
+                SourceKind.WEBDAV.raw,
+                normalized,
+                username.trim(),
+                sources.secrets.encrypt(password),
+            )
+        withContext(Dispatchers.IO) {
+            sources.dav.list(normalized.toHttpUrlOrNull()!!, source, password)
+        }
+        dao.putSource(source)
+        return id
+    }
+
+    suspend fun addSmb(
+        name: String,
+        root: String,
+        username: String,
+        password: String,
+        encrypt: Boolean? = null,
+    ): String {
+        val address = SmbAddress.parse(root, encrypt)
+        val account = username.trim()
+        SmbAccount.parse(account)
+        val id = stableId("smb|${address.normalized}|$account")
+        val source =
+            SourceEntity(
+                id,
+                name.ifBlank { address.host },
+                SourceKind.SMB.raw,
+                address.normalized,
+                account,
+                sources.secrets.encrypt(password),
+            )
+        withContext(Dispatchers.IO) { sources.smb.check(source, password) }
+        dao.putSource(source)
+        return id
+    }
+
+    suspend fun addNfs(
+        name: String,
+        root: String,
+        version: Int = 4,
+        uid: Int = 65534,
+        gid: Int = 65534,
+    ): String {
+        val address = NfsAddress.parse(root, version, uid, gid)
+        val id = stableId("nfs|${address.normalized}")
+        val source =
+            SourceEntity(id, name.ifBlank { address.host }, SourceKind.NFS.raw, address.normalized)
+        withContext(Dispatchers.IO) { sources.nfs.check(source) }
+        dao.putSource(source)
+        return id
+    }
+
+    suspend fun addAsmrOne(
+        name: String = "ASMR.ONE",
+        root: String = AsmrOneClient.API_ROOT,
+        token: String = "",
+    ): String {
+        val url = AsmrOneClient.normalizeRootUrl(root)
+        val normalized = url.toString()
+        val isDefault = normalized == AsmrOneClient.API_ROOT && token.isBlank()
+        val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
+        val existing = dao.source(id)
+        if (existing != null) {
+            updateAsmrOneConfig(
+                sourceId = id,
+                name = name,
+                root = normalized,
+                token = token.takeIf { it.isNotBlank() },
+            )
+            return id
+        }
+        val encrypted = if (token.isNotBlank()) sources.secrets.encrypt(token.trim()) else ""
+        dao.putSource(
+            SourceEntity(
+                id = id,
+                name = name.trim().ifBlank { url.host },
+                kind = SourceKind.ASMRONE.raw,
+                root = normalized,
+                secret = encrypted,
+            ),
+        )
+        sources.secrets.evict(id)
+        return id
+    }
+
+    private suspend fun requireAsmrSource(sourceId: String): SourceEntity {
+        val source = dao.source(sourceId) ?: error("来源已移除")
+        require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        return source
+    }
+
+    suspend fun updateAsmrOneConfig(
+        sourceId: String,
+        name: String,
+        root: String,
+        token: String? = null,
+    ): Boolean {
+        val existing = requireAsmrSource(sourceId)
+        val url = AsmrOneClient.normalizeRootUrl(root)
+        val normalized = url.toString()
+        val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
+        val sameCluster = oldHost.isNotEmpty() && AsmrOneClient.sameTrustCluster(oldHost, url.host)
+        val hadAuth = existing.secret.isNotBlank() || existing.username.isNotBlank()
+        val clearedAuth = !sameCluster && token == null && hadAuth
+        val nextSecret =
+            when {
+                token != null && token.isBlank() -> ""
+                token != null -> sources.secrets.encrypt(token.trim())
+                sameCluster -> existing.secret
+                else -> ""
+            }
+        val nextUsername =
+            when {
+                token != null -> ""
+                sameCluster -> existing.username
+                else -> ""
+            }
+        dao.putSource(
+            existing.copy(
+                name = name.trim().ifBlank { url.host },
+                root = normalized,
+                username = nextUsername,
+                secret = nextSecret,
+                error = null,
+            ),
+        )
+        sources.secrets.evict(sourceId)
+        return clearedAuth
+    }
+
+    suspend fun switchAsmrMirror(sourceId: String, newRoot: String): Boolean {
+        val existing = requireAsmrSource(sourceId)
+        return updateAsmrOneConfig(sourceId, existing.name, newRoot, token = null)
+    }
+
+    suspend fun loginAsmrOne(
+        sourceId: String,
+        username: String,
+        password: String,
+        rootOverride: String? = null,
+    ): AsmrSession {
+        val existing = requireAsmrSource(sourceId)
+        val targetUrl = AsmrOneClient.normalizeRootUrl(rootOverride ?: existing.root)
+        val session =
+            withContext(Dispatchers.IO) {
+                AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
+            }
+        val encrypted = sources.secrets.encrypt(session.token)
+        val latest = requireAsmrSource(sourceId)
+        dao.putSource(
+            latest.copy(
+                root = targetUrl.toString(),
+                username = session.username,
+                secret = encrypted,
+                error = null,
+            ),
+        )
+        sources.secrets.evict(sourceId)
+        return session
+    }
+
+    suspend fun verifyAsmrSession(sourceId: String): AsmrSession {
+        val existing = requireAsmrSource(sourceId)
+        val session = withContext(Dispatchers.IO) { sources.asmrClient(existing).verifySession() }
+        if (
+            session.username.isNotBlank() &&
+                (existing.username != session.username || existing.error != null)
+        ) {
+            dao.putSource(existing.copy(username = session.username, error = null))
+        }
+        return session
+    }
+
+    suspend fun logoutAsmrOne(sourceId: String) {
+        val existing = dao.source(sourceId) ?: return
+        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        dao.putSource(existing.copy(username = "", secret = "", error = null))
+        sources.secrets.evict(sourceId)
+    }
+}

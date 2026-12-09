@@ -4,9 +4,6 @@ package app.whisp.playback
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
-import android.os.Bundle
-import android.provider.OpenableColumns
-import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -21,9 +18,7 @@ import app.whisp.data.*
 import app.whisp.system.AudioDeviceMonitor
 import app.whisp.ui.PlaybackState
 import app.whisp.ui.SubtitleLoader
-import app.whisp.ui.clock
 import com.google.common.util.concurrent.ListenableFuture
-import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
@@ -58,6 +53,10 @@ class PlaybackCoordinator(
     val speakerGuardPrompt = MutableStateFlow<String?>(null)
     val subtitles = SubtitleLoader(context, scope, library, settings)
 
+    private val queueLauncher =
+        PlaybackQueueLauncher(context, scope, library, images, settings, messages, this)
+    private val loopControls = PlaybackLoopControls(scope, library, settings, messages, this)
+
     @Volatile private var speakerConfirmedForSession = false
     private var pendingSpeakerAction: (() -> Unit)? = null
 
@@ -80,7 +79,7 @@ class PlaybackCoordinator(
             !speakerConfirmedForSession &&
             audioDevices.refresh().isBuiltInSpeakerOnly
 
-    private fun guardSpeakerPlayback(action: () -> Unit): Boolean {
+    internal fun guardSpeakerPlayback(action: () -> Unit): Boolean {
         if (!isBlockedBySpeakerGuard()) return false
         pendingSpeakerAction = action
         speakerGuardPrompt.value = "当前音频输出为手机扬声器，确定要外放播放吗？"
@@ -100,20 +99,17 @@ class PlaybackCoordinator(
         pendingSpeakerAction = null
     }
 
-    private var activePlayer: ExoPlayer? = null
-    private var activeLoop: AbLoopController? = null
-    private var activeTimer: SleepTimerController? = null
+    internal var activePlayer: ExoPlayer? = null
+    internal var activeLoop: AbLoopController? = null
+    internal var activeTimer: SleepTimerController? = null
     private var videoToggle: ((Boolean) -> Unit)? = null
     private var textToggle: ((Boolean) -> Unit)? = null
     private val videoOwners = mutableSetOf<Any>()
     private val subtitleOwners = mutableSetOf<Any>()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var openJob: Job? = null
-    private var bookmarkLoopJob: Job? = null
-    private var pendingStartPlaying = true
     private var queueLoadJob: Job? = null
-    private val queueSnapshot = mutableMapOf<String, TrackEntity>()
+    internal val queueSnapshot = mutableMapOf<String, TrackEntity>()
 
     private val playerListener =
         object : Player.Listener {
@@ -137,6 +133,10 @@ class PlaybackCoordinator(
         }
 
     private var activeErrorInfo: PlaybackErrorInfo? = null
+
+    internal fun clearActiveErrorInfo() {
+        activeErrorInfo = null
+    }
 
     internal fun setPlaybackError(info: PlaybackErrorInfo) {
         activeErrorInfo = info
@@ -175,8 +175,7 @@ class PlaybackCoordinator(
     internal fun detach(player: ExoPlayer) {
         if (activePlayer !== player) return
         player.removeListener(playerListener)
-        bookmarkLoopJob?.cancel()
-        bookmarkLoopJob = null
+        queueLauncher.cancelBookmarkLoop()
         queueLoadJob?.cancel()
         queueLoadJob = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -212,7 +211,7 @@ class PlaybackCoordinator(
         activePlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs.value
 
     /** Connects to PlaybackService on demand so MediaLibraryService stays started & bound. */
-    private suspend fun ensurePlayer(): ExoPlayer {
+    internal suspend fun ensurePlayer(): ExoPlayer {
         activePlayer?.let {
             return it
         }
@@ -285,58 +284,8 @@ class PlaybackCoordinator(
         if (bufferedMs.value != buf) bufferedMs.value = buf
     }
 
-    private fun indexOfTrack(player: Player, trackId: String): Int? =
+    internal fun indexOfTrack(player: Player, trackId: String): Int? =
         (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == trackId }
-
-    private fun launchOpen(
-        fallbackError: String,
-        initialTrackId: String? = null,
-        block: suspend () -> Unit,
-    ) {
-        error.value = null
-        bookmarkLoopJob?.cancel()
-        bookmarkLoopJob = null
-        openJob?.cancel()
-        pendingStartPlaying = true
-        openingTrackId.value = initialTrackId
-        openJob = scope.launch {
-            try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                reportError(e.message ?: fallbackError)
-            } finally {
-                if (openJob === currentCoroutineContext()[Job]) openingTrackId.value = null
-            }
-        }
-    }
-
-    private fun applyQueueAndStart(
-        player: ExoPlayer,
-        tracks: List<TrackEntity>,
-        items: List<MediaItem>,
-        startIndex: Int,
-        startPositionMs: Long,
-        shuffledIndices: IntArray? = null,
-    ) {
-        queueSnapshot.clear()
-        tracks.forEach { queueSnapshot[it.id] = it }
-        activeErrorInfo = null
-        if (shuffledIndices != null) {
-            player.setMediaItems(items, shuffledIndices[0], 0L)
-            player.setShuffleOrder(
-                ShuffleOrder.DefaultShuffleOrder(shuffledIndices, Random.nextLong()),
-            )
-            player.shuffleModeEnabled = true
-        } else {
-            player.shuffleModeEnabled = false
-            player.setMediaItems(items, startIndex, startPositionMs)
-        }
-        player.prepare()
-        if (pendingStartPlaying) player.play() else player.pause()
-        refreshFromPlayer(player, queueDirty = true)
-    }
 
     private fun resumeReadyPlayer(player: ExoPlayer) {
         activeErrorInfo = null
@@ -351,209 +300,46 @@ class PlaybackCoordinator(
         shuffle: Boolean = false,
         restart: Boolean = false,
         startPosition: Long? = null,
-    ) {
-        if (guardSpeakerPlayback { playWork(detail, trackId, shuffle, restart, startPosition) }) {
-            return
-        }
-        launchOpen("无法播放该作品", trackId ?: detail.tracks.firstOrNull()?.id) {
-            val savedProgress =
-                if (!restart && !shuffle && trackId == null && startPosition == null)
-                    library.progress(detail.work.id)
-                else null
-            val rawQueue =
-                TrackSections.queue(
-                    detail.tracks,
-                    trackId ?: savedProgress?.trackId,
-                    settings.settings.value.editionPreference,
-                )
-            val ordered = library.availableTracks(detail.work, rawQueue)
-            if (ordered.isEmpty() || (trackId != null && ordered.none { it.id == trackId })) {
-                reportError("音轨文件不可用，请检查来源或重新下载")
-                return@launchOpen
-            }
-            val shuffledIndices = if (shuffle) ordered.indices.shuffled().toIntArray() else null
-            val resume =
-                when {
-                    shuffle -> QueuePosition(shuffledIndices!![0], 0L)
-                    restart -> QueuePosition(0, 0L)
-                    trackId != null ->
-                        QueuePosition(
-                            ordered.indexOfFirst { it.id == trackId }.coerceAtLeast(0),
-                            startPosition?.coerceAtLeast(0L) ?: 0L,
-                        )
-                    else -> {
-                        val pos = PlaybackQueue.resume(ordered, savedProgress)
-                        QueuePosition(pos.index, startPosition?.coerceAtLeast(0L) ?: pos.positionMs)
-                    }
-                }
-            val selectedTrack = ordered[resume.index]
-            openingTrackId.value = selectedTrack.id
-            // Parallelize service binding and batch URI resolution to slash cold-start latency.
-            val (player, prebuiltItems, continuingSame) =
-                coroutineScope {
-                    val playerDeferred = async { ensurePlayer() }
-                    val itemsDeferred = async(Dispatchers.IO) { mediaItems(ordered, detail.work) }
-                    val resolvedPlayer = playerDeferred.await()
-                    val currentQueueIds =
-                        (0 until resolvedPlayer.mediaItemCount).map {
-                            resolvedPlayer.getMediaItemAt(it).mediaId
-                        }
-                    val same =
-                        !restart &&
-                            !shuffle &&
-                            startPosition == null &&
-                            resolvedPlayer.currentMediaItem?.mediaId == selectedTrack.id
-                    if (same && currentQueueIds == ordered.map { it.id }) {
-                        itemsDeferred.cancel()
-                        Triple(resolvedPlayer, null, true)
-                    } else {
-                        Triple(resolvedPlayer, itemsDeferred.await(), same)
-                    }
-                }
-            if (continuingSame) subtitles.retry(selectedTrack.id)
-            if (continuingSame && prebuiltItems == null) {
-                queueSnapshot.clear()
-                ordered.forEach { queueSnapshot[it.id] = it }
-                player.shuffleModeEnabled = false
-                if (player.playbackState == Player.STATE_ENDED) player.seekTo(resume.index, 0)
-                if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                if (pendingStartPlaying) player.play() else player.pause()
-                refreshFromPlayer(player, queueDirty = true)
-                return@launchOpen
-            }
-            val resumePosition =
-                if (continuingSame) player.currentPosition.coerceAtLeast(0L) else resume.positionMs
-            applyQueueAndStart(
-                player = player,
-                tracks = ordered,
-                items = prebuiltItems!!,
-                startIndex = resume.index,
-                startPositionMs = resumePosition,
-                shuffledIndices = shuffledIndices,
-            )
-        }
-    }
+    ) = queueLauncher.playWork(detail, trackId, shuffle, restart, startPosition)
 
-    fun playBookmark(detail: WorkDetails, bookmark: BookmarkEntity, repeat: Boolean = false) {
-        playWork(detail, bookmark.trackId, startPosition = bookmark.positionMs)
-        val launchedOpen = openJob
-        if (repeat && bookmark.endMs != null && bookmark.endMs > bookmark.positionMs) {
-            bookmarkLoopJob = scope.launch {
-                launchedOpen?.join()
-                if (launchedOpen?.isCancelled == true) return@launch
-                if (state.value.trackId == bookmark.trackId) {
-                    setLoop(bookmark.positionMs, bookmark.endMs)
-                }
-            }
-        }
-    }
+    fun playBookmark(detail: WorkDetails, bookmark: BookmarkEntity, repeat: Boolean = false) =
+        queueLauncher.playBookmark(detail, bookmark, repeat)
 
-    /** Plays a cross-work custom playlist, preserving per-work covers and optional A-B ranges. */
     fun playPlaylist(
         playlistId: String,
         startItemId: String? = null,
         shuffle: Boolean = false,
-    ) {
-        if (guardSpeakerPlayback { playPlaylist(playlistId, startItemId, shuffle) }) return
-        launchOpen("无法播放歌单") {
-            val resolved =
-                withContext(Dispatchers.IO) {
-                    val rawItems = library.dao.playlistItems(playlistId)
-                    if (rawItems.isEmpty()) return@withContext emptyList()
-                    val tracksById =
-                        chunkedQuery(rawItems.map { it.trackId }.distinct()) {
-                                library.dao.tracksByIds(it)
-                            }
-                            .associateBy { it.id }
-                    val worksById =
-                        chunkedQuery(rawItems.map { it.workId }.distinct()) {
-                                library.dao.worksByIds(it)
-                            }
-                            .associateBy { it.id }
-                    rawItems.mapNotNull { item ->
-                        val track = tracksById[item.trackId] ?: return@mapNotNull null
-                        val work = worksById[item.workId] ?: return@mapNotNull null
-                        Triple(item, track, work)
-                    }
-                }
-            if (resolved.isEmpty()) {
-                reportError("歌单中暂无可播放曲目")
-                return@launchOpen
-            }
-            val startIndex =
-                if (shuffle) 0
-                else resolved.indexOfFirst { it.first.id == startItemId }.coerceAtLeast(0)
-            val firstEntry = resolved[startIndex]
-            openingTrackId.value = firstEntry.second.id
-            val (player, items) =
-                coroutineScope {
-                    val playerDeferred = async { ensurePlayer() }
-                    val itemsDeferred =
-                        async(Dispatchers.IO) {
-                            mediaItemsForEntries(resolved.map { it.second to it.third })
-                        }
-                    playerDeferred.await() to itemsDeferred.await()
-                }
-            val shuffledIndices =
-                if (shuffle && items.size > 1) items.indices.shuffled().toIntArray() else null
-            applyQueueAndStart(
-                player = player,
-                tracks = resolved.map { it.second },
-                items = items,
-                startIndex = startIndex,
-                startPositionMs = firstEntry.first.startMs?.coerceAtLeast(0L) ?: 0L,
-                shuffledIndices = shuffledIndices,
-            )
-            val endMs = firstEntry.first.endMs
-            val startMs = firstEntry.first.startMs ?: 0L
-            if (!shuffle && endMs != null && endMs > startMs) setLoop(startMs, endMs)
-        }
-    }
+    ) = queueLauncher.playPlaylist(playlistId, startItemId, shuffle)
 
-    /** Inserts tracks right after the active item ([playNext] = true) or appends to queue end. */
-    fun appendToQueue(work: WorkEntity, tracks: List<TrackEntity>, playNext: Boolean = false) {
-        if (tracks.isEmpty()) return
-        val player = activePlayer
-        if (player == null || player.mediaItemCount == 0) {
-            scope.launch {
-                val detail = withContext(Dispatchers.IO) { library.workDetails(work.id) }
-                if (detail != null) {
-                    playWork(detail, tracks.first().id)
-                }
-            }
-            return
-        }
-        scope.launch {
-            try {
-                val available = library.availableTracks(work, tracks)
-                if (available.isEmpty()) {
-                    reportError("音轨文件不可用，请检查来源或重新下载")
-                    return@launch
-                }
-                val items = withContext(Dispatchers.IO) { mediaItems(available, work) }
-                available.forEach { queueSnapshot[it.id] = it }
-                val insertAt =
-                    if (playNext)
-                        (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
-                    else player.mediaItemCount
-                player.addMediaItems(insertAt, items)
-                refreshFromPlayer(player, queueDirty = true)
-                messages.tryEmit(
-                    if (playNext) "已设为下一首播放（${available.size} 曲）"
-                    else "已加入播放队列（${available.size} 曲）",
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                reportError(e.message ?: "加入队列失败")
-            }
-        }
-    }
+    fun appendToQueue(work: WorkEntity, tracks: List<TrackEntity>, playNext: Boolean = false) =
+        queueLauncher.appendToQueue(work, tracks, playNext)
+
+    fun playExternalUri(uri: Uri, mimeType: String? = null) =
+        queueLauncher.playExternalUri(uri, mimeType)
+
+    fun detachTracks(ids: Set<String>) = queueLauncher.detachTracks(ids)
+
+    fun mediaMetadata(
+        track: TrackEntity,
+        work: WorkEntity,
+        hide: Boolean,
+        artworkBytes: ByteArray? = if (hide) null else images.thumbnailBytes(work.coverId),
+    ): MediaMetadata = queueLauncher.mediaMetadata(track, work, hide, artworkBytes)
+
+    suspend fun mediaItem(track: TrackEntity, work: WorkEntity): MediaItem =
+        queueLauncher.mediaItem(track, work)
+
+    suspend fun mediaItems(tracks: List<TrackEntity>, work: WorkEntity): List<MediaItem> =
+        queueLauncher.mediaItems(tracks, work)
+
+    suspend fun mediaItemsForEntries(
+        entries: List<Pair<TrackEntity, WorkEntity>>,
+    ): List<MediaItem> = queueLauncher.mediaItemsForEntries(entries)
 
     fun togglePlay() {
-        if (openJob?.isActive == true) {
-            pendingStartPlaying = !pendingStartPlaying
-            state.update { it.copy(playWhenReady = pendingStartPlaying) }
+        if (queueLauncher.isOpening()) {
+            val next = queueLauncher.togglePendingPlay()
+            state.update { it.copy(playWhenReady = next) }
             return
         }
         val player = activePlayer
@@ -563,9 +349,7 @@ class PlaybackCoordinator(
         }
         if (guardSpeakerPlayback { togglePlay() }) return
         if (player == null || player.mediaItemCount == 0) {
-            openJob = scope.launch {
-                withContext(Dispatchers.IO) { library.latestDetails() }?.let(::playWork)
-            }
+            queueLauncher.launchLatestResume()
             return
         }
         resumeReadyPlayer(player)
@@ -589,76 +373,6 @@ class PlaybackCoordinator(
         }
         resumeReadyPlayer(player)
     }
-
-    fun startSleepTimerFromSystem(minutes: Int) {
-        scope.launch {
-            runCatching { ensurePlayer() }
-            activeTimer?.setMinutes(minutes.coerceAtLeast(0))
-        }
-    }
-
-    fun quickBookmarkCurrent() {
-        val player = activePlayer ?: return
-        val item = player.currentMediaItem ?: return
-        val trackId = item.mediaId
-        val workId = item.mediaMetadata.extras?.getString("workId") ?: return
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val cues = subtitles.cues.value
-        val offsetMs = library.subtitleOffsetFor(trackId)
-        val cueIndex = SubtitleTimeline.anchor(cues, (pos - offsetMs).coerceAtLeast(0L))
-        val title =
-            cues.getOrNull(cueIndex)?.text?.takeIf { it.isNotBlank() }
-                ?: item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
-                ?: clock(pos)
-        scope.launch {
-            library.saveBookmark(
-                BookmarkEntity(
-                    id = UUID.randomUUID().toString(),
-                    workId = workId,
-                    trackId = trackId,
-                    positionMs = pos,
-                    title = title,
-                ),
-            )
-            messages.tryEmit("已保存片段 · ${clock(pos)}")
-        }
-    }
-
-    fun playExternalUri(uri: Uri, mimeType: String? = null) {
-        if (guardSpeakerPlayback { playExternalUri(uri, mimeType) }) return
-        launchOpen("无法打开外部媒体文件") {
-            val displayName =
-                withContext(Dispatchers.IO) { resolveDisplayName(uri) }
-                    ?: uri.lastPathSegment
-                    ?: "外部媒体"
-            val player = ensurePlayer()
-            val hide = settings.settingsUpdates.first().hideArtwork
-            val metadata =
-                MediaMetadata.Builder()
-                    .setTitle(if (hide) "正在收听" else displayName)
-                    .setIsBrowsable(false)
-                    .setIsPlayable(true)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                    .build()
-            val item =
-                MediaItem.Builder()
-                    .setMediaId("external|$uri")
-                    .setUri(uri)
-                    .setMimeType(mimeType ?: MediaFormats.videoMimeType(displayName))
-                    .setMediaMetadata(metadata)
-                    .build()
-            applyQueueAndStart(player, emptyList(), listOf(item), 0, 0L)
-        }
-    }
-
-    private fun resolveDisplayName(uri: Uri): String? = runCatching {
-        context.contentResolver
-            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
-            }
-    }
-        .getOrNull()
 
     fun seek(position: Long) {
         val player = activePlayer ?: return
@@ -726,43 +440,12 @@ class PlaybackCoordinator(
         refreshFromPlayer(player, queueDirty = true)
     }
 
-    /**
-     * Temporarily applies a playback speed (e.g. fullscreen 2x long-press) without overwriting
-     * preferences.
-     */
     fun setTemporarySpeed(speed: Float) {
         activePlayer?.setPlaybackSpeed(speed.coerceIn(0.5f, 3.0f))
     }
 
     fun restoreConfiguredSpeed() {
         activePlayer?.setPlaybackSpeed(settings.settings.value.playbackSpeed.coerceIn(0.5f, 2.0f))
-    }
-
-    fun jumpToTimerStartAnchor() {
-        val anchor =
-            activeTimer?.lastStartAnchor
-                ?: settings.sleepStartAnchor.value?.let {
-                    TimerStartAnchor(it.trackId, it.positionMs, it.workId)
-                }
-                ?: return
-        val player = activePlayer
-        val index = player?.let { indexOfTrack(it, anchor.trackId) }
-        if (player != null && index != null) {
-            player.seekTo(index, anchor.positionMs)
-            activeTimer?.clearStartAnchor()
-            scope.launch { settings.saveSleepStartAnchor(null) }
-        } else if (anchor.workId.isNotBlank()) {
-            scope.launch {
-                val detail = withContext(Dispatchers.IO) { library.workDetails(anchor.workId) }
-                if (detail != null) {
-                    activeTimer?.clearStartAnchor()
-                    settings.saveSleepStartAnchor(null)
-                    playWork(detail, anchor.trackId, startPosition = anchor.positionMs)
-                } else {
-                    messages.tryEmit("原作品已移除，无法回到定时起点")
-                }
-            }
-        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -781,106 +464,34 @@ class PlaybackCoordinator(
             }
     }
 
-    fun setTimer(minutes: Int) {
-        activeTimer?.setMinutes(minutes)
-    }
+    fun startSleepTimerFromSystem(minutes: Int) = loopControls.startSleepTimerFromSystem(minutes)
 
-    fun extendTimer(deltaMinutes: Int) {
-        activeTimer?.extendMinutes(deltaMinutes)
-    }
+    fun quickBookmarkCurrent() = loopControls.quickBookmarkCurrent()
 
-    fun setStopAfterTrack(enabled: Boolean) {
-        activeTimer?.setStopAfterTrack(enabled)
-    }
+    fun jumpToTimerStartAnchor() = loopControls.jumpToTimerStartAnchor()
 
-    fun setLoop(start: Long, end: Long) {
-        loopDraftStart.value = -1L
-        activeLoop?.set(start, end)
-    }
+    fun setTimer(minutes: Int) = loopControls.setTimer(minutes)
 
-    fun setLoopDraftStart(positionMs: Long) {
-        val player = activePlayer ?: return
-        if (player.currentMediaItem == null) return
-        val duration = player.duration.takeIf { it > 0 }
-        val clamped =
-            if (duration != null) positionMs.coerceIn(0L, duration)
-            else positionMs.coerceAtLeast(0L)
-        activeLoop?.clear()
-        loopDraftStart.value = clamped
-    }
+    fun extendTimer(deltaMinutes: Int) = loopControls.extendTimer(deltaMinutes)
 
-    fun adjustLoop(deltaStartMs: Long = 0L, deltaEndMs: Long = 0L, preview: Boolean = false) {
-        val loop = activeLoop ?: return
-        val player = activePlayer ?: return
-        val duration = player.duration.takeIf { it > 0L }
-        if (loop.active) {
-            val minSpan = 500L
-            val maxEnd = duration ?: Long.MAX_VALUE
-            var nextStart = loop.startMs
-            var nextEnd = loop.endMs.coerceAtMost(maxEnd)
-            if (deltaStartMs != 0L) {
-                val upperStart = (nextEnd - minSpan).coerceAtLeast(0L)
-                nextStart = (loop.startMs + deltaStartMs).coerceIn(0L, upperStart)
-            }
-            if (deltaEndMs != 0L) {
-                val lowerEnd = (nextStart + minSpan).coerceAtMost(maxEnd)
-                nextEnd = (loop.endMs + deltaEndMs).coerceIn(lowerEnd, maxEnd)
-            }
-            if (nextEnd - nextStart >= minSpan) {
-                loop.set(nextStart, nextEnd)
-                if (preview) {
-                    val previewTarget =
-                        if (deltaEndMs != 0L && deltaStartMs == 0L) {
-                            (nextEnd - 1_500L).coerceAtLeast(nextStart)
-                        } else {
-                            nextStart
-                        }
-                    player.seekTo(previewTarget)
-                }
-            }
-        } else if (loopDraftStart.value >= 0L && deltaStartMs != 0L) {
-            val upper = duration ?: Long.MAX_VALUE
-            val next = (loopDraftStart.value + deltaStartMs).coerceIn(0L, upper)
-            loopDraftStart.value = next
-            if (preview) player.seekTo(next)
-        }
-    }
+    fun setStopAfterTrack(enabled: Boolean) = loopControls.setStopAfterTrack(enabled)
 
-    fun restoreLastClearedLoop() {
-        val prev = activeLoop?.lastClearedBySeek ?: return
-        val player = activePlayer ?: return
-        activeLoop?.set(prev.startMs, prev.endMs)
-        player.seekTo(prev.startMs)
-    }
+    fun setLoop(start: Long, end: Long) = loopControls.setLoop(start, end)
 
-    fun dismissClearedLoop() {
-        activeLoop?.dismissClearedHistory()
-        lastClearedLoop.value = null
-    }
+    fun setLoopDraftStart(positionMs: Long) = loopControls.setLoopDraftStart(positionMs)
 
-    fun markLoopStart() {
-        val player = activePlayer ?: return
-        if (player.currentMediaItem == null) return
-        loopDraftStart.value = player.currentPosition.coerceAtLeast(0L)
-    }
+    fun adjustLoop(deltaStartMs: Long = 0L, deltaEndMs: Long = 0L, preview: Boolean = false) =
+        loopControls.adjustLoop(deltaStartMs, deltaEndMs, preview)
 
-    fun markLoopEnd(): Boolean {
-        val player = activePlayer ?: return false
-        val start = loopDraftStart.value
-        val end = player.currentPosition.coerceAtLeast(0L)
-        if (start < 0L || end - start < 500L) {
-            reportError("循环区间需至少 0.5 秒")
-            return false
-        }
-        loopDraftStart.value = -1L
-        activeLoop?.set(start, end)
-        return true
-    }
+    fun restoreLastClearedLoop() = loopControls.restoreLastClearedLoop()
 
-    fun clearLoop() {
-        loopDraftStart.value = -1L
-        activeLoop?.clear()
-    }
+    fun dismissClearedLoop() = loopControls.dismissClearedLoop()
+
+    fun markLoopStart() = loopControls.markLoopStart()
+
+    fun markLoopEnd(): Boolean = loopControls.markLoopEnd()
+
+    fun clearLoop() = loopControls.clearLoop()
 
     fun videoVisibility(owner: Any, visible: Boolean) {
         if (visible) videoOwners += owner else videoOwners -= owner
@@ -898,106 +509,12 @@ class PlaybackCoordinator(
         videoToggle?.invoke(videoOwners.isNotEmpty() && !enabled)
     }
 
-    fun detachTracks(ids: Set<String>) {
-        if (ids.isEmpty()) return
-        subtitles.removeCached(ids)
-        ids.forEach(queueSnapshot::remove)
-        val player = activePlayer ?: return
-        val currentId = player.currentMediaItem?.mediaId
-        if (currentId != null && currentId in ids) {
-            openJob?.cancel()
-            openingTrackId.value = null
-            player.pause()
-            player.clearMediaItems()
-            refreshFromPlayer(player)
-            return
-        }
-        for (i in player.mediaItemCount - 1 downTo 0) {
-            if (player.getMediaItemAt(i).mediaId in ids) player.removeMediaItem(i)
-        }
-        refreshFromPlayer(player)
-    }
-
-    fun mediaMetadata(
-        track: TrackEntity,
-        work: WorkEntity,
-        hide: Boolean,
-        artworkBytes: ByteArray? = if (hide) null else images.thumbnailBytes(work.coverId),
-    ): MediaMetadata {
-        val extras = Bundle().apply { putString("workId", work.id) }
-        val builder =
-            MediaMetadata.Builder()
-                .setIsBrowsable(false)
-                .setIsPlayable(true)
-                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                .setExtras(extras)
-        if (hide) {
-            builder.setTitle("正在收听")
-        } else {
-            builder.setTitle(track.title)
-            if (work.artist.isNotBlank()) builder.setArtist(work.artist)
-            builder.setAlbumTitle(work.title)
-            artworkBytes?.let {
-                builder.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-            }
-        }
-        return builder.build()
-    }
-
-    suspend fun mediaItem(track: TrackEntity, work: WorkEntity): MediaItem =
-        mediaItemsForEntries(listOf(track to work)).single()
-
-    /**
-     * Builds a queue sharing a single hideArtwork preference lookup, batch URI resolution & cover
-     * encode.
-     */
-    suspend fun mediaItems(tracks: List<TrackEntity>, work: WorkEntity): List<MediaItem> =
-        mediaItemsForEntries(tracks.map { it to work })
-
-    suspend fun mediaItemsForEntries(
-        entries: List<Pair<TrackEntity, WorkEntity>>,
-    ): List<MediaItem> {
-        if (entries.isEmpty()) return emptyList()
-        val hide = settings.settingsUpdates.first().hideArtwork
-        val artworkByCover =
-            if (hide) emptyMap()
-            else
-                entries
-                    .mapNotNull { it.second.coverId }
-                    .distinct()
-                    .mapNotNull { coverId ->
-                        images.thumbnailBytes(coverId)?.let { coverId to it }
-                    }
-                    .toMap()
-        val urisByTrackId = HashMap<String, String>(entries.size)
-        entries
-            .groupBy { it.second.id }
-            .values
-            .forEach { group ->
-                urisByTrackId.putAll(
-                    library.resolveTrackUris(group.map { it.first }, group.first().second),
-                )
-            }
-        return entries.map { (track, work) ->
-            val uri = urisByTrackId[track.id] ?: library.resolveTrackUri(track, work)
-            MediaItem.Builder()
-                .setMediaId(track.id)
-                .setUri(uri.toUri())
-                .setMimeType(MediaFormats.videoMimeType(track.fileName))
-                .setCustomCacheKey(track.id)
-                .setMediaMetadata(
-                    mediaMetadata(track, work, hide, work.coverId?.let(artworkByCover::get)),
-                )
-                .build()
-        }
-    }
-
-    private fun reportError(message: String) {
+    internal fun reportError(message: String) {
         error.value = message
         messages.tryEmit(message)
     }
 
-    private fun refreshFromPlayer(player: Player, queueDirty: Boolean = true) {
+    internal fun refreshFromPlayer(player: Player, queueDirty: Boolean = true) {
         val item = player.currentMediaItem
         val trackId = item?.mediaId
         val previousTrackId = state.value.trackId

@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.ui
+
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import app.whisp.AppGraph
+import app.whisp.data.*
+import app.whisp.playback.PlaybackCoordinator
+import java.util.UUID
+import kotlinx.coroutines.launch
+
+@Stable
+internal class PlayerSheetState(
+    queueState: MutableState<Boolean>,
+    fragmentsState: MutableState<Boolean>,
+    timerState: MutableState<Boolean>,
+    preferencesState: MutableState<Boolean>,
+    subtitleTuneState: MutableState<Boolean>,
+    subtitlePickerState: MutableState<Boolean>,
+    subtitleSearchState: MutableState<Boolean>,
+    inlineAbBarState: MutableState<Boolean>,
+    moreState: MutableState<Boolean>,
+    preciseState: MutableState<Boolean>,
+    bookmarkState: MutableState<BookmarkDraft?>,
+    playlistRequestState: MutableState<PlaylistAddRequest?>,
+    subtitleActionState: MutableState<Cue?>,
+) {
+    var queue by queueState
+    var fragments by fragmentsState
+    var timer by timerState
+    var preferences by preferencesState
+    var subtitleTune by subtitleTuneState
+    var subtitlePicker by subtitlePickerState
+    var subtitleSearch by subtitleSearchState
+    var inlineAbBar by inlineAbBarState
+    var more by moreState
+    var precise by preciseState
+    var bookmark by bookmarkState
+    var playlistRequest by playlistRequestState
+    var subtitleAction by subtitleActionState
+}
+
+@Composable
+internal fun rememberPlayerSheetState(trackId: String?): PlayerSheetState {
+    val queue = rememberSaveable { mutableStateOf(false) }
+    val fragments = rememberSaveable { mutableStateOf(false) }
+    val timer = rememberSaveable { mutableStateOf(false) }
+    val preferences = rememberSaveable { mutableStateOf(false) }
+    val subtitleTune = rememberSaveable { mutableStateOf(false) }
+    val subtitlePicker = rememberSaveable { mutableStateOf(false) }
+    val subtitleSearch = rememberSaveable { mutableStateOf(false) }
+    val inlineAbBar = rememberSaveable { mutableStateOf(false) }
+    val more = rememberSaveable { mutableStateOf(false) }
+    val precise = rememberSaveable { mutableStateOf(false) }
+    val bookmark = remember { mutableStateOf<BookmarkDraft?>(null) }
+    val playlistRequest = remember { mutableStateOf<PlaylistAddRequest?>(null) }
+    val subtitleAction = remember(trackId) { mutableStateOf<Cue?>(null) }
+    return remember(trackId) {
+        PlayerSheetState(
+            queue,
+            fragments,
+            timer,
+            preferences,
+            subtitleTune,
+            subtitlePicker,
+            subtitleSearch,
+            inlineAbBar,
+            more,
+            precise,
+            bookmark,
+            playlistRequest,
+            subtitleAction,
+        )
+    }
+}
+
+@Composable
+internal fun PlayerSheetsHost(
+    graph: AppGraph,
+    playback: PlaybackCoordinator,
+    detail: WorkDetails,
+    track: TrackEntity,
+    state: PlaybackState,
+    shownTrack: TrackEntity?,
+    queueTracks: List<TrackEntity>,
+    settings: Settings,
+    cues: List<Cue>,
+    displayCues: List<DisplayCue>,
+    trackOffsetMs: Long,
+    markA: Long,
+    workBookmarks: List<BookmarkEntity>,
+    subtitleCandidates: List<AttachmentEntity>,
+    activePrimarySubId: String?,
+    activeSecondarySubId: String?,
+    hasSubtitleOverride: Boolean,
+    hasAnySubtitles: Boolean,
+    audioOutputLabel: String,
+    sheets: PlayerSheetState,
+    onFollowSignal: () -> Unit,
+    onUpdateSettings: ((Settings) -> Settings) -> Unit,
+    onOpenDetail: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val snackbarHost = LocalSnackbarHost.current
+    val haptics = rememberWhispHaptics()
+    val scope = rememberCoroutineScope()
+    val importSubtitleLauncher = rememberSubtitleImporter(graph, detail.work.id, track.id)
+
+    if (sheets.queue) {
+        PlayerQueueSheet(
+            queueTracks = queueTracks,
+            activeTrackId = state.trackId,
+            shuffleEnabled = state.shuffleEnabled,
+            onToggleShuffle = playback::toggleShuffle,
+            onMoveTrack = playback::moveQueuedTrack,
+            onSelect = playback::selectQueuedTrack,
+            onDismiss = { sheets.queue = false },
+            detail = detail,
+            onSwitchSectionTrack = { targetTrackId ->
+                val savedPos = graph.library.savedTrackPosition(targetTrackId)
+                playback.playWork(detail, targetTrackId, startPosition = savedPos)
+            },
+        )
+    }
+    if (sheets.fragments) {
+        PlayerFragmentsSheet(
+            detail = detail,
+            track = track,
+            state = state,
+            markA = markA,
+            shownTrack = shownTrack,
+            cues = cues,
+            trackOffsetMs = trackOffsetMs,
+            bookmarks = workBookmarks,
+            playback = playback,
+            onDeleteBookmark = { item ->
+                scope.launch {
+                    graph.library.deleteBookmark(item.id)
+                    val res =
+                        snackbarHost?.showSnackbar(
+                            message = "已删除片段",
+                            actionLabel = "撤销",
+                            duration = SnackbarDuration.Short,
+                        )
+                    if (res == SnackbarResult.ActionPerformed) graph.library.saveBookmark(item)
+                }
+            },
+            onAddBookmarkToPlaylist = { item ->
+                sheets.playlistRequest =
+                    PlaylistAddRequest(
+                        workId = detail.work.id,
+                        trackIds = listOf(item.trackId),
+                        startMs = item.positionMs,
+                        endMs = item.endMs,
+                        label = item.title,
+                    )
+            },
+            haptics = haptics,
+            onCreateBookmark = { sheets.bookmark = it },
+            onOpenInlineAb = { sheets.inlineAbBar = true },
+            onDismiss = { sheets.fragments = false },
+        )
+    }
+    sheets.playlistRequest?.let { req ->
+        AddToPlaylistSheet(
+            graph = graph,
+            request = req,
+            onDismiss = { sheets.playlistRequest = null },
+        )
+    }
+    if (sheets.timer) {
+        SleepTimerDialog(
+            timerEnd = state.timerEnd,
+            stopAfterTrack = state.timerStopAfterTrack,
+            sleepFadeSeconds = settings.sleepFadeSeconds,
+            shakeExtendTimer = settings.shakeExtendTimer,
+            timerStartAnchor = state.timerStartAnchor,
+            haptics = haptics,
+            onSelectMinutes = playback::setTimer,
+            onExtendMinutes = playback::extendTimer,
+            onStopAfterTrack = playback::setStopAfterTrack,
+            onSelectFadeSeconds = { sec -> onUpdateSettings { it.copy(sleepFadeSeconds = sec) } },
+            onToggleShakeExtend = { enabled ->
+                onUpdateSettings { it.copy(shakeExtendTimer = enabled) }
+            },
+            onJumpToStartAnchor = playback::jumpToTimerStartAnchor,
+            onDismiss = { sheets.timer = false },
+        )
+    }
+    sheets.bookmark?.let { draft ->
+        SaveBookmarkDialog(
+            draft = draft,
+            haptics = haptics,
+            onSave = { title ->
+                scope.launch {
+                    graph.library.saveBookmark(
+                        BookmarkEntity(
+                            id = UUID.randomUUID().toString(),
+                            workId = detail.work.id,
+                            trackId = draft.trackId,
+                            positionMs = draft.position,
+                            title = title.ifBlank { clock(draft.position) },
+                            endMs = draft.end,
+                        ),
+                    )
+                }
+            },
+            onDismiss = { sheets.bookmark = null },
+        )
+    }
+    sheets.subtitleAction?.let { cue ->
+        val cueStart = (cue.startMs + trackOffsetMs).coerceAtLeast(0L)
+        val cueEnd =
+            cue.endMs
+                .takeIf { it < Long.MAX_VALUE }
+                ?.let { (it + trackOffsetMs).coerceAtLeast(0L) }
+                ?.takeIf { it - cueStart >= 500L }
+        SubtitleActionSheet(
+            cue = cue,
+            subtitleSize = settings.subtitleSize,
+            canSeek = shownTrack != null,
+            onPlayFromHere = {
+                onFollowSignal()
+                playback.playWork(detail, track.id, startPosition = cueStart)
+            },
+            onSaveCue = { sheets.bookmark = BookmarkDraft.fromCue(track.id, cue, trackOffsetMs) },
+            onMarkLoopStart = {
+                playback.setLoopDraftStart(cueStart)
+                sheets.inlineAbBar = true
+                haptics.tick()
+            },
+            onLoopCue =
+                cueEnd?.let { end ->
+                    {
+                        playback.setLoop(cueStart, end)
+                        playback.seek(cueStart)
+                        sheets.inlineAbBar = true
+                        haptics.confirm()
+                    }
+                },
+            onCopyCue = {
+                copyTextWithPrivacy(
+                    context = context,
+                    label = "subtitle",
+                    text = cue.text,
+                    sensitive =
+                        settings.hideArtwork || settings.hideRecents || settings.appLockEnabled,
+                )
+                haptics.tick()
+                graph.messages.tryEmit("已复制台词")
+            },
+            onDismiss = { sheets.subtitleAction = null },
+        )
+    }
+    if (sheets.subtitlePicker) {
+        SubtitlePickerSheet(
+            candidates = subtitleCandidates,
+            activePrimaryId = activePrimarySubId ?: track.subtitleId,
+            activeSecondaryId = activeSecondarySubId,
+            hasOverride = hasSubtitleOverride,
+            onSelect = { primaryId, secondaryId ->
+                scope.launch {
+                    graph.library.setTrackSubtitleSelection(
+                        track.id,
+                        TrackSubtitleSelection(primaryId, secondaryId),
+                    )
+                }
+            },
+            onResetAuto = {
+                scope.launch { graph.library.setTrackSubtitleSelection(track.id, null) }
+            },
+            onImportExternal = { importSubtitleLauncher.launch(arrayOf("*/*")) },
+            onDismiss = { sheets.subtitlePicker = false },
+        )
+    }
+    if (sheets.subtitleSearch && (displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty())) {
+        SubtitleSearchSheet(
+            cues = displayCues,
+            offsetMs = trackOffsetMs,
+            onJump = { cue ->
+                val targetPos = (cue.startMs + trackOffsetMs).coerceAtLeast(0L)
+                onFollowSignal()
+                if (shownTrack != null) playback.seek(targetPos)
+                else playback.playWork(detail, track.id, startPosition = targetPos)
+            },
+            onSearchWork = { q -> playback.subtitles.searchWorkSubtitles(detail, q) },
+            onJumpTrack = { targetTrack, cue ->
+                val offset = graph.library.subtitleOffsetFor(targetTrack.id)
+                onFollowSignal()
+                playback.playWork(
+                    detail,
+                    targetTrack.id,
+                    startPosition = (cue.startMs + offset).coerceAtLeast(0L),
+                )
+            },
+            onDismiss = { sheets.subtitleSearch = false },
+        )
+    }
+    if (sheets.more) {
+        PlayerMoreSheet(
+            context = context,
+            currentSpeed = state.speed,
+            audioOutputLabel = audioOutputLabel,
+            bedsideDimMode = settings.bedsideDimMode,
+            hasSubtitles = hasAnySubtitles,
+            onSpeedChange = playback::setPlaybackSpeed,
+            onToggleBedsideDim = {
+                onUpdateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
+            },
+            onOpenDetail = { onOpenDetail(detail.work.id) },
+            onSubtitleTune = { sheets.subtitleTune = true },
+            onSubtitlePicker = { sheets.subtitlePicker = true },
+            onSubtitleSearch = { sheets.subtitleSearch = true },
+            onPreciseSeek = { sheets.precise = true },
+            onPreferences = { sheets.preferences = true },
+            onRestart = { playback.playWork(detail, restart = true) },
+            onDismiss = { sheets.more = false },
+        )
+    }
+    if (sheets.precise) {
+        PreciseSeekDialog(
+            trackId = track.id,
+            duration = state.durationMs.takeIf { it > 0 } ?: track.durationMs,
+            canSeek = shownTrack != null,
+            initialPosition = playback::currentPosition,
+            onSeek = playback::seek,
+            onDismiss = { sheets.precise = false },
+        )
+    }
+    if (sheets.preferences) {
+        PlaybackPreferencesDialog(
+            settings = settings,
+            currentSpeed = state.speed,
+            trackOffsetMs = trackOffsetMs,
+            workVolumeDb = detail.work.volumeOffsetDb,
+            onWorkVolumeDbChange = { nextDb ->
+                scope.launch { graph.library.updateWorkVolumeOffset(detail.work.id, nextDb) }
+            },
+            onTrackOffsetChange = { nextOffset ->
+                scope.launch { graph.library.setTrackSubtitleOffset(track.id, nextOffset) }
+            },
+            onSpeedChange = playback::setPlaybackSpeed,
+            onUpdateSettings = onUpdateSettings,
+            onDismiss = { sheets.preferences = false },
+        )
+    }
+}

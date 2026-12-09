@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.data
+
+import androidx.media3.common.util.UnstableApi
+
+internal data class WorkMergePlan(
+    val work: WorkEntity,
+    val tracks: List<TrackEntity>,
+    val attachments: List<AttachmentEntity>,
+    val obsoleteTracks: List<String>,
+    val staleAttachments: List<String>,
+)
+
+/** Atomic merge & obsolete-download reclamation helper shared across all source sync engines. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class LibraryWorkMerger(
+    private val library: LibraryStore,
+    private val media: MediaSourceRouting,
+    private val offline: OfflineStore,
+) {
+    fun planWorkMerge(
+        old: WorkDetails?,
+        freshWork: WorkEntity,
+        tracks: List<TrackEntity>,
+        attachments: List<AttachmentEntity>,
+        preserveAnyLocalTitle: Boolean = false,
+        catalogArtistFallback: String = "",
+        completedDownloads: Set<String>,
+        offlineFiles: Set<String>,
+        customArtworkFiles: Set<String>,
+    ): WorkMergePlan {
+        val attachmentIds = attachments.mapTo(HashSet()) { it.id }
+        val mergedWork =
+            old?.work?.let { prev ->
+                val hasCustomCover = prev.coverId != null && prev.coverId in customArtworkFiles
+                val keptCover =
+                    prev.coverId?.takeIf { cover ->
+                        hasCustomCover ||
+                            (preserveAnyLocalTitle &&
+                                (prev.coverUrl != null ||
+                                    cover in attachmentIds ||
+                                    cover in offlineFiles))
+                    } ?: freshWork.coverId
+                freshWork.copy(
+                    title =
+                        if (preserveAnyLocalTitle || prev.title != prev.originalTitle) prev.title
+                        else freshWork.title,
+                    originalTitle =
+                        if (preserveAnyLocalTitle && prev.coverUrl != null) prev.originalTitle
+                        else freshWork.originalTitle,
+                    artist =
+                        if (
+                            preserveAnyLocalTitle ||
+                                prev.artist != prev.originalArtist.ifBlank { catalogArtistFallback }
+                        )
+                            prev.artist
+                        else freshWork.artist,
+                    originalArtist =
+                        if (preserveAnyLocalTitle) prev.originalArtist
+                        else freshWork.originalArtist,
+                    series =
+                        if (preserveAnyLocalTitle && prev.coverUrl != null) prev.series
+                        else freshWork.series,
+                    favorite = prev.favorite,
+                    coverId = keptCover,
+                    coverUrl =
+                        if (preserveAnyLocalTitle) prev.coverUrl ?: freshWork.coverUrl
+                        else freshWork.coverUrl,
+                    addedAt = prev.addedAt,
+                    offlineAttachments = prev.offlineAttachments,
+                    searchMetadata = prev.searchMetadata.ifBlank { freshWork.searchMetadata },
+                    userTags = prev.userTags,
+                    volumeOffsetDb = prev.volumeOffsetDb,
+                )
+            } ?: freshWork
+        val offlinePresent =
+            attachments.all { it.id in offlineFiles } &&
+                (mergedWork.coverId == null || mergedWork.coverId in offlineFiles)
+        val retainedWork =
+            mergedWork.copy(
+                offlineAttachments = mergedWork.offlineAttachments && offlinePresent,
+            )
+        val oldTracks = old?.tracks.orEmpty().associateBy { it.id }
+        val pinnedTracks =
+            oldTracks.values
+                .filter { it.id in completedDownloads || it.id in offlineFiles }
+                .map { it.id }
+        val keepTracks = (tracks.map { it.id } + pinnedTracks).toSet()
+        val obsoleteTracks = oldTracks.keys.filter { it !in keepTracks }
+        val mergedTracks = tracks.map { track ->
+            track.copy(
+                durationMs =
+                    track.durationMs.takeIf { it > 0 } ?: oldTracks[track.id]?.durationMs ?: 0,
+                subtitleId = track.subtitleId ?: oldTracks[track.id]?.subtitleId,
+            )
+        }
+        val oldAttachments = old?.attachments.orEmpty()
+        val customAttachments = oldAttachments.filter {
+            it.relativePath.startsWith("_external/") || it.relativePath.startsWith("_linked/")
+        }
+        val pinnedAttachments =
+            (oldAttachments.filter { it.id in offlineFiles } + customAttachments).map { it.id }
+        val keepAttachments = (attachments.map { it.id } + pinnedAttachments).toSet()
+        val staleAttachments = oldAttachments.map { it.id }.filter { it !in keepAttachments }
+        val mergedAttachments =
+            (attachments + customAttachments.filter { it.id !in attachmentIds }).distinctBy {
+                it.id
+            }
+        return WorkMergePlan(
+            work = retainedWork,
+            tracks = mergedTracks,
+            attachments = mergedAttachments,
+            obsoleteTracks = obsoleteTracks,
+            staleAttachments = staleAttachments,
+        )
+    }
+
+    /** Single unified merge helper shared by local/NAS scans and ASMR.ONE/DLsite imports. */
+    suspend fun mergeWorkInTransaction(
+        freshWork: WorkEntity,
+        tracks: List<TrackEntity>,
+        attachments: List<AttachmentEntity>,
+        preserveAnyLocalTitle: Boolean = false,
+        catalogArtistFallback: String = "",
+        metadata: DlsiteDetails? = null,
+    ): List<String> {
+        val old = library.dao.details(freshWork.id)
+        val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
+        val customArtworkFiles = library.customArtworkDir.list()?.toHashSet().orEmpty()
+        val completedDownloads = media.completedDownloads.value
+        val plan =
+            planWorkMerge(
+                old = old,
+                freshWork = freshWork,
+                tracks = tracks,
+                attachments = attachments,
+                preserveAnyLocalTitle = preserveAnyLocalTitle,
+                catalogArtistFallback = catalogArtistFallback,
+                completedDownloads = completedDownloads,
+                offlineFiles = offlineFiles,
+                customArtworkFiles = customArtworkFiles,
+            )
+        library.dao.putWorks(listOf(plan.work))
+        plan.obsoleteTracks.chunked(500).forEach { library.dao.deleteTracks(it) }
+        library.dao.putTracks(plan.tracks)
+        plan.staleAttachments.chunked(500).forEach { library.dao.deleteAttachments(it) }
+        library.dao.putAttachments(plan.attachments)
+        metadata?.let { fresh ->
+            library.saveDlsiteDetailsInTx(freshWork.id, fresh, plan.work.searchMetadata)
+        }
+        return plan.obsoleteTracks
+    }
+
+    fun removeObsoleteDownloads(ids: List<String>) {
+        for (id in ids) {
+            if (media.downloadManager.downloadIndex.getDownload(id) != null)
+                offline.removeTrackDownload(id)
+            media.streamingCache.removeResource(id)
+        }
+    }
+}
