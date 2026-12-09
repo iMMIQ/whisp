@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -16,11 +18,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.DlsiteLoginActivity
+import app.whisp.R
 import app.whisp.data.DlsiteOwnedWork
+import app.whisp.data.LibraryLayout
 import app.whisp.data.WhispImage
 import app.whisp.data.WorkEntity
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +46,10 @@ internal fun DlsiteLibraryPage(
     back: () -> Unit,
     openOwned: (String) -> Unit,
 ) {
-    val flow = remember(sourceId) { graph.library.dlsitePurchases(sourceId) }
-    val works by flow.collectAsStateWithLifecycle(emptyList())
+    val purchasesFlow = remember(sourceId) { graph.library.dlsitePurchasesState(sourceId) }
+    val loadedWorks by purchasesFlow.collectAsStateWithLifecycle()
+    val works = loadedWorks.orEmpty()
+    val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val sources by graph.library.sourceList.collectAsStateWithLifecycle()
     val busy by graph.sync.busy.collectAsStateWithLifecycle()
     val source = sources.firstOrNull { it.id == sourceId }
@@ -50,7 +57,10 @@ internal fun DlsiteLibraryPage(
     var query by rememberSaveable(sourceId) { mutableStateOf("") }
     var sortByTitle by rememberSaveable(sourceId) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var layoutSheet by rememberSaveable(sourceId) { mutableStateOf(false) }
     var confirmingLogout by rememberSaveable(sourceId) { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val login =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
@@ -93,6 +103,14 @@ internal fun DlsiteLibraryPage(
                 style = MaterialTheme.typography.headlineLarge,
                 color = Cream,
             )
+            IconAction(
+                libraryLayoutIcon(settings.libraryLayout),
+                stringResource(R.string.action_switch_layout),
+                tint = if (settings.libraryLayout != LibraryLayout.GRID) Rose else Cream,
+                haptic = HapticKind.Tick,
+            ) {
+                layoutSheet = true
+            }
             Box {
                 IconAction(WhispIcons.Outlined.MoreVert, "管理 DLsite 账号") { menu = true }
                 DropdownMenu(
@@ -203,24 +221,63 @@ internal fun DlsiteLibraryPage(
             onRefresh = { graph.sync.scheduleScan(sourceId) },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            WorkGrid(
-                items = gridItems,
-                key = { it.owned.workno },
-                workOf = { it.entity },
-                imageOf = { it.image },
-                onClick = { item -> openOwned(item.owned.workno) },
-            )
-            if (visible.isEmpty() && !synchronizing) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WhispEmptyState(
-                        icon =
-                            if (query.isBlank()) WhispIcons.Outlined.AccountCircle
-                            else WhispIcons.Outlined.Search,
-                        title = if (query.isBlank()) "暂无已购音声" else "没有匹配的作品",
+            when {
+                loadedWorks == null ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Rose)
+                    }
+                visible.isEmpty() && !synchronizing ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        WhispEmptyState(
+                            icon =
+                                if (query.isBlank()) WhispIcons.Outlined.AccountCircle
+                                else WhispIcons.Outlined.Search,
+                            title = if (query.isBlank()) "暂无已购音声" else "没有匹配的作品",
+                        )
+                    }
+                settings.libraryLayout == LibraryLayout.LIST ->
+                    WorkList(
+                        items = gridItems,
+                        key = { it.owned.workno },
+                        workOf = { it.entity },
+                        imageOf = { it.image },
+                        onClick = { item -> openOwned(item.owned.workno) },
+                        state = listState,
                     )
-                }
+                else ->
+                    WorkGrid(
+                        items = gridItems,
+                        key = { it.owned.workno },
+                        workOf = { it.entity },
+                        imageOf = { it.image },
+                        onClick = { item -> openOwned(item.owned.workno) },
+                        state = gridState,
+                        compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
+                    )
             }
         }
+    }
+    if (layoutSheet) {
+        LibraryLayoutSheet(
+            selected = settings.libraryLayout,
+            onSelect = { nextLayout ->
+                val previousLayout = settings.libraryLayout
+                val anchorIndex =
+                    if (previousLayout == LibraryLayout.LIST) listState.firstVisibleItemIndex
+                    else gridState.firstVisibleItemIndex
+                scope.launch {
+                    if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
+                        listState.scrollToItem(anchorIndex)
+                    } else if (
+                        nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST
+                    ) {
+                        gridState.scrollToItem(anchorIndex)
+                    }
+                    graph.settings.update { it.copy(libraryLayout = nextLayout) }
+                }
+            },
+            onDismiss = { layoutSheet = false },
+        )
     }
     if (confirmingLogout) {
         WhispConfirmDialog(

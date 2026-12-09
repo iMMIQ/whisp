@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import androidx.room.withTransaction
 import java.io.File
 import java.io.IOException
@@ -129,43 +130,115 @@ class LibraryStore(
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
     }
 
+    private data class PagedWorksKey(val filter: LibraryQueryFilter, val sort: String)
+
+    private class CachedPagedWorks(
+        val cacheScope: CoroutineScope,
+        val flow: Flow<PagingData<WorkEntity>>,
+    )
+
+    private val pagedWorksCache =
+        object : LinkedHashMap<PagedWorksKey, CachedPagedWorks>(8, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<PagedWorksKey, CachedPagedWorks>?,
+            ): Boolean {
+                if (size > 6) {
+                    eldest?.value?.cacheScope?.cancel()
+                    return true
+                }
+                return false
+            }
+        }
+
+    private val resumeWorkCache =
+        object : LinkedHashMap<String, WorkEntity>(6, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, WorkEntity>?,
+            ): Boolean = size > 4
+        }
+
+    private val dlsitePurchasesCache =
+        object : LinkedHashMap<String, StateFlow<List<DlsiteOwnedWork>?>>(4, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, StateFlow<List<DlsiteOwnedWork>?>>?,
+            ): Boolean = size > 4
+        }
+
+    fun cachedResumeWork(workId: String): WorkEntity? =
+        synchronized(resumeWorkCache) { resumeWorkCache[workId] }
+
+    suspend fun loadResumeWork(workId: String): WorkEntity? {
+        val work =
+            withContext(Dispatchers.IO) {
+                val w = dao.work(workId)
+                if (w != null && (w.sourceId != null || w.offlineAttachments)) w else null
+            }
+        synchronized(resumeWorkCache) {
+            if (work != null) resumeWorkCache[workId] = work else resumeWorkCache.remove(workId)
+        }
+        return work
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun pagedWorks(filter: LibraryQueryFilter, sort: String): Flow<PagingData<WorkEntity>> =
-        orphanOfflineWorkIds.flatMapLatest { orphanIds ->
-            val orphanList = orphanIds.take(400)
-            val trimmed = filter.query.trim()
-            val fts = if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
-            val like = if (trimmed.isNotEmpty() && fts == null) "%$trimmed%" else null
-            val artistLike = filter.artist?.trim()?.takeIf(String::isNotEmpty)?.let { "%$it%" }
-            val tagLike = filter.tag?.trim()?.takeIf(String::isNotEmpty)?.let { "%$it%" }
-            Pager(
-                    config =
-                        PagingConfig(
-                            pageSize = 40,
-                            initialLoadSize = 60,
-                            prefetchDistance = 20,
-                            enablePlaceholders = false,
-                        ),
-                    pagingSourceFactory = {
-                        dao.pagingWorks(
-                            hasOrphanOffline = orphanList.isNotEmpty(),
-                            orphanOfflineIds = orphanList.ifEmpty { listOf("") },
-                            favoriteOnly = filter.favoriteOnly,
-                            offlineOnly = filter.offlineOnly,
-                            series = filter.series,
-                            sourceId = filter.sourceId,
-                            artistFilter = artistLike,
-                            tagFilter = tagLike,
-                            hasSubtitlesOnly = filter.hasSubtitlesOnly,
-                            listenFilter = filter.listenFilter,
-                            ftsQuery = fts,
-                            likePattern = like,
-                            sort = sort,
+    fun pagedWorks(filter: LibraryQueryFilter, sort: String): Flow<PagingData<WorkEntity>> {
+        val key = PagedWorksKey(filter, sort)
+        return synchronized(pagedWorksCache) {
+            pagedWorksCache
+                .getOrPut(key) {
+                    val cacheScope =
+                        CoroutineScope(
+                            scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]),
                         )
-                    },
-                )
+                    val flow =
+                        orphanOfflineWorkIds
+                            .flatMapLatest { orphanIds ->
+                                val orphanList = orphanIds.take(400)
+                                val trimmed = filter.query.trim()
+                                val fts =
+                                    if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
+                                val like =
+                                    if (trimmed.isNotEmpty() && fts == null) "%$trimmed%" else null
+                                val artistLike =
+                                    filter.artist?.trim()?.takeIf(String::isNotEmpty)?.let {
+                                        "%$it%"
+                                    }
+                                val tagLike =
+                                    filter.tag?.trim()?.takeIf(String::isNotEmpty)?.let { "%$it%" }
+                                Pager(
+                                        config =
+                                            PagingConfig(
+                                                pageSize = 40,
+                                                initialLoadSize = 60,
+                                                prefetchDistance = 20,
+                                                enablePlaceholders = true,
+                                            ),
+                                        pagingSourceFactory = {
+                                            dao.pagingWorks(
+                                                hasOrphanOffline = orphanList.isNotEmpty(),
+                                                orphanOfflineIds =
+                                                    orphanList.ifEmpty { listOf("") },
+                                                favoriteOnly = filter.favoriteOnly,
+                                                offlineOnly = filter.offlineOnly,
+                                                series = filter.series,
+                                                sourceId = filter.sourceId,
+                                                artistFilter = artistLike,
+                                                tagFilter = tagLike,
+                                                hasSubtitlesOnly = filter.hasSubtitlesOnly,
+                                                listenFilter = filter.listenFilter,
+                                                ftsQuery = fts,
+                                                likePattern = like,
+                                                sort = sort,
+                                            )
+                                        },
+                                    )
+                                    .flow
+                            }
+                            .cachedIn(cacheScope)
+                    CachedPagedWorks(cacheScope, flow)
+                }
                 .flow
         }
+    }
 
     val progress: StateFlow<List<ProgressEntity>> by lazy {
         dao.observeProgress().stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
@@ -445,6 +518,15 @@ class LibraryStore(
             }
             .flowOn(Dispatchers.Default)
     }
+
+    fun dlsitePurchasesState(sourceId: String): StateFlow<List<DlsiteOwnedWork>?> =
+        synchronized(dlsitePurchasesCache) {
+            dlsitePurchasesCache.getOrPut(sourceId) {
+                dlsitePurchases(sourceId)
+                    .distinctUntilChanged()
+                    .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
+            }
+        }
 
     suspend fun availableTracks(work: WorkEntity, tracks: List<TrackEntity>): List<TrackEntity> =
         withContext(Dispatchers.IO) {

@@ -12,10 +12,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,10 +41,101 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import app.whisp.AppGraph
 import app.whisp.R
 import app.whisp.data.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+private data class LibraryLayoutOption(
+    val value: String,
+    val label: String,
+    val subtitle: String,
+)
+
+private val libraryLayoutOptions =
+    listOf(
+        LibraryLayoutOption(
+            LibraryLayout.GRID,
+            "标准网格",
+            "双列封面卡片，适合浏览封面与视觉挑选",
+        ),
+        LibraryLayoutOption(
+            LibraryLayout.COMPACT_GRID,
+            "紧凑网格",
+            "更多列数与小尺寸封面，同屏展示更多作品",
+        ),
+        LibraryLayoutOption(
+            LibraryLayout.LIST,
+            "紧凑列表",
+            "横排小缩略图，无封面作品更省垂直空间",
+        ),
+    )
+
+internal fun libraryLayoutIcon(layout: String) =
+    when (layout) {
+        LibraryLayout.COMPACT_GRID -> WhispIcons.Outlined.Apps
+        LibraryLayout.LIST -> WhispIcons.AutoMirrored.Outlined.ViewList
+        else -> WhispIcons.Outlined.GridView
+    }
+
+@Composable
+internal fun LibraryLayoutSheet(
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val haptics = rememberWhispHaptics()
+    WhispSheet(onDismissRequest = onDismiss) { dismiss ->
+        Text(
+            "作品布局",
+            style = MaterialTheme.typography.headlineSmall,
+            color = Cream,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            libraryLayoutOptions.forEach { option ->
+                val isSelected = selected == option.value
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            onSelect(option.value)
+                            dismiss()
+                        }
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        libraryLayoutIcon(option.value),
+                        null,
+                        tint = if (isSelected) Rose else Muted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                        Text(
+                            option.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (isSelected) Rose else Cream,
+                        )
+                        Text(
+                            option.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(
+                            WhispIcons.Outlined.Check,
+                            null,
+                            tint = Rose,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
 
 private val librarySortOptions =
     listOf(
@@ -81,10 +174,12 @@ internal fun LibraryPage(
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf("全部") }
     var series by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastSeries by rememberSaveable { mutableStateOf<String?>(series) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var debouncedQuery by remember { mutableStateOf("") }
+    var debouncedQuery by rememberSaveable { mutableStateOf(query) }
     var sortSheet by rememberSaveable { mutableStateOf(false) }
+    var layoutSheet by rememberSaveable { mutableStateOf(false) }
     var filterSheet by rememberSaveable { mutableStateOf(false) }
     var filterSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var filterListen by rememberSaveable { mutableStateOf(ListenFilter.ALL) }
@@ -94,7 +189,30 @@ internal fun LibraryPage(
     var activePlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingPlaylist by rememberSaveable { mutableStateOf(false) }
     var newPlaylistName by rememberSaveable { mutableStateOf("") }
-    val grid = rememberLazyGridState()
+    val allGridState = rememberLazyGridState()
+    val allListState = rememberLazyListState()
+    val favGridState = rememberLazyGridState()
+    val favListState = rememberLazyListState()
+    val offlineGridState = rememberLazyGridState()
+    val offlineListState = rememberLazyListState()
+    val seriesWorksGridState = rememberLazyGridState()
+    val seriesWorksListState = rememberLazyListState()
+    val seriesListState = rememberLazyListState()
+    val playlistListState = rememberLazyListState()
+    val activeWorksGrid =
+        when {
+            series != null -> seriesWorksGridState
+            tab == "收藏" -> favGridState
+            tab == "离线" -> offlineGridState
+            else -> allGridState
+        }
+    val activeWorksList =
+        when {
+            series != null -> seriesWorksListState
+            tab == "收藏" -> favListState
+            tab == "离线" -> offlineListState
+            else -> allListState
+        }
     val searchFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
@@ -113,10 +231,26 @@ internal fun LibraryPage(
         query = ""
     }
 
+    LaunchedEffect(series) {
+        if (series != lastSeries) {
+            lastSeries = series
+            if (series != null) {
+                seriesWorksGridState.scrollToItem(0)
+                seriesWorksListState.scrollToItem(0)
+            }
+        }
+    }
+
     LaunchedEffect(reselectTick) {
         if (reselectTick > 0) {
             series = null
-            grid.animateScrollToItem(0)
+            when {
+                tab == "歌单" -> playlistListState.animateScrollToItem(0)
+                tab == "系列" -> seriesListState.animateScrollToItem(0)
+                settings.libraryLayout == LibraryLayout.LIST ->
+                    activeWorksList.animateScrollToItem(0)
+                else -> activeWorksGrid.animateScrollToItem(0)
+            }
         }
     }
 
@@ -127,6 +261,7 @@ internal fun LibraryPage(
     }
 
     LaunchedEffect(query) {
+        if (query == debouncedQuery) return@LaunchedEffect
         if (query.isBlank()) {
             debouncedQuery = ""
         } else {
@@ -180,18 +315,18 @@ internal fun LibraryPage(
                 progressList.firstOrNull { it.workId != activeMiniWorkId }
                     ?: progressList.firstOrNull()?.takeIf { activeMiniWorkId == null }
         }
+    val initialResume =
+        remember(latestResumeCandidate) {
+            latestResumeCandidate?.let { candidate ->
+                graph.library.cachedResumeWork(candidate.workId)?.to(candidate)
+            }
+        }
     val latestResume by
-        produceState<Pair<WorkEntity, ProgressEntity>?>(null, latestResumeCandidate) {
+        produceState<Pair<WorkEntity, ProgressEntity>?>(initialResume, latestResumeCandidate) {
             val candidate = latestResumeCandidate
             value =
                 if (candidate == null) null
-                else
-                    withContext(Dispatchers.IO) {
-                        val w = graph.library.dao.work(candidate.workId)
-                        if (w != null && (w.sourceId != null || w.offlineAttachments))
-                            w to candidate
-                        else null
-                    }
+                else graph.library.loadResumeWork(candidate.workId)?.to(candidate)
         }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -216,6 +351,14 @@ internal fun LibraryPage(
             ) {
                 searching = !searching
                 if (!searching) query = ""
+            }
+            IconAction(
+                libraryLayoutIcon(settings.libraryLayout),
+                stringResource(R.string.action_switch_layout),
+                tint = if (settings.libraryLayout != LibraryLayout.GRID) Rose else Cream,
+                haptic = HapticKind.Tick,
+            ) {
+                layoutSheet = true
             }
             IconAction(
                 WhispIcons.Outlined.Tune,
@@ -354,6 +497,7 @@ internal fun LibraryPage(
             tab == "歌单" ->
                 PlaylistTabContent(
                     playlists = playlists,
+                    state = playlistListState,
                     onCreate = {
                         newPlaylistName = ""
                         creatingPlaylist = true
@@ -392,12 +536,21 @@ internal fun LibraryPage(
                 } else {
                     LazyColumn(
                         Modifier.fillMaxSize(),
+                        state = seriesListState,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(filteredSeries, key = { it.series }) { item ->
                             SeriesSummaryCard(summary = item, onClick = { series = item.series })
                         }
+                    }
+                }
+            // Wait for initial paging snapshot before mounting LazyGrid/LazyColumn so restored
+            // scroll state is never clamped back to 0 during an empty first frame.
+            pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.Loading ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (visibleCount > 0) {
+                        CircularProgressIndicator(color = Rose)
                     }
                 }
             pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.NotLoading ->
@@ -442,13 +595,37 @@ internal fun LibraryPage(
                             )
                     }
                 }
+            settings.libraryLayout == LibraryLayout.LIST ->
+                PagedWorkList(
+                    items = pagedWorks,
+                    imageOf = { it.coverId?.let { id -> WhispImage.Asset(id) } },
+                    onClick = { open(it.id) },
+                    state = activeWorksList,
+                    tag = "library-list",
+                    progressOf = { work -> progressSummaries[work.id]?.fraction() },
+                    offlineOf = { it.offlineAttachments },
+                    header =
+                        latestResume?.let { (work, progress) ->
+                            {
+                                item(key = "continue-listening") {
+                                    ContinueListeningBanner(
+                                        work = work,
+                                        progress = progress,
+                                        onOpenDetail = { open(work.id) },
+                                        onResumePlay = { resumePlay(work.id) },
+                                    )
+                                }
+                            }
+                        },
+                )
             else ->
                 PagedWorkGrid(
                     items = pagedWorks,
                     imageOf = { it.coverId?.let { id -> WhispImage.Asset(id) } },
                     onClick = { open(it.id) },
-                    state = grid,
+                    state = activeWorksGrid,
                     tag = "library-grid",
+                    compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
                     progressOf = { work -> progressSummaries[work.id]?.fraction() },
                     offlineOf = { it.offlineAttachments },
                     header =
@@ -614,6 +791,29 @@ internal fun LibraryPage(
         }
     }
 
+    if (layoutSheet) {
+        LibraryLayoutSheet(
+            selected = settings.libraryLayout,
+            onSelect = { nextLayout ->
+                val previousLayout = settings.libraryLayout
+                val anchorIndex =
+                    if (previousLayout == LibraryLayout.LIST) activeWorksList.firstVisibleItemIndex
+                    else activeWorksGrid.firstVisibleItemIndex
+                scope.launch {
+                    if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
+                        activeWorksList.scrollToItem(anchorIndex)
+                    } else if (
+                        nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST
+                    ) {
+                        activeWorksGrid.scrollToItem(anchorIndex)
+                    }
+                    graph.settings.update { it.copy(libraryLayout = nextLayout) }
+                }
+            },
+            onDismiss = { layoutSheet = false },
+        )
+    }
+
     if (sortSheet) {
         WhispSheet(onDismissRequest = { sortSheet = false }) { dismiss ->
             Text(
@@ -662,6 +862,7 @@ internal fun LibraryPage(
 @Composable
 private fun PlaylistTabContent(
     playlists: List<PlaylistSummary>,
+    state: LazyListState,
     onCreate: () -> Unit,
     onOpen: (PlaylistSummary) -> Unit,
     onPlay: (PlaylistSummary) -> Unit,
@@ -684,6 +885,7 @@ private fun PlaylistTabContent(
     }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = state,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

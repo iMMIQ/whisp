@@ -4,6 +4,9 @@ package app.whisp.ui
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import app.whisp.data.LibraryLayout
 import app.whisp.data.LibrarySort
 import app.whisp.data.ProgressEntity
 import app.whisp.data.Settings
@@ -48,6 +51,64 @@ class VisualHelpersTest {
         assertEquals(
             LibrarySort.ADDED_DESC,
             defaults.copy(librarySort = "invalid").normalized().librarySort,
+        )
+        assertEquals(LibraryLayout.GRID, defaults.libraryLayout)
+        assertEquals(
+            LibraryLayout.COMPACT_GRID,
+            defaults.copy(libraryLayout = LibraryLayout.COMPACT_GRID).normalized().libraryLayout,
+        )
+        assertEquals(
+            LibraryLayout.LIST,
+            defaults.copy(libraryLayout = LibraryLayout.LIST).normalized().libraryLayout,
+        )
+        assertEquals(
+            LibraryLayout.GRID,
+            defaults.copy(libraryLayout = "invalid").normalized().libraryLayout,
+        )
+    }
+
+    @Test
+    fun adaptiveWorkGridAvoidsSingleColumnCollapseOn360dpPhones() {
+        // 360dp phone with 16dp horizontal padding on each side -> 328dp available width.
+        val density = Density(density = 3f)
+        val standardCells = WhispAdaptiveGridCells(minSize = 148.dp, minColumns = 2)
+        val compactCells = WhispAdaptiveGridCells(minSize = 104.dp, minColumns = 3)
+        with(density) {
+            val spacing12 = 12.dp.roundToPx()
+            val spacing8 = 8.dp.roundToPx()
+
+            val cols360Standard =
+                with(standardCells) { calculateCrossAxisCellSizes(328.dp.roundToPx(), spacing12) }
+            assertEquals("360dp phone must render 2 standard columns", 2, cols360Standard.size)
+            assertEquals(328.dp.roundToPx() - spacing12, cols360Standard.sum())
+
+            val cols320Standard =
+                with(standardCells) { calculateCrossAxisCellSizes(288.dp.roundToPx(), spacing12) }
+            assertEquals("320dp phone must still render 2 columns", 2, cols320Standard.size)
+
+            val cols600Standard =
+                with(standardCells) { calculateCrossAxisCellSizes(568.dp.roundToPx(), spacing12) }
+            assertEquals(3, cols600Standard.size)
+
+            val cols360Compact =
+                with(compactCells) { calculateCrossAxisCellSizes(336.dp.roundToPx(), spacing8) }
+            assertEquals("360dp phone must render 3 compact columns", 3, cols360Compact.size)
+            assertEquals(336.dp.roundToPx() - spacing8 * 2, cols360Compact.sum())
+
+            val cols600Compact =
+                with(compactCells) { calculateCrossAxisCellSizes(576.dp.roundToPx(), spacing8) }
+            assertEquals(5, cols600Compact.size)
+        }
+        assertEquals(
+            WhispAdaptiveGridCells(148.dp, 2),
+            WhispAdaptiveGridCells(148.dp, 2),
+        )
+        assertNotEquals(standardCells, compactCells)
+        assertEquals(WhispIcons.Outlined.GridView, libraryLayoutIcon(LibraryLayout.GRID))
+        assertEquals(WhispIcons.Outlined.Apps, libraryLayoutIcon(LibraryLayout.COMPACT_GRID))
+        assertEquals(
+            WhispIcons.AutoMirrored.Outlined.ViewList,
+            libraryLayoutIcon(LibraryLayout.LIST),
         )
     }
 

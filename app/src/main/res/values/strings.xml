@@ -9,6 +9,7 @@
     <string name="title_storage">存储</string>
     <string name="action_add_works">添加作品</string>
     <string name="action_search_works">搜索作品</string>
+    <string name="action_switch_layout">切换作品布局</string>
     <string name="action_toggle_order">切换作品顺序</string>
     <string name="action_exit_series">退出系列</string>
     <string name="action_back_library">返回作品库</string>

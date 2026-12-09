@@ -11,8 +11,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,9 +33,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.get
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import app.whisp.data.ProgressEntity
 import app.whisp.data.TrackEntity
 import app.whisp.data.TrackSummary
@@ -297,6 +305,53 @@ internal fun Artwork(
     }
 }
 
+internal fun adaptiveWorkGridColumnCount(
+    availableWidthPx: Int,
+    minCellSizePx: Int,
+    spacingPx: Int,
+    minColumns: Int,
+): Int {
+    val floorCols = minColumns.coerceAtLeast(1)
+    if (availableWidthPx <= 0 || minCellSizePx <= 0) return floorCols
+    val safeSpacing = spacingPx.coerceAtLeast(0)
+    val computed = (availableWidthPx + safeSpacing) / (minCellSizePx + safeSpacing)
+    return maxOf(computed, floorCols)
+}
+
+internal class WhispAdaptiveGridCells(
+    private val minSize: Dp,
+    private val minColumns: Int = 2,
+) : GridCells {
+    init {
+        require(minSize > 0.dp) { "minSize must be positive" }
+        require(minColumns >= 1) { "minColumns must be at least 1" }
+    }
+
+    override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
+        val count =
+            adaptiveWorkGridColumnCount(
+                availableWidthPx = availableSize,
+                minCellSizePx = minSize.roundToPx(),
+                spacingPx = spacing,
+                minColumns = minColumns,
+            )
+        val gridSizeWithoutSpacing = (availableSize - spacing * (count - 1)).coerceAtLeast(0)
+        val slotSize = gridSizeWithoutSpacing / count
+        val remainingPixels = gridSizeWithoutSpacing % count
+        return List(count) { index -> slotSize + if (index < remainingPixels) 1 else 0 }
+    }
+
+    override fun equals(other: Any?): Boolean =
+        other is WhispAdaptiveGridCells &&
+            minSize == other.minSize &&
+            minColumns == other.minColumns
+
+    override fun hashCode(): Int = 31 * minSize.hashCode() + minColumns
+}
+
+private val StandardWorkGridCells = WhispAdaptiveGridCells(minSize = 148.dp, minColumns = 2)
+private val CompactWorkGridCells = WhispAdaptiveGridCells(minSize = 104.dp, minColumns = 3)
+
 @Composable
 internal fun WorkCard(
     work: WorkEntity,
@@ -304,8 +359,9 @@ internal fun WorkCard(
     click: () -> Unit,
     progressFraction: Float? = null,
     offline: Boolean = false,
+    compact: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
     val surface = MaterialTheme.colorScheme.surface
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     Column(
@@ -315,7 +371,7 @@ internal fun WorkCard(
             .border(0.5.dp, borderColor, shape)
             .clickable(onClick = click),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.25f)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 1.18f else 1.25f)) {
             Artwork(
                 image = image,
                 description = work.title,
@@ -325,19 +381,23 @@ internal fun WorkCard(
             if (work.favorite || offline) {
                 Row(
                     Modifier.align(Alignment.TopEnd)
-                        .padding(8.dp)
+                        .padding(if (compact) 5.dp else 8.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(Ink.copy(alpha = .62f))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(
+                            horizontal = if (compact) 5.dp else 6.dp,
+                            vertical = if (compact) 3.dp else 4.dp,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val iconSize = if (compact) 10.dp else 12.dp
                     if (offline) {
                         Icon(
                             WhispIcons.Outlined.DownloadDone,
                             null,
                             tint = Cream.copy(alpha = 0.9f),
-                            modifier = Modifier.size(12.dp),
+                            modifier = Modifier.size(iconSize),
                         )
                     }
                     if (work.favorite) {
@@ -345,7 +405,7 @@ internal fun WorkCard(
                             WhispIcons.Filled.Favorite,
                             null,
                             tint = Rose,
-                            modifier = Modifier.size(12.dp),
+                            modifier = Modifier.size(iconSize),
                         )
                     }
                 }
@@ -354,7 +414,7 @@ internal fun WorkCard(
                 Box(
                     Modifier.align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(if (compact) 2.5.dp else 3.dp)
                         .background(Ink.copy(alpha = 0.55f)),
                 ) {
                     Box(
@@ -365,10 +425,22 @@ internal fun WorkCard(
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(
+                    horizontal = if (compact) 8.dp else 12.dp,
+                    vertical = if (compact) 6.dp else 10.dp,
+                ),
+        ) {
             Text(
                 shortTitle(work.title).ifBlank { work.title },
-                style = MaterialTheme.typography.titleSmall,
+                style =
+                    if (compact) {
+                        MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                        )
+                    } else MaterialTheme.typography.titleSmall,
                 color = Cream,
                 minLines = 2,
                 maxLines = 2,
@@ -378,13 +450,210 @@ internal fun WorkCard(
             if (subtitle.isNotBlank()) {
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style =
+                        if (compact) {
+                            MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                            )
+                        } else MaterialTheme.typography.bodySmall,
                     color = Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = if (compact) 2.dp else 4.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun WorkCardPlaceholder(compact: Boolean = false) {
+    val shape = RoundedCornerShape(if (compact) 12.dp else 16.dp)
+    val surface = MaterialTheme.colorScheme.surface
+    val borderColor = MaterialTheme.colorScheme.outlineVariant
+    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(surface).border(0.5.dp, borderColor, shape),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(if (compact) 1.18f else 1.25f).background(shimmer),
+        )
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(
+                    horizontal = if (compact) 8.dp else 12.dp,
+                    vertical = if (compact) 6.dp else 10.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth(0.86f)
+                    .height(if (compact) 12.dp else 14.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmer),
+            )
+            Box(
+                Modifier.fillMaxWidth(0.58f)
+                    .height(if (compact) 11.dp else 13.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmer),
+            )
+            Box(
+                Modifier.fillMaxWidth(0.42f)
+                    .height(if (compact) 10.dp else 11.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmer.copy(alpha = 0.35f)),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CompactWorkRow(
+    work: WorkEntity,
+    image: WhispImage?,
+    click: () -> Unit,
+    progressFraction: Float? = null,
+    offline: Boolean = false,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val surface = MaterialTheme.colorScheme.surface
+    val borderColor = MaterialTheme.colorScheme.outlineVariant
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(surface)
+            .border(0.5.dp, borderColor, shape)
+            .clickable(onClick = click),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (image != null) {
+                Artwork(
+                    image = image,
+                    description = work.title,
+                    modifier =
+                        Modifier.size(width = 56.dp, height = 45.dp).clip(RoundedCornerShape(9.dp)),
+                    sharedKey = work.id,
+                )
+            } else {
+                Box(
+                    Modifier.size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        WhispIcons.Outlined.Headphones,
+                        work.title,
+                        tint = Muted.copy(alpha = 0.7f),
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
+                Text(
+                    shortTitle(work.title).ifBlank { work.title },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Cream,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle =
+                    remember(work.artist, work.rj) {
+                        buildList {
+                                work.artist.takeIf(String::isNotBlank)?.let(::add)
+                                work.rj?.takeIf(String::isNotBlank)?.let(::add)
+                            }
+                            .joinToString(" · ")
+                    }
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            if (offline || work.favorite) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (offline) {
+                        Icon(
+                            WhispIcons.Outlined.DownloadDone,
+                            null,
+                            tint = Cream.copy(alpha = 0.78f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    if (work.favorite) {
+                        Icon(
+                            WhispIcons.Filled.Favorite,
+                            null,
+                            tint = Rose,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (progressFraction != null && progressFraction > 0f) {
+            Box(Modifier.fillMaxWidth().height(2.5.dp).background(Ink.copy(alpha = 0.45f))) {
+                Box(
+                    Modifier.fillMaxHeight()
+                        .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
+                        .background(Rose),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactWorkRowPlaceholder() {
+    val shape = RoundedCornerShape(14.dp)
+    val surface = MaterialTheme.colorScheme.surface
+    val borderColor = MaterialTheme.colorScheme.outlineVariant
+    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(surface)
+            .border(0.5.dp, borderColor, shape)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(width = 48.dp, height = 40.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(shimmer),
+        )
+        Column(
+            Modifier.weight(1f).padding(start = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth(0.75f)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmer),
+            )
+            Box(
+                Modifier.fillMaxWidth(0.42f)
+                    .height(11.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(shimmer.copy(alpha = 0.35f)),
+            )
         }
     }
 }
@@ -399,23 +668,63 @@ internal fun <T> WorkGrid(
     modifier: Modifier = Modifier,
     state: LazyGridState = rememberLazyGridState(),
     tag: String? = null,
+    compact: Boolean = false,
     progressOf: ((T) -> Float?)? = null,
     offlineOf: ((T) -> Boolean)? = null,
     header: (LazyGridScope.() -> Unit)? = null,
     footer: (LazyGridScope.() -> Unit)? = null,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
+        columns = if (compact) CompactWorkGridCells else StandardWorkGridCells,
         modifier =
             modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
         state = state,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding =
+            if (compact) PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            else PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
     ) {
         header?.invoke(this)
         items(items = items, key = { item -> key(item) }) { item ->
             WorkCard(
+                work = workOf(item),
+                image = imageOf(item),
+                click = { onClick(item) },
+                progressFraction = progressOf?.invoke(item),
+                offline = offlineOf?.invoke(item) == true,
+                compact = compact,
+            )
+        }
+        footer?.invoke(this)
+    }
+}
+
+@Composable
+internal fun <T> WorkList(
+    items: List<T>,
+    key: (T) -> Any,
+    workOf: (T) -> WorkEntity,
+    imageOf: (T) -> WhispImage?,
+    onClick: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    tag: String? = null,
+    progressOf: ((T) -> Float?)? = null,
+    offlineOf: ((T) -> Boolean)? = null,
+    header: (LazyListScope.() -> Unit)? = null,
+    footer: (LazyListScope.() -> Unit)? = null,
+) {
+    LazyColumn(
+        modifier =
+            modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
+        state = state,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        header?.invoke(this)
+        items(items = items, key = { item -> key(item) }) { item ->
+            CompactWorkRow(
                 work = workOf(item),
                 image = imageOf(item),
                 click = { onClick(item) },
@@ -504,33 +813,85 @@ internal fun PagedWorkGrid(
     modifier: Modifier = Modifier,
     state: LazyGridState = rememberLazyGridState(),
     tag: String? = null,
+    compact: Boolean = false,
     progressOf: ((WorkEntity) -> Float?)? = null,
     offlineOf: ((WorkEntity) -> Boolean)? = null,
     header: (LazyGridScope.() -> Unit)? = null,
     footer: (LazyGridScope.() -> Unit)? = null,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
+        columns = if (compact) CompactWorkGridCells else StandardWorkGridCells,
         modifier =
             modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
         state = state,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding =
+            if (compact) PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            else PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
     ) {
         header?.invoke(this)
         items(
             count = items.itemCount,
-            key = { index -> items.peek(index)?.id ?: "placeholder-$index" },
+            key = items.itemKey { it.id },
+            contentType = items.itemContentType { "work" },
         ) { index ->
-            val item = items[index] ?: return@items
-            WorkCard(
-                work = item,
-                image = imageOf(item),
-                click = { onClick(item) },
-                progressFraction = progressOf?.invoke(item),
-                offline = offlineOf?.invoke(item) == true,
-            )
+            val item = items[index]
+            if (item == null) {
+                WorkCardPlaceholder(compact = compact)
+            } else {
+                WorkCard(
+                    work = item,
+                    image = imageOf(item),
+                    click = { onClick(item) },
+                    progressFraction = progressOf?.invoke(item),
+                    offline = offlineOf?.invoke(item) == true,
+                    compact = compact,
+                )
+            }
+        }
+        footer?.invoke(this)
+    }
+}
+
+@Composable
+internal fun PagedWorkList(
+    items: androidx.paging.compose.LazyPagingItems<WorkEntity>,
+    imageOf: (WorkEntity) -> WhispImage?,
+    onClick: (WorkEntity) -> Unit,
+    modifier: Modifier = Modifier,
+    state: LazyListState = rememberLazyListState(),
+    tag: String? = null,
+    progressOf: ((WorkEntity) -> Float?)? = null,
+    offlineOf: ((WorkEntity) -> Boolean)? = null,
+    header: (LazyListScope.() -> Unit)? = null,
+    footer: (LazyListScope.() -> Unit)? = null,
+) {
+    LazyColumn(
+        modifier =
+            modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
+        state = state,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        header?.invoke(this)
+        items(
+            count = items.itemCount,
+            key = items.itemKey { it.id },
+            contentType = items.itemContentType { "work" },
+        ) { index ->
+            val item = items[index]
+            if (item == null) {
+                CompactWorkRowPlaceholder()
+            } else {
+                CompactWorkRow(
+                    work = item,
+                    image = imageOf(item),
+                    click = { onClick(item) },
+                    progressFraction = progressOf?.invoke(item),
+                    offline = offlineOf?.invoke(item) == true,
+                )
+            }
         }
         footer?.invoke(this)
     }

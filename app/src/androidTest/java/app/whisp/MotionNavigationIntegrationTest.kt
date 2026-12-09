@@ -56,7 +56,10 @@ class MotionNavigationIntegrationTest {
                 },
             )
         }
-        ui.waitUntil(15000) { graph.library.works.value.size == 24 }
+        ui.waitUntil(15000) {
+            graph.library.works.value.size == 24 &&
+                ui.onAllNodesWithTag("library-grid").fetchSemanticsNodes().isNotEmpty()
+        }
         ui.onNodeWithTag("library-grid").performScrollToNode(hasContentDescription("Motion 06"))
         val original =
             ui.onNodeWithContentDescription("Motion 06").fetchSemanticsNode().boundsInRoot

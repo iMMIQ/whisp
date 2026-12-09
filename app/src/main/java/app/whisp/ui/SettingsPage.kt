@@ -33,6 +33,7 @@ import app.whisp.AppGraph
 import app.whisp.R
 import app.whisp.data.EditionPreference
 import app.whisp.data.LibraryBackup
+import app.whisp.data.LibraryLayout
 import app.whisp.data.StorageUsage
 import app.whisp.data.SubtitleLang
 import app.whisp.data.SupportedSkipSeconds
@@ -208,6 +209,34 @@ internal fun SettingsPage(
         ) {
             item(key = "section-comfort") {
                 SettingsGroupCard("外观与交互") {
+                    Text(
+                        "作品库布局",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Muted,
+                    )
+                    val layoutOptions =
+                        listOf(
+                            LibraryLayout.GRID to "标准网格",
+                            LibraryLayout.COMPACT_GRID to "紧凑网格",
+                            LibraryLayout.LIST to "紧凑列表",
+                        )
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        layoutOptions.forEachIndexed { index, (mode, label) ->
+                            SegmentedButton(
+                                selected = settings.libraryLayout == mode,
+                                onClick = {
+                                    haptics.tick()
+                                    scope.launch {
+                                        graph.settings.update { it.copy(libraryLayout = mode) }
+                                    }
+                                },
+                                shape =
+                                    SegmentedButtonDefaults.itemShape(index, layoutOptions.size),
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                     WhispToggleRow(
                         label = "深夜纯黑背景",
                         subtitle = "OLED 纯黑底色并柔化夜间播放按钮亮度",

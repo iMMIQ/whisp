@@ -69,6 +69,14 @@ object LibrarySort {
     val supported = listOf(ADDED_DESC, ADDED_ASC, RECENT, TITLE_ASC, TITLE_DESC, OFFLINE_FIRST)
 }
 
+object LibraryLayout {
+    const val GRID = "grid"
+    const val COMPACT_GRID = "compact_grid"
+    const val LIST = "list"
+
+    val supported = listOf(GRID, COMPACT_GRID, LIST)
+}
+
 object ListenFilter {
     const val ALL = "all"
     const val UNPLAYED = "unplayed"
@@ -119,6 +127,7 @@ data class Settings(
     val amoledBlack: Boolean = false,
     val skipSeconds: Int = 10,
     val librarySort: String = LibrarySort.ADDED_DESC,
+    val libraryLayout: String = LibraryLayout.GRID,
     val swapChannels: Boolean = false,
     val monoAudio: Boolean = false,
     val nightDynamics: Boolean = false,
@@ -186,6 +195,8 @@ data class Settings(
             skipSeconds = skipSeconds.takeIf { it in SupportedSkipSeconds } ?: 10,
             librarySort =
                 librarySort.takeIf { it in LibrarySort.supported } ?: LibrarySort.ADDED_DESC,
+            libraryLayout =
+                libraryLayout.takeIf { it in LibraryLayout.supported } ?: LibraryLayout.GRID,
             nightDynamicsStrength = nightDynamicsStrength.coerceIn(1, 3),
             stereoBalance = stereoBalance.coerceIn(-1f, 1f),
             volumeGain = volumeGain.coerceIn(0.15f, 1f),

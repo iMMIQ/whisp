@@ -87,6 +87,13 @@ object WhispIcons {
         val Add: ImageVector by lazy {
             vectorIcon("Outlined.Add", false, "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2Z")
         }
+        val Apps: ImageVector by lazy {
+            vectorIcon(
+                "Outlined.Apps",
+                false,
+                "M4,8h4V4H4v4ZM10,20h4v-4h-4v4ZM4,20h4v-4H4v4ZM4,14h4v-4H4v4ZM10,14h4v-4h-4v4ZM16,4v4h4V4h-4ZM10,8h4V4h-4v4ZM16,14h4v-4h-4v4ZM16,20h4v-4h-4v4Z",
+            )
+        }
         val AspectRatio: ImageVector by lazy {
             vectorIcon(
                 "Outlined.AspectRatio",
