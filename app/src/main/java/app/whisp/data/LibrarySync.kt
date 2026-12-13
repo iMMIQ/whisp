@@ -361,7 +361,11 @@ class LibrarySync(
                 WorkManager.getInstance(context).cancelUniqueWork("attachments-$workId")
                 for (track in tracksByWork[workId].orEmpty()) {
                     media.streamingCache.removeResource(track.id)
-                    if (track.id !in completedDownloads && !media.isCompleted(track.id)) {
+                    if (
+                        track.id !in completedDownloads &&
+                            !media.isCompleted(track.id) &&
+                            library.offlineFile(track.id) == null
+                    ) {
                         offline.removeTrackDownload(track.id)
                         tracksToDetach += track.id
                     }

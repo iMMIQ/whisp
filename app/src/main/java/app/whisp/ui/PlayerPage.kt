@@ -80,6 +80,7 @@ internal fun PlayerPage(
             .collectAsStateWithLifecycle(initialValue = emptyList())
 
     var fullscreen by rememberSaveable { mutableStateOf(false) }
+    var fullscreenBrightness by remember { mutableStateOf<Float?>(null) }
     var showScript by rememberSaveable(detail?.work?.id) { mutableStateOf(false) }
     var refreshingSource by remember { mutableStateOf(false) }
     var followSignal by remember(track?.id) { mutableIntStateOf(0) }
@@ -93,20 +94,43 @@ internal fun PlayerPage(
     val reduced = LocalReducedMotion.current
     val audioOutput by graph.audioDevices.output.collectAsStateWithLifecycle()
 
-    DisposableEffect(activity, view, settings.bedsideDimMode, fullscreen) {
+    LaunchedEffect(fullscreen) { if (!fullscreen) fullscreenBrightness = null }
+
+    val shownTrack = track?.takeIf { it.id == state.trackId && opening == null }
+    val videoForWindow =
+        if (track != null) {
+            if (state.trackId == track.id && state.tracksKnown) state.hasVideo else track.isVideo
+        } else false
+    val showVideoForWindow = videoForWindow && !audioOnly && (shownTrack != null || opening != null)
+    val playerWindow =
+        WindowExperiencePolicy.resolvePlayerWindow(
+            WindowExperiencePolicy.PlayerWindowInput(
+                bedsideDimMode = settings.bedsideDimMode,
+                fullscreen = fullscreen && showVideoForWindow,
+                videoActive = showVideoForWindow && shownTrack != null,
+                videoPlaying = state.playing,
+                fullscreenBrightnessOverride = fullscreenBrightness,
+            ),
+        )
+    // Capture original window brightness and keepScreenOn ONCE for PlayerPage's lifetime so
+    // transitions across bedside dim mode, video playback, and fullscreen never clobber baselines.
+    val originalBrightness = remember(activity) { activity?.window?.attributes?.screenBrightness }
+    val originalKeepScreenOn = remember(view) { view.keepScreenOn }
+    LaunchedEffect(activity, view, playerWindow, originalBrightness, originalKeepScreenOn) {
         val window = activity?.window
-        val activeDim = settings.bedsideDimMode && !fullscreen && window != null
-        val originalBrightness = window?.attributes?.screenBrightness
-        val previousKeepOn = view.keepScreenOn
-        if (activeDim) {
-            window.setScreenBrightness(0.01f)
-            view.keepScreenOn = true
+        if (window != null) {
+            val targetBrightness = playerWindow.screenBrightness ?: originalBrightness
+            if (targetBrightness != null) window.setScreenBrightness(targetBrightness)
         }
+        view.keepScreenOn = playerWindow.keepScreenOn || originalKeepScreenOn
+    }
+    DisposableEffect(activity, view, originalBrightness, originalKeepScreenOn) {
         onDispose {
-            if (activeDim) {
-                if (originalBrightness != null) window.setScreenBrightness(originalBrightness)
-                view.keepScreenOn = previousKeepOn
+            val window = activity?.window
+            if (window != null && originalBrightness != null) {
+                window.setScreenBrightness(originalBrightness)
             }
+            view.keepScreenOn = originalKeepScreenOn
         }
     }
 
@@ -117,7 +141,6 @@ internal fun PlayerPage(
     LaunchedEffect(track?.id, state.trackId) {
         if (state.trackId == null) playback.subtitles.load(track?.id)
     }
-    val shownTrack = track?.takeIf { it.id == state.trackId && opening == null }
     if (detail == null || track == null) {
         Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.Center) {
             IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, "返回", action = back)
@@ -307,6 +330,8 @@ internal fun PlayerPage(
             hasQueue = queueTracks.isNotEmpty(),
             previewCaptionProvider = fullscreenPreviewCaption,
             onOpenQueue = { sheets.queue = true },
+            onBrightnessChange = { fullscreenBrightness = it },
+            manageKeepScreenOn = false,
             exit = { fullscreen = false },
             timeline = { onScrubPreview, onScrubbingChange ->
                 PlayerTimeline(
@@ -548,7 +573,7 @@ internal fun PlayerPage(
                     onClose = { sheets.subtitleTune = false },
                 )
             }
-            if (settings.bedsideDimMode) {
+            if (playerWindow.bedsideDimOverlayVisible) {
                 Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.28f)))
             }
         }

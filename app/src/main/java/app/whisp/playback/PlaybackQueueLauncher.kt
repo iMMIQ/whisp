@@ -10,10 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ShuffleOrder
 import app.whisp.data.*
-import kotlin.random.Random
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
@@ -28,9 +25,9 @@ internal class PlaybackQueueLauncher(
     private val settings: SettingsStore,
     private val messages: MutableSharedFlow<String>,
     private val coordinator: PlaybackCoordinator,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private var openJob: Job? = null
-    private var bookmarkLoopJob: Job? = null
     private var pendingStartPlaying = true
 
     fun isOpening(): Boolean = openJob?.isActive == true
@@ -42,13 +39,8 @@ internal class PlaybackQueueLauncher(
 
     fun launchLatestResume() {
         openJob = scope.launch {
-            withContext(Dispatchers.IO) { library.latestDetails() }?.let(::playWork)
+            withContext(ioDispatcher) { library.latestDetails() }?.let(::playWork)
         }
-    }
-
-    fun cancelBookmarkLoop() {
-        bookmarkLoopJob?.cancel()
-        bookmarkLoopJob = null
     }
 
     private fun launchOpen(
@@ -57,7 +49,6 @@ internal class PlaybackQueueLauncher(
         block: suspend () -> Unit,
     ) {
         coordinator.error.value = null
-        cancelBookmarkLoop()
         openJob?.cancel()
         pendingStartPlaying = true
         coordinator.openingTrackId.value = initialTrackId
@@ -77,7 +68,7 @@ internal class PlaybackQueueLauncher(
     }
 
     private fun applyQueueAndStart(
-        player: ExoPlayer,
+        player: Player,
         tracks: List<TrackEntity>,
         items: List<MediaItem>,
         startIndex: Int,
@@ -89,9 +80,7 @@ internal class PlaybackQueueLauncher(
         coordinator.clearActiveErrorInfo()
         if (shuffledIndices != null) {
             player.setMediaItems(items, shuffledIndices[0], 0L)
-            player.setShuffleOrder(
-                ShuffleOrder.DefaultShuffleOrder(shuffledIndices, Random.nextLong()),
-            )
+            coordinator.shuffleOrderSetter?.invoke(shuffledIndices)
             player.shuffleModeEnabled = true
         } else {
             player.shuffleModeEnabled = false
@@ -108,10 +97,11 @@ internal class PlaybackQueueLauncher(
         shuffle: Boolean = false,
         restart: Boolean = false,
         startPosition: Long? = null,
+        loopAfterStart: LoopState? = null,
     ) {
         if (
             coordinator.guardSpeakerPlayback {
-                playWork(detail, trackId, shuffle, restart, startPosition)
+                playWork(detail, trackId, shuffle, restart, startPosition, loopAfterStart)
             }
         ) {
             return
@@ -153,7 +143,7 @@ internal class PlaybackQueueLauncher(
             val (player, prebuiltItems, continuingSame) =
                 coroutineScope {
                     val playerDeferred = async { coordinator.ensurePlayer() }
-                    val itemsDeferred = async(Dispatchers.IO) { mediaItems(ordered, detail.work) }
+                    val itemsDeferred = async(ioDispatcher) { mediaItems(ordered, detail.work) }
                     val resolvedPlayer = playerDeferred.await()
                     val currentQueueIds =
                         (0 until resolvedPlayer.mediaItemCount).map {
@@ -180,6 +170,7 @@ internal class PlaybackQueueLauncher(
                 if (player.playbackState == Player.STATE_IDLE) player.prepare()
                 if (pendingStartPlaying) player.play() else player.pause()
                 coordinator.refreshFromPlayer(player, queueDirty = true)
+                loopAfterStart?.let { coordinator.setLoop(it.startMs, it.endMs) }
                 return@launchOpen
             }
             val resumePosition =
@@ -192,21 +183,21 @@ internal class PlaybackQueueLauncher(
                 startPositionMs = resumePosition,
                 shuffledIndices = shuffledIndices,
             )
+            loopAfterStart?.let { coordinator.setLoop(it.startMs, it.endMs) }
         }
     }
 
     fun playBookmark(detail: WorkDetails, bookmark: BookmarkEntity, repeat: Boolean = false) {
-        playWork(detail, bookmark.trackId, startPosition = bookmark.positionMs)
-        val launchedOpen = openJob
-        if (repeat && bookmark.endMs != null && bookmark.endMs > bookmark.positionMs) {
-            bookmarkLoopJob = scope.launch {
-                launchedOpen?.join()
-                if (launchedOpen?.isCancelled == true) return@launch
-                if (coordinator.state.value.trackId == bookmark.trackId) {
-                    coordinator.setLoop(bookmark.positionMs, bookmark.endMs)
-                }
-            }
-        }
+        val repeatLoop =
+            if (repeat && bookmark.endMs != null && bookmark.endMs > bookmark.positionMs) {
+                LoopState(bookmark.positionMs, bookmark.endMs)
+            } else null
+        playWork(
+            detail = detail,
+            trackId = bookmark.trackId,
+            startPosition = bookmark.positionMs,
+            loopAfterStart = repeatLoop,
+        )
     }
 
     fun playPlaylist(
@@ -219,7 +210,7 @@ internal class PlaybackQueueLauncher(
         }
         launchOpen("无法播放歌单") {
             val resolved =
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     val rawItems = library.dao.playlistItems(playlistId)
                     if (rawItems.isEmpty()) return@withContext emptyList()
                     val tracksById =
@@ -232,9 +223,20 @@ internal class PlaybackQueueLauncher(
                                 library.dao.worksByIds(it)
                             }
                             .associateBy { it.id }
+                    val availableIdsByWork =
+                        worksById.values.associate { work ->
+                            val workTracks = rawItems.mapNotNull { item ->
+                                if (item.workId == work.id) tracksById[item.trackId] else null
+                            }
+                            work.id to
+                                library.availableTracks(work, workTracks).mapTo(HashSet()) { it.id }
+                        }
                     rawItems.mapNotNull { item ->
                         val track = tracksById[item.trackId] ?: return@mapNotNull null
                         val work = worksById[item.workId] ?: return@mapNotNull null
+                        if (track.id !in availableIdsByWork[work.id].orEmpty()) {
+                            return@mapNotNull null
+                        }
                         Triple(item, track, work)
                     }
                 }
@@ -251,7 +253,7 @@ internal class PlaybackQueueLauncher(
                 coroutineScope {
                     val playerDeferred = async { coordinator.ensurePlayer() }
                     val itemsDeferred =
-                        async(Dispatchers.IO) {
+                        async(ioDispatcher) {
                             mediaItemsForEntries(resolved.map { it.second to it.third })
                         }
                     playerDeferred.await() to itemsDeferred.await()
@@ -277,7 +279,7 @@ internal class PlaybackQueueLauncher(
         val player = coordinator.activePlayer
         if (player == null || player.mediaItemCount == 0) {
             scope.launch {
-                val detail = withContext(Dispatchers.IO) { library.workDetails(work.id) }
+                val detail = withContext(ioDispatcher) { library.workDetails(work.id) }
                 if (detail != null) playWork(detail, tracks.first().id)
             }
             return
@@ -289,7 +291,7 @@ internal class PlaybackQueueLauncher(
                     coordinator.reportError("音轨文件不可用，请检查来源或重新下载")
                     return@launch
                 }
-                val items = withContext(Dispatchers.IO) { mediaItems(available, work) }
+                val items = withContext(ioDispatcher) { mediaItems(available, work) }
                 available.forEach { coordinator.queueSnapshot[it.id] = it }
                 val insertAt =
                     if (playNext)
@@ -313,7 +315,7 @@ internal class PlaybackQueueLauncher(
         if (coordinator.guardSpeakerPlayback { playExternalUri(uri, mimeType) }) return
         launchOpen("无法打开外部媒体文件") {
             val displayName =
-                withContext(Dispatchers.IO) { resolveDisplayName(uri) }
+                withContext(ioDispatcher) { resolveDisplayName(uri) }
                     ?: uri.lastPathSegment
                     ?: "外部媒体"
             val player = coordinator.ensurePlayer()

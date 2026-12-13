@@ -92,7 +92,7 @@ interface LibraryDao {
         LEFT JOIN progress p ON p.workId = w.id
         WHERE (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)))
           AND (:favoriteOnly = 0 OR w.favorite = 1)
-          AND (:offlineOnly = 0 OR w.offlineAttachments = 1)
+          AND (:offlineOnly = 0 OR w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)))
           AND (:series IS NULL OR w.series = :series)
           AND (:sourceId IS NULL OR w.sourceId = :sourceId)
           AND (:artistFilter IS NULL OR w.artist LIKE :artistFilter OR w.searchMetadata LIKE :artistFilter)
@@ -113,6 +113,9 @@ interface LibraryDao {
                         AND NOT EXISTS (
                             SELECT 1 FROM tracks nt
                             WHERE nt.workId = w.id
+                              AND nt.bonus = lt.bonus
+                              AND substr(nt.relativePath, 1, length(nt.relativePath) - length(nt.fileName))
+                                  = substr(lt.relativePath, 1, length(lt.relativePath) - length(lt.fileName))
                               AND (nt.`order` > lt.`order` OR (nt.`order` = lt.`order` AND nt.id > lt.id))
                         )
                   )
@@ -154,7 +157,7 @@ interface LibraryDao {
           CASE WHEN :sort = 'recent' THEN COALESCE(p.updatedAt, 0) END DESC,
           CASE WHEN :sort = 'title_asc' THEN LOWER(w.title) END ASC,
           CASE WHEN :sort = 'title_desc' THEN LOWER(w.title) END DESC,
-          CASE WHEN :sort = 'offline_first' THEN w.offlineAttachments END DESC,
+          CASE WHEN :sort = 'offline_first' THEN (CASE WHEN w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)) THEN 1 ELSE 0 END) END DESC,
           w.addedAt DESC
         """,
     )

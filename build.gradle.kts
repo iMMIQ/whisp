@@ -118,6 +118,7 @@ tasks.register("qualityCheck") {
         "publicContentCheck",
         "cppFormatCheck",
         "nativeHostTest",
+        ":core:model:testDebugUnitTest",
         ":app:testDebugUnitTest",
         ":app:lintDebug",
         ":app:lintRelease",

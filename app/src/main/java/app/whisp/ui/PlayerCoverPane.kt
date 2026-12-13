@@ -218,6 +218,7 @@ internal fun PlayerCover(
                 trackId = track.id,
                 active = shownTrack != null,
                 playing = state.playing,
+                manageKeepScreenOn = false,
                 modifier = Modifier.matchParentSize(),
             )
         } else {

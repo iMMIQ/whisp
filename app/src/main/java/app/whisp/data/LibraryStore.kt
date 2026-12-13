@@ -43,6 +43,7 @@ class LibraryStore(
     val offlineDir: File,
     val customArtworkDir: File,
     val storageChanged: () -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val dao: LibraryDao = database.library()
     private val workLocks = KeyedMutex<String>()
@@ -422,7 +423,7 @@ class LibraryStore(
         }
 
     suspend fun availableTracks(work: WorkEntity, tracks: List<TrackEntity>): List<TrackEntity> =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val sourceOnline = work.sourceId != null && dao.source(work.sourceId) != null
             if (sourceOnline) tracks
             else tracks.filter { offlineFile(it.id) != null || media.isCompleted(it.id) }
@@ -443,7 +444,7 @@ class LibraryStore(
      * Room & DownloadIndex lookups.
      */
     suspend fun resolveTrackUris(tracks: List<TrackEntity>, work: WorkEntity): Map<String, String> =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             if (tracks.isEmpty()) return@withContext emptyMap()
             val completed = media.completedUrisSnapshot()
             val offlineNames = offlineDir.list()?.toHashSet().orEmpty()

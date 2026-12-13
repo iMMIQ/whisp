@@ -110,6 +110,9 @@ class MediaSourceRouting(
     streamingCacheMiBUpdates: Flow<Int>,
     wifiOnlyDownloadsUpdates: Flow<Boolean> = flowOf(true),
     private val messages: MutableSharedFlow<String>,
+    private val downloadCacheDir: File = File(context.filesDir, "offline/audio"),
+    private val streamingCacheDir: File = File(context.cacheDir, "streaming"),
+    warmCachesInBackground: Boolean = true,
 ) {
     companion object {
         internal fun downloadRequirements(wifiOnly: Boolean): Requirements =
@@ -121,12 +124,21 @@ class MediaSourceRouting(
 
     @Volatile private var currentWifiOnlyDownloads: Boolean = true
     private val streamingEvictor = AdjustableCacheEvictor(Long.MAX_VALUE, storageChanged)
-    private val mediaDatabase by lazy { StandaloneDatabaseProvider(context) }
-    val downloadCache: SimpleCache by lazy {
-        SimpleCache(File(context.filesDir, "offline/audio"), NoOpCacheEvictor(), mediaDatabase)
+    private val mediaDatabaseLazy = lazy { StandaloneDatabaseProvider(context) }
+    private val mediaDatabase by mediaDatabaseLazy
+    private val downloadCacheLazy = lazy {
+        SimpleCache(downloadCacheDir, NoOpCacheEvictor(), mediaDatabase)
     }
-    val streamingCache: SimpleCache by lazy {
-        SimpleCache(File(context.cacheDir, "streaming"), streamingEvictor, mediaDatabase)
+    val downloadCache: SimpleCache by downloadCacheLazy
+    private val streamingCacheLazy = lazy {
+        SimpleCache(streamingCacheDir, streamingEvictor, mediaDatabase)
+    }
+    val streamingCache: SimpleCache by streamingCacheLazy
+
+    internal fun releaseForTest() {
+        if (downloadCacheLazy.isInitialized()) runCatching { downloadCache.release() }
+        if (streamingCacheLazy.isInitialized()) runCatching { streamingCache.release() }
+        if (mediaDatabaseLazy.isInitialized()) runCatching { mediaDatabase.close() }
     }
 
     // Lazy scheme-dispatched DataSource: instantiates only the single backend needed for open().
@@ -283,11 +295,13 @@ class MediaSourceRouting(
             }
         }
         // Warm SimpleCaches off the main thread, then instantiate DownloadManager on Main Looper.
-        scope.launch(Dispatchers.IO) {
-            downloadCache
-            streamingCache
-            withContext(Dispatchers.Main.immediate) { downloadManager }
-            downloadRefresh.trySend(Unit)
+        if (warmCachesInBackground) {
+            scope.launch(Dispatchers.IO) {
+                downloadCache
+                streamingCache
+                withContext(Dispatchers.Main.immediate) { downloadManager }
+                downloadRefresh.trySend(Unit)
+            }
         }
         scope.launch(Dispatchers.Main.immediate) {
             combine(downloads.subscriptionCount, activeDownloads) { observers, active ->

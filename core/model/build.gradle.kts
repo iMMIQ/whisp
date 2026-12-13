@@ -12,6 +12,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 kotlin { compilerOptions { allWarningsAsErrors.set(true) } }
@@ -19,4 +20,6 @@ kotlin { compilerOptions { allWarningsAsErrors.set(true) } }
 dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }

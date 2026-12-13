@@ -3,9 +3,12 @@ package app.whisp.data
 
 import android.content.Context
 import androidx.datastore.core.CorruptionException
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStore
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.abs
@@ -213,8 +216,27 @@ data class Settings(
         )
 }
 
-class SettingsStore(private val context: Context, scope: CoroutineScope) {
-    private val preferencesFlow: Flow<AppPreferences> = context.appPreferencesStore.data
+class SettingsStore
+internal constructor(
+    private val store: DataStore<AppPreferences>,
+    scope: CoroutineScope,
+) {
+    constructor(context: Context, scope: CoroutineScope) : this(context.appPreferencesStore, scope)
+
+    companion object {
+        internal fun createIsolatedForTest(file: File, scope: CoroutineScope): SettingsStore =
+            SettingsStore(
+                DataStoreFactory.create(
+                    serializer = AppPreferencesSerializer,
+                    corruptionHandler = ReplaceFileCorruptionHandler { AppPreferences() },
+                    scope = scope,
+                    produceFile = { file },
+                ),
+                scope,
+            )
+    }
+
+    private val preferencesFlow: Flow<AppPreferences> = store.data
 
     // No placeholder value: background resumption and privacy hooks read persisted preferences.
     val settingsUpdates: Flow<Settings> =
@@ -242,13 +264,13 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     suspend fun update(transform: (Settings) -> Settings) {
-        context.appPreferencesStore.updateData { prefs ->
+        store.updateData { prefs ->
             prefs.copy(settings = transform(prefs.settings.normalized()).normalized())
         }
     }
 
     suspend fun saveSleepStartAnchor(anchor: PersistedSleepAnchor?) {
-        context.appPreferencesStore.updateData { prefs ->
+        store.updateData { prefs ->
             if (prefs.sleepStartAnchor == anchor) prefs else prefs.copy(sleepStartAnchor = anchor)
         }
     }
@@ -256,14 +278,14 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
     suspend fun rememberAsmrSearch(text: String) {
         val clean = normalizedAsmrInput(text).take(300)
         if (clean.isBlank()) return
-        context.appPreferencesStore.updateData { prefs ->
+        store.updateData { prefs ->
             val next = (listOf(clean) + prefs.asmrSearchHistory).distinct().take(20)
             prefs.copy(asmrSearchHistory = next)
         }
     }
 
     suspend fun clearAsmrSearchHistory() {
-        context.appPreferencesStore.updateData { prefs ->
+        store.updateData { prefs ->
             if (prefs.asmrSearchHistory.isEmpty()) prefs
             else prefs.copy(asmrSearchHistory = emptyList())
         }
@@ -292,7 +314,7 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
     suspend fun saveDeviceAudioProfile(deviceKey: String, profile: DeviceAudioProfile) {
         val cleanKey = deviceKey.trim().take(120)
         if (cleanKey.isEmpty()) return
-        context.appPreferencesStore.updateData { prefs ->
+        store.updateData { prefs ->
             prefs.copy(
                 deviceAudioProfiles =
                     mergeDeviceProfiles(prefs.deviceAudioProfiles, mapOf(cleanKey to profile)),
@@ -305,7 +327,7 @@ class SettingsStore(private val context: Context, scope: CoroutineScope) {
         deviceProfiles: Map<String, DeviceAudioProfile>,
         sleepAnchor: PersistedSleepAnchor? = null,
     ) {
-        context.appPreferencesStore.updateData { prefs ->
+        store.updateData { prefs ->
             val mergedProfiles =
                 if (deviceProfiles.isEmpty()) prefs.deviceAudioProfiles
                 else mergeDeviceProfiles(prefs.deviceAudioProfiles, deviceProfiles)

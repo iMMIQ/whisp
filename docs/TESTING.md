@@ -8,8 +8,9 @@ Whisp 的自动化测试遵循「公开数据全部合成、设备测试默认�
 
 | 测试层级 | 运行命令 | 运行环境 | 说明 |
 | --- | --- | --- | --- |
-| **主机 JNI 消毒器测试** | `./gradlew nativeHostTest` | 开发机 / CI | 以 stub 头文件编译 `nfs_bridge_test.cpp`，开启 ASan + UBSan 校验边界与内存安全 |
-| **JVM 单元测试** | `./gradlew :app:testDebugUnitTest` | 开发机 / CI | 并行多进程执行；覆盖索引、ID、字幕、编码、队列、DSP、进度、循环、各客户端解析等 |
+| **纯领域单测（`:core:model`）** | `./gradlew :core:model:testDebugUnitTest` | 开发机 / CI | 纯 JVM 毫秒级校验音频路由优先级、摇一摇状态机、路径编解码、格式与多编码 |
+| **主机 JNI 消毒器测试** | `./gradlew nativeHostTest` | 开发机 / CI | 以 stub 头文件编译 `nfs_bridge_test.cpp`、`smb_bridge_test.cpp`、`dsp_bridge_test.cpp`，开启 ASan + UBSan 校验边界与内存安全 |
+| **JVM 单测与功能组合引擎** | `./gradlew :app:testDebugUnitTest` | 开发机 / CI | 并行多进程执行；覆盖基础单测、Pairwise 成对组合矩阵、SQL 差分 Oracle、真实 Schema JSON 迁移与状态机随机游走（可传 `-Dwhisp.stressSeeds=500` 扩大压测种子） |
 | **真实 Samba 合同测试（JVM）** | `WHISP_SMB_TEST_CONFIG=... ./gradlew :app:testDebugUnitTest --tests app.whisp.data.SmbServerTest` | 开发机 + 专用只读 Samba | 验证真实 SMB 鉴权、扫描、64 位大偏移读取与连接复用 |
 | **隔离设备测试（`smoke`）** | `./gradlew -PsmokeTest :app:assembleSmoke :app:assembleSmokeAndroidTest` + `adb shell am instrument` | Android 真机 / 模拟器 | 安装为独立包名 `app.whisp.smoketest`，保留设备已装的正式版及用户作品库 |
 | **Debug 设备测试** | `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest` + `adb shell am instrument` | 专用测试设备 / 模拟器 | 覆盖本机 WebDAV 服务与系统 SAF 目录选择器 |
@@ -36,6 +37,11 @@ JVM 单元测试默认覆盖：
 - 播放队列、精细拖动状态机、防抖进度写入、A–B 循环、音频卸载与夜间 DSP（`PlaybackQueueTest`、`PrecisionScrubberTest`、`ProgressWriterTest`、`LoopStateTest`、`AudioOffloadTest`、`PlaybackExperienceOptimizationTest`）
 - 来源协议与元数据客户端（`SmbAddressTest`、`SmbDataSourceTest`、`NfsAddressTest`、`NfsClientTest`、`WebDavClientTest`、`AsmrOneClientTest`、`AsmrSearchTest`、`DlsiteClientTest`、`DlsiteDetailsTest`、`DlsiteAccountClientTest`、`DlsiteFileTreeTest`、`DlsiteDataSourceTest`）
 - 性能与发布前回归（`PerformanceOptimizationTest`、`PreReleaseRegressionTest`）
+- 功能组合与状态机守护（`app.whisp.combinatorial.*`）：
+  - **跨特性回归**（`CombinationRegressionTest`）：守护睡眠定时淡出 × 音量增益/微淡入、外放防社死 × 书签循环/队列切曲/重试、删源后部分离线歌单、多声道低切、字幕卸载清理、备份跨源保留字幕、耳机 Profile 异步切换不污染
+  - **Pairwise 成对组合矩阵**（`PlaybackPolicyMatrixTest`、`DspCombinatorialMatrixTest`、`WindowExperiencePolicyMatrixTest`）：由 `PairwiseGenerator` 数学保证 100% 两两参数覆盖，含 Robolectric Compose UI 应用锁状态保活测试
+  - **SQL 差分 Oracle 与真实 Schema 迁移矩阵**（`LibraryQueryOracleTest`、`LibrarySchemaMigrationMatrixTest`）：对比 Room `pagingWorks` 与内存参考实现覆盖 10 维筛选排序组合，并直接读取 `app/schemas/` 真实 JSON 验证 v1→v2 迁移与备份恢复
+  - **模型驱动状态机随机游走**（`PlaybackStatefulModelTest`、`LibraryLifecycleStatefulModelTest`）：依托 `FakeClock`、`FakePlayer`、`TestWhispEnv` 在虚拟时间下高频交错执行播放与作品库生命周期动作，每步校验系统不变量（支持 `-Dwhisp.stressSeeds=500` 压力扩展）
 
 ---
 
@@ -102,7 +108,7 @@ adb shell am instrument -w \
 | `DlsiteLibraryIntegrationTest` | 已购作品检索、详情与删除、退出账号清理购买库、诊断报告导出字段与容量上限 |
 | `DlsiteLoginLifecycleIntegrationTest` | 官方登录页配置变更与生命周期重建 |
 | `DlsiteScanLifecycleIntegrationTest` | 重新登录与扫描并发交错时的会话归属、提交一致性与忙碌状态 |
-| `LibraryMigrationIntegrationTest` | 旧版数据库升级至 v6 时保留标题、收藏、进度、书签与离线状态 |
+| `LibraryMigrationIntegrationTest` | 验证 v2 数据库 FTS4、进度聚合与单曲状态级联删除 |
 | `RepositoryMutationIntegrationTest` | 扫描刷新、作品编辑、离线删除、共享封面与下载清理之间的并发安全性 |
 | `PlaybackRegressionIntegrationTest` | 续播恢复、曲末 A–B 循环与部分离线队列 |
 | `PlaybackSubtitleRetryIntegrationTest` / `PlayerStateUiIntegrationTest` | 字幕加载重试恢复与播放器真实队列状态同步 |

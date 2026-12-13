@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.combinatorial
+
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.util.UnstableApi
+import app.whisp.data.*
+import app.whisp.playback.*
+import app.whisp.testing.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * Targeted regression suite pinning every cross-feature combination defect uncovered across
+ * playback, sleep timer, speaker guard, DSP, subtitles, playlists, offline cleanup, and backup.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
+@RunWith(RobolectricTestRunner::class)
+class CombinationRegressionTest {
+    private fun TestScope.createEnv(
+        allowAlarm: Boolean = true,
+        output: FakeAudioOutputPort = FakeAudioOutputPort(),
+    ): TestWhispEnv =
+        TestWhispEnv.create(
+            scope = backgroundScope,
+            allowAlarm = allowAlarm,
+            initialOutput = output,
+        )
+
+    private suspend fun seedWork(
+        env: TestWhispEnv,
+        workId: String = "w1",
+        sourceId: String? = "src1",
+        rj: String? = "RJ010001",
+        tracks: List<TrackEntity>? = null,
+        attachments: List<AttachmentEntity> = emptyList(),
+    ): WorkDetails {
+        if (sourceId != null) {
+            env.library.dao.putSource(SourceEntity(sourceId, "Local", "local", "content://root"))
+        }
+        val work =
+            WorkEntity(
+                id = workId,
+                rj = rj,
+                title = "Work $workId",
+                originalTitle = "Work $workId",
+                artist = "VA",
+                originalArtist = "VA",
+                sourceId = sourceId,
+            )
+        val actualTracks =
+            tracks
+                ?: listOf(
+                    TrackEntity(
+                        id = "$workId-t1",
+                        workId = workId,
+                        title = "Track 1",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 60_000L,
+                        uri = "file:///tmp/$workId-t1.mp3",
+                    ),
+                    TrackEntity(
+                        id = "$workId-t2",
+                        workId = workId,
+                        title = "Track 2",
+                        fileName = "02.mp3",
+                        relativePath = "02.mp3",
+                        order = 2,
+                        durationMs = 60_000L,
+                        uri = "file:///tmp/$workId-t2.mp3",
+                    ),
+                )
+        env.library.dao.putWorks(listOf(work))
+        env.library.dao.putTracks(actualTracks)
+        if (attachments.isNotEmpty()) env.library.dao.putAttachments(attachments)
+        actualTracks.forEach { env.fakePlayer.setTrackDuration(it.id, it.durationMs) }
+        return WorkDetails(work, actualTracks, attachments)
+    }
+
+    @Test
+    fun sleepTimerExpiryThenVolumeGainChangeDoesNotRestoreStalePreSleepVolume() =
+        runTest(StandardTestDispatcher()) {
+            val env =
+                createEnv(allowAlarm = true, output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val detail = seedWork(env)
+                env.settings.update { it.copy(volumeGain = 0.8f, softFadePause = false) }
+                runCurrent()
+                env.playback.playWork(detail)
+                runCurrent()
+                assertEquals(0.8f, env.fakePlayer.volume, 0.01f)
+
+                // Start 1-minute sleep timer and advance to wake window + expiry.
+                env.playback.setTimer(1)
+                runCurrent()
+                val triggerAt = env.alarmScheduler.scheduledTriggerMs
+                assertNotNull(triggerAt)
+                env.clock.setElapsed(env.runtime.timer.deadlineMs - 100L)
+                env.alarmScheduler.fireWake()
+                runCurrent()
+                assertFalse("Timer expiry must pause playback", env.fakePlayer.playWhenReady)
+                assertEquals(0f, env.fakePlayer.volume, 0.001f)
+
+                // While paused after sleep expiry, user lowers volume gain to 0.35 (or swaps
+                // headset).
+                env.settings.update { it.copy(volumeGain = 0.35f) }
+                runCurrent()
+                assertEquals(0.35f, env.fakePlayer.volume, 0.01f)
+
+                // Resuming playback must keep 0.35f, NEVER revert to pre-sleep 0.8f!
+                env.playback.togglePlay()
+                runCurrent()
+                assertTrue(env.fakePlayer.playWhenReady)
+                assertEquals(0.35f, env.fakePlayer.volume, 0.01f)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun softResumeFadeInterruptedBySleepTimerWakeUsesConfiguredGainNotFadeTrough() =
+        runTest(StandardTestDispatcher()) {
+            val env =
+                createEnv(allowAlarm = true, output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val detail = seedWork(env)
+                env.settings.update { it.copy(volumeGain = 0.9f, softFadePause = true) }
+                runCurrent()
+                env.playback.playWork(detail)
+                runCurrent()
+                env.fakePlayer.pause()
+                runCurrent()
+
+                // Arm 1-minute timer, resume playback (triggers 15% soft-fade trough), and wake
+                // immediately.
+                env.playback.setTimer(1)
+                runCurrent()
+                env.fakePlayer.play()
+                // Still at soft-fade start (~0.135f).
+                assertTrue(env.fakePlayer.volume < 0.3f)
+
+                val deadline = env.runtime.timer.deadlineMs
+                env.clock.setElapsed(deadline - 10_000L)
+                env.alarmScheduler.fireWake()
+                runCurrent()
+                // Cancelling the sleep timer must restore configured 0.9f, not ~0.135f!
+                env.playback.setTimer(0)
+                runCurrent()
+                assertEquals(0.9f, env.fakePlayer.volume, 0.02f)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun speakerGuardDefersPlayBookmarkRepeatAndActivatesLoopAfterConfirmation() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort()) // Built-in speaker only!
+            try {
+                val detail = seedWork(env)
+                env.settings.update { it.copy(speakerGuard = true) }
+                runCurrent()
+                val bookmark =
+                    BookmarkEntity(
+                        id = "bm1",
+                        workId = detail.work.id,
+                        trackId = detail.tracks.first().id,
+                        positionMs = 10_000L,
+                        title = "Sweet whisper",
+                        endMs = 25_000L,
+                    )
+
+                env.playback.playBookmark(detail, bookmark, repeat = true)
+                runCurrent()
+                assertNotNull("Speaker guard must prompt", env.playback.speakerGuardPrompt.value)
+                assertFalse(
+                    "Playback must not start before confirmation",
+                    env.fakePlayer.playWhenReady,
+                )
+                assertEquals(-1L, env.runtime.loop.startMs)
+
+                env.playback.confirmSpeakerPlayback()
+                runCurrent()
+                assertNull(env.playback.speakerGuardPrompt.value)
+                assertTrue(env.fakePlayer.playWhenReady)
+                assertEquals(detail.tracks.first().id, env.fakePlayer.currentMediaItem?.mediaId)
+                assertEquals(10_000L, env.fakePlayer.currentPosition)
+                assertEquals(10_000L, env.runtime.loop.startMs)
+                assertEquals(25_000L, env.runtime.loop.endMs)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun speakerGuardBlocksSelectQueuedTrackAndRetryPlaybackUntilConfirmed() =
+        runTest(StandardTestDispatcher()) {
+            val output = FakeAudioOutputPort().apply { setWired() }
+            val env = createEnv(output = output)
+            try {
+                val detail = seedWork(env)
+                env.settings.update { it.copy(speakerGuard = true) }
+                runCurrent()
+                env.playback.playWork(detail)
+                runCurrent()
+                env.fakePlayer.pause()
+                runCurrent()
+
+                // Unplug headset -> now built-in speaker only.
+                output.setSpeaker()
+                runCurrent()
+
+                env.playback.selectQueuedTrack(detail.tracks[1].id)
+                runCurrent()
+                assertNotNull(env.playback.speakerGuardPrompt.value)
+                assertFalse(env.fakePlayer.playWhenReady)
+
+                env.playback.dismissSpeakerGuard()
+                env.playback.retryPlayback()
+                runCurrent()
+                assertNotNull(env.playback.speakerGuardPrompt.value)
+                assertFalse(env.fakePlayer.playWhenReady)
+
+                env.playback.confirmSpeakerPlayback()
+                runCurrent()
+                assertTrue(env.fakePlayer.playWhenReady)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun playPlaylistFiltersUnavailableTracksAfterSourceRemovalAndPlaysOfflineRemainder() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val detail = seedWork(env, workId = "w-pl", sourceId = null)
+                val offlineTrack = detail.tracks[1]
+                env.writeOfflineAsset(offlineTrack.id)
+
+                val plId = env.library.createPlaylist("Night Mix")
+                env.library.addToPlaylist(plId, detail.work.id, detail.tracks[0].id)
+                env.library.addToPlaylist(
+                    plId,
+                    detail.work.id,
+                    offlineTrack.id,
+                    startMs = 5_000L,
+                    endMs = 15_000L,
+                )
+
+                env.playback.playPlaylist(plId)
+                runCurrent()
+                assertNull("Offline track should play without error", env.playback.error.value)
+                assertEquals(1, env.fakePlayer.mediaItemCount)
+                assertEquals(offlineTrack.id, env.fakePlayer.currentMediaItem?.mediaId)
+                assertEquals(5_000L, env.runtime.loop.startMs)
+                assertEquals(15_000L, env.runtime.loop.endMs)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun resumeCatalogHonorsConfiguredEditionPreference() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val tracks =
+                    listOf(
+                        TrackEntity(
+                            id = "mp3-1",
+                            workId = "w-ed",
+                            title = "01",
+                            fileName = "01.mp3",
+                            relativePath = "MP3/01.mp3",
+                            order = 1,
+                            durationMs = 60_000L,
+                            uri = "file:///tmp/mp3-1.mp3",
+                        ),
+                        TrackEntity(
+                            id = "wav-1",
+                            workId = "w-ed",
+                            title = "01",
+                            fileName = "01.wav",
+                            relativePath = "WAV/01.wav",
+                            order = 1,
+                            durationMs = 60_000L,
+                            uri = "file:///tmp/wav-1.wav",
+                        ),
+                    )
+                val detail = seedWork(env, workId = "w-ed", tracks = tracks)
+                env.library.dao.toggleFavorite(detail.work.id)
+                val catalog = ResumeCatalog(env.library, env.settings, env.playback)
+
+                env.settings.update { it.copy(editionPreference = EditionPreference.COMPACT_MP3) }
+                runCurrent()
+                val mp3Items = catalog.childrenFor(ResumeCatalog.FAVORITES_ROOT)
+                assertEquals(listOf("mp3-1"), mp3Items.map { it.mediaId })
+
+                env.settings.update {
+                    it.copy(editionPreference = EditionPreference.LOSSLESS_FIRST)
+                }
+                runCurrent()
+                val wavItems = catalog.childrenFor(ResumeCatalog.FAVORITES_ROOT)
+                assertEquals(listOf("wav-1"), wavItems.map { it.mediaId })
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun whispAudioProcessorAppliesHighPassFilterOnMonoAndMultichannelAudio() {
+        for (channels in listOf(1, 2, 6)) {
+            val processor = WhispAudioProcessor()
+            val format = AudioProcessor.AudioFormat(44100, channels, C.ENCODING_PCM_16BIT)
+            assertEquals(format, processor.configure(format))
+            processor.highPassFilter = true
+            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+            val frames = 500
+            val buf = ByteBuffer.allocate(frames * channels * 2).order(ByteOrder.LITTLE_ENDIAN)
+            repeat(frames * channels) { buf.putShort(10_000) }
+            buf.flip()
+
+            processor.queueInput(buf)
+            val out = processor.output
+            val tailSamples = mutableListOf<Int>()
+            while (out.remaining() >= 2) {
+                tailSamples += abs(out.short.toInt())
+            }
+            val finalFrameMax = tailSamples.takeLast(channels).max()
+            assertTrue(
+                "DC offset on ${channels}ch audio must decay below 600 with highPassFilter, got $finalFrameMax",
+                finalFrameMax < 600,
+            )
+        }
+    }
+
+    @Test
+    fun subtitleLoaderEvictsCachedAttachmentsWhenTrackIdIsDetached() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val subId = "att-sub-1"
+                env.writeOfflineAsset(
+                    subId,
+                    "WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nHello\n".toByteArray(),
+                )
+                val attachment =
+                    AttachmentEntity(
+                        id = subId,
+                        workId = "w-sub",
+                        title = "01",
+                        fileName = "01.vtt",
+                        relativePath = "01.vtt",
+                        kind = "subtitle",
+                        uri = "file:///tmp/01.vtt",
+                    )
+                val track =
+                    TrackEntity(
+                        id = "t-sub-1",
+                        workId = "w-sub",
+                        title = "01",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 30_000L,
+                        subtitleId = subId,
+                        uri = "file:///tmp/01.mp3",
+                    )
+                seedWork(
+                    env,
+                    workId = "w-sub",
+                    tracks = listOf(track),
+                    attachments = listOf(attachment),
+                )
+
+                env.playback.subtitles.load(track.id, force = true, allowDeferred = false)
+                val cues = env.playback.subtitles.cues.first { it.isNotEmpty() }
+                assertEquals("Hello", cues.single().text)
+                assertTrue(env.playback.subtitles.isAttachmentCached(subId))
+
+                env.playback.detachTracks(setOf(track.id))
+                assertFalse(
+                    "Detaching trackId must evict its bound subtitle attachment from cache",
+                    env.playback.subtitles.isAttachmentCached(subId),
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun removeTrackOfflineCleansUpOrphanWorkAndDetachesWhenLastTrackDeleted() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val detail = seedWork(env, workId = "w-orphan", sourceId = null)
+                val track = detail.tracks.first()
+                env.writeOfflineAsset(track.id)
+                env.library.dao.putTracks(listOf(track)) // single track
+
+                env.offline.removeTrackOffline(detail.work.id, track.id)
+                runCurrent()
+                assertNull(
+                    "Orphan work with no remaining offline tracks must be deleted",
+                    env.library.dao.work(detail.work.id),
+                )
+                assertTrue(
+                    "Detached batches must include removed orphan track",
+                    env.detachedTrackBatches.any { track.id in it },
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun backupImportPreservesExistingSubtitleSelectionWhenBackupSubtitlesUnresolved() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val localSub =
+                    AttachmentEntity(
+                        id = "att-local-zh",
+                        workId = "w-bk",
+                        title = "01.zh",
+                        fileName = "01.zh.vtt",
+                        relativePath = "01.zh.vtt",
+                        kind = "subtitle",
+                        uri = "file:///tmp/01.zh.vtt",
+                    )
+                val detail =
+                    seedWork(env, workId = "w-bk", rj = "RJ099999", attachments = listOf(localSub))
+                val track = detail.tracks.first()
+                env.library.setTrackSubtitleSelection(
+                    track.id,
+                    TrackSubtitleSelection(primaryId = localSub.id, secondaryId = null),
+                )
+
+                // Backup exported from another device referencing an _external subtitle absent
+                // here.
+                val snapshot =
+                    WhispBackupSnapshot(
+                        version = 2,
+                        trackStates =
+                            listOf(
+                                BackupTrackState(
+                                    workId = "other-work-id",
+                                    rj = "RJ099999",
+                                    trackId = "other-track-id",
+                                    trackRelativePath = track.relativePath,
+                                    positionMs = 12_345L,
+                                    subtitleOffsetMs = 400L,
+                                    primarySubtitleId = "missing-ext-sub",
+                                    primarySubtitlePath = "_external/abc_custom.vtt",
+                                    updatedAt = 999L,
+                                ),
+                            ),
+                    )
+                LibraryBackup.importSnapshot(snapshot, env.library, env.settings)
+                val restored = env.library.dao.trackState(track.id)!!
+                assertEquals(12_345L, restored.positionMs)
+                assertEquals(400L, restored.subtitleOffsetMs)
+                assertEquals(
+                    "Unresolved external subtitle in backup must not wipe existing subtitle selection",
+                    localSub.id,
+                    restored.primarySubtitleId,
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun switchingHeadphoneProfilesDoesNotWriteBackOrPolluteOtherDevices() =
+        runTest(StandardTestDispatcher()) {
+            val output = FakeAudioOutputPort()
+            val env = createEnv(output = output)
+            try {
+                env.settings.update { it.copy(autoDeviceAudioProfile = true) }
+                env.settings.saveDeviceAudioProfile(
+                    "bluetooth|buds-a",
+                    DeviceAudioProfile(swapChannels = true, volumeGain = 0.55f),
+                )
+                env.settings.saveDeviceAudioProfile(
+                    "bluetooth|buds-b",
+                    DeviceAudioProfile(monoAudio = true, nightDynamics = true, volumeGain = 0.75f),
+                )
+                runCurrent()
+
+                // Rapidly switch A -> B -> A -> Speaker -> B.
+                output.setBluetooth("Buds-A")
+                advanceTimeBy(50L)
+                runCurrent()
+                assertTrue(env.settings.settings.value.swapChannels)
+                assertEquals(0.55f, env.settings.settings.value.volumeGain, 0.01f)
+
+                output.setBluetooth("Buds-B")
+                advanceTimeBy(50L)
+                runCurrent()
+                assertFalse(env.settings.settings.value.swapChannels)
+                assertTrue(env.settings.settings.value.monoAudio)
+                assertEquals(0.75f, env.settings.settings.value.volumeGain, 0.01f)
+
+                output.setBluetooth("Buds-A")
+                advanceTimeBy(50L)
+                runCurrent()
+                assertTrue(env.settings.settings.value.swapChannels)
+                assertFalse(env.settings.settings.value.monoAudio)
+
+                // Verify neither saved profile was polluted by the other device's settings!
+                val savedA = env.settings.deviceAudioProfileFor("bluetooth|buds-a")!!
+                val savedB = env.settings.deviceAudioProfileFor("bluetooth|buds-b")!!
+                assertTrue(savedA.swapChannels)
+                assertFalse(savedA.monoAudio)
+                assertEquals(0.55f, savedA.volumeGain, 0.01f)
+                assertFalse(savedB.swapChannels)
+                assertTrue(savedB.monoAudio)
+                assertEquals(0.75f, savedB.volumeGain, 0.01f)
+            } finally {
+                env.close()
+            }
+        }
+}

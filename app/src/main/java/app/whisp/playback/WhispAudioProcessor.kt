@@ -41,6 +41,9 @@ class WhispAudioProcessor : BaseAudioProcessor() {
 
     // [0]=envelope, [1]=hpPrevInL, [2]=hpPrevOutL, [3]=hpPrevInR, [4]=hpPrevOutR
     private val dspState = FloatArray(5)
+    private var multiHpPrevIn = FloatArray(0)
+    private var multiHpPrevOut = FloatArray(0)
+    private var multiFrameScratch = FloatArray(0)
     private var attackCoeff: Float = 0.05f
     private var releaseCoeff: Float = 0.002f
     private var hpAlpha: Float = 0.988f
@@ -61,15 +64,26 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         releaseCoeff = (1.0 - exp(-1.0 / (0.180 * sr))).toFloat()
         val rc = 1.0 / (2.0 * PI * 80.0)
         hpAlpha = (rc / (rc + 1.0 / sr)).toFloat()
+        val ch = inputAudioFormat.channelCount.coerceAtLeast(1)
+        if (multiHpPrevIn.size != ch) {
+            multiHpPrevIn = FloatArray(ch)
+            multiHpPrevOut = FloatArray(ch)
+            multiFrameScratch = FloatArray(ch)
+        }
         return inputAudioFormat
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         dspState.fill(0f)
+        multiHpPrevIn.fill(0f)
+        multiHpPrevOut.fill(0f)
     }
 
     override fun onReset() {
         dspState.fill(0f)
+        multiHpPrevIn = FloatArray(0)
+        multiHpPrevOut = FloatArray(0)
+        multiFrameScratch = FloatArray(0)
         pcm16Scratch = ShortArray(0)
         pcmFloatScratch = FloatArray(0)
     }
@@ -190,22 +204,38 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             return
         }
         val frameBytes = channels * bytesPerSample
+        if (multiHpPrevIn.size < channels) {
+            multiHpPrevIn = FloatArray(channels)
+            multiHpPrevOut = FloatArray(channels)
+            multiFrameScratch = FloatArray(channels)
+        }
+        val hasHp = hpCoeff > 0f
+        val hasGain = abs(gainLinear - 1f) > 0.005f
         while (input.remaining() >= frameBytes) {
             val startPos = input.position()
             var peak = 0f
             var sum = 0f
             for (c in 0 until channels) {
-                val sample = readSample(input, startPos + c * bytesPerSample, isFloat) * gainLinear
+                var sample = readSample(input, startPos + c * bytesPerSample, isFloat)
+                if (hasHp) {
+                    val y = hpCoeff * (multiHpPrevOut[c] + sample - multiHpPrevIn[c])
+                    multiHpPrevIn[c] = sample
+                    multiHpPrevOut[c] = y
+                    sample = y
+                }
+                if (hasGain) sample *= gainLinear
+                multiFrameScratch[c] = sample
                 sum += sample
                 peak = max(peak, abs(sample))
             }
-            val gain = if (nightStrength > 0) computeNightGain(peak, nightStrength) else 1f
             val monoVal = if (mono && channels > 1) sum / channels else 0f
+            if (mono && channels > 1) {
+                peak = abs(monoVal)
+            }
+            val gain = if (nightStrength > 0) computeNightGain(peak, nightStrength) else 1f
             for (c in 0 until channels) {
-                val raw =
-                    if (mono && channels > 1) monoVal
-                    else readSample(input, startPos + c * bytesPerSample, isFloat) * gainLinear
-                val processed = softClip(raw * gain)
+                val raw = (if (mono && channels > 1) monoVal else multiFrameScratch[c]) * gain
+                val processed = if (hasFloatStage) softClip(raw) else raw
                 if (isFloat) output.putFloat(processed)
                 else output.putShort(floatToPcm16(processed))
             }

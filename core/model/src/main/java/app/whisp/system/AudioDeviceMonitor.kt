@@ -32,14 +32,21 @@ data class AudioOutputSnapshot(
 
 data class AudioDeviceDescriptor(val type: Int, val productName: String)
 
+/** Read-only audio output route port for production monitoring and deterministic test fakes. */
+interface AudioOutputPort {
+    val output: StateFlow<AudioOutputSnapshot>
+
+    fun refresh(): AudioOutputSnapshot
+}
+
 /**
  * Observes Android audio output routes via [AudioManager.registerAudioDeviceCallback] without
  * requiring Bluetooth runtime permissions, powering Speaker Guard and per-headphone DSP profiles.
  */
-class AudioDeviceMonitor(context: Context) {
+class AudioDeviceMonitor(context: Context) : AudioOutputPort {
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private val _output = MutableStateFlow(readCurrentSnapshot())
-    val output: StateFlow<AudioOutputSnapshot> = _output.asStateFlow()
+    override val output: StateFlow<AudioOutputSnapshot> = _output.asStateFlow()
 
     private val callback =
         object : AudioDeviceCallback() {
@@ -58,7 +65,7 @@ class AudioDeviceMonitor(context: Context) {
         }
     }
 
-    fun refresh(): AudioOutputSnapshot {
+    override fun refresh(): AudioOutputSnapshot {
         val next = readCurrentSnapshot()
         if (_output.value != next) _output.value = next
         return next

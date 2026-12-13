@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import app.whisp.system.AppLockAuthenticator
@@ -38,6 +40,7 @@ import app.whisp.ui.Rose
 import app.whisp.ui.WhispIcons
 import app.whisp.ui.WhispRoot
 import app.whisp.ui.WhispTheme
+import app.whisp.ui.WindowExperiencePolicy
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -46,7 +49,8 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     companion object {
         const val OPEN_PLAYER = ExternalIntentParser.ACTION_OPEN_PLAYER
-        private const val RELOCK_BACKGROUND_TIMEOUT_MS = 30_000L
+        private const val RELOCK_BACKGROUND_TIMEOUT_MS =
+            WindowExperiencePolicy.RELOCK_BACKGROUND_TIMEOUT_MS
     }
 
     private var launchCounter by mutableIntStateOf(0)
@@ -62,10 +66,29 @@ class MainActivity : ComponentActivity() {
     private var authSignal: CancellationSignal? = null
     private var videoBounds: Rect? = null
 
+    private fun resolveActivityWindow(
+        graph: AppGraph? = null,
+    ): WindowExperiencePolicy.ActivityDecision {
+        val st = graph?.playback?.state?.value
+        return WindowExperiencePolicy.resolveActivity(
+            WindowExperiencePolicy.ActivityInput(
+                sdkInt = Build.VERSION.SDK_INT,
+                activityResumed = activityResumed,
+                appLockEnabled = appLockEnabled,
+                appLocked = appLocked,
+                hideRecents = hideRecents,
+                hideArtwork = hideArtwork,
+                hasVideo = st?.hasVideo == true,
+                videoPlaying = st?.playing == true,
+                audioOnly = graph?.playback?.audioOnly?.value == true,
+                videoOutputActive = graph?.playback?.isVideoOutputActive() == true,
+            ),
+        )
+    }
+
     private fun updateBackgroundProtection() {
         val flag = WindowManager.LayoutParams.FLAG_SECURE
-        val shouldSecure =
-            appLocked || (Build.VERSION.SDK_INT >= 33 && hideRecents && !activityResumed)
+        val shouldSecure = resolveActivityWindow().flagSecure
         if (shouldSecure) window.addFlags(flag) else window.clearFlags(flag)
     }
 
@@ -156,9 +179,12 @@ class MainActivity : ComponentActivity() {
                         appLockError = null
                     }
                     if (Build.VERSION.SDK_INT >= 33) {
-                        setRecentsScreenshotEnabled(!recents && !lockEnabled)
+                        setRecentsScreenshotEnabled(
+                            resolveActivityWindow(graph).recentsScreenshotEnabled,
+                        )
                     }
                     updateBackgroundProtection()
+                    syncAutoPip(graph)
                     WhispShortcuts.refresh(this@MainActivity, graph)
                     WhispWidgetProvider.requestUpdate(this@MainActivity)
                 }
@@ -183,23 +209,31 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            if (appLocked) {
-                val amoled = graph.settings.settings.collectAsState().value.amoledBlack
-                WhispTheme(amoledBlack = amoled) {
-                    AppLockScreen(error = appLockError, onUnlock = ::triggerAppUnlock)
+            var hasUnlockedOnce by rememberSaveable { mutableStateOf(!appLocked) }
+            if (!appLocked) hasUnlockedOnce = true
+            Box(Modifier.fillMaxSize()) {
+                if (hasUnlockedOnce) {
+                    WhispRoot(
+                        graph = graph,
+                        launchCounter = if (appLocked) 0 else launchCounter,
+                        launchAction = if (appLocked) null else pendingLaunchAction,
+                        inPipMode = inPipMode,
+                        requestNotifications = ::requestNotificationsIfNeeded,
+                        onVideoBoundsChanged = { rect ->
+                            videoBounds = rect
+                            syncAutoPip(graph)
+                        },
+                        onLaunchActionConsumed = { consumed ->
+                            if (launchCounter == consumed) pendingLaunchAction = null
+                        },
+                    )
                 }
-            } else {
-                WhispRoot(
-                    graph = graph,
-                    launchCounter = launchCounter,
-                    launchAction = pendingLaunchAction,
-                    inPipMode = inPipMode,
-                    requestNotifications = ::requestNotificationsIfNeeded,
-                    onVideoBoundsChanged = { rect ->
-                        videoBounds = rect
-                        syncAutoPip(graph)
-                    },
-                )
+                if (appLocked) {
+                    val amoled = graph.settings.settings.collectAsState().value.amoledBlack
+                    WhispTheme(amoledBlack = amoled) {
+                        AppLockScreen(error = appLockError, onUnlock = ::triggerAppUnlock)
+                    }
+                }
             }
         }
     }
@@ -207,15 +241,19 @@ class MainActivity : ComponentActivity() {
     private fun syncAutoPip(graph: AppGraph) {
         if (Build.VERSION.SDK_INT < 31) return
         val st = graph.playback.state.value
-        val eligible =
-            st.hasVideo &&
-                st.playing &&
-                !graph.playback.audioOnly.value &&
-                graph.playback.isVideoOutputActive()
-        runCatching { setPictureInPictureParams(buildPipParams(st.videoAspectRatio, eligible)) }
+        val decision = resolveActivityWindow(graph)
+        runCatching {
+            setPictureInPictureParams(
+                buildPipParams(st.videoAspectRatio, decision.autoPipEligible, decision.pipTitle),
+            )
+        }
     }
 
-    private fun buildPipParams(aspectRatio: Float, autoEnter: Boolean): PictureInPictureParams {
+    private fun buildPipParams(
+        aspectRatio: Float,
+        autoEnter: Boolean,
+        title: String,
+    ): PictureInPictureParams {
         val ratio = aspectRatio.coerceIn(0.45f, 2.35f)
         val numerator = (ratio * 1000f).toInt().coerceAtLeast(100)
         val rect =
@@ -229,7 +267,7 @@ class MainActivity : ComponentActivity() {
                     setSeamlessResizeEnabled(true)
                 }
                 if (Build.VERSION.SDK_INT >= 33) {
-                    setTitle(if (hideArtwork) "正在收听" else "Whisp")
+                    setTitle(title)
                 }
             }
         return builder.build()
@@ -238,11 +276,14 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT >= 31) return
-        val playback = (application as WhispApp).graph.playback
-        val st = playback.state.value
-        if (st.hasVideo && st.playing && playback.isVideoOutputActive()) {
+        val graph = (application as WhispApp).graph
+        val st = graph.playback.state.value
+        val decision = resolveActivityWindow(graph)
+        if (decision.autoPipEligible) {
             runCatching {
-                enterPictureInPictureMode(buildPipParams(st.videoAspectRatio, autoEnter = false))
+                enterPictureInPictureMode(
+                    buildPipParams(st.videoAspectRatio, autoEnter = false, decision.pipTitle),
+                )
             }
         }
     }
@@ -265,17 +306,20 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         activityResumed = true
         if (
-            appLockEnabled &&
-                !appLocked &&
-                backgroundedAtElapsedMs > 0L &&
-                SystemClock.elapsedRealtime() - backgroundedAtElapsedMs >=
-                    RELOCK_BACKGROUND_TIMEOUT_MS &&
-                AppLockAuthenticator.isDeviceSecure(this)
+            WindowExperiencePolicy.shouldRelockOnResume(
+                appLockEnabled = appLockEnabled,
+                appLocked = appLocked,
+                backgroundedAtElapsedMs = backgroundedAtElapsedMs,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                deviceSecure = AppLockAuthenticator.isDeviceSecure(this),
+                timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
+            )
         ) {
             appLocked = true
         }
         backgroundedAtElapsedMs = 0L
         updateBackgroundProtection()
+        syncAutoPip((application as WhispApp).graph)
         if (appLocked) triggerAppUnlock()
     }
 
@@ -299,9 +343,18 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AppLockScreen(error: String?, onUnlock: () -> Unit) {
+internal fun AppLockScreen(error: String?, onUnlock: () -> Unit) {
     Box(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            }
+            .padding(32.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(

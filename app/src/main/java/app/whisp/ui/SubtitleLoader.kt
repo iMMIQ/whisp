@@ -47,6 +47,8 @@ class SubtitleLoader(
 
     private val powerManager by lazy { context.getSystemService(PowerManager::class.java) }
     private val attachmentCache = LruCache<String, List<Cue>>(24)
+    private val trackAttachmentIndex =
+        java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
     private var job: Job? = null
     private var prefetchJob: Job? = null
     private var deferredTrackId: String? = null
@@ -99,13 +101,29 @@ class SubtitleLoader(
         if (encoding == newEncoding) return
         encoding = newEncoding
         attachmentCache.evictAll()
+        trackAttachmentIndex.clear()
         val active = currentTrackId
         if (active != null) load(active, force = true)
     }
 
     fun removeCached(ids: Set<String>) {
-        // Track removals may invalidate associated attachments; evict safely if any match.
-        ids.forEach { attachmentCache.remove(it) }
+        // Track removals may invalidate associated attachments; evict both direct attachment IDs
+        // and every cached attachment previously bound to the detached track IDs.
+        ids.forEach { id ->
+            attachmentCache.remove(id)
+            trackAttachmentIndex.remove(id)?.forEach { attachmentId ->
+                attachmentCache.remove(attachmentId)
+            }
+        }
+    }
+
+    internal fun isAttachmentCached(attachmentId: String): Boolean =
+        attachmentCache[attachmentId] != null
+
+    private fun recordTrackAttachment(trackId: String, attachmentId: String) {
+        trackAttachmentIndex
+            .computeIfAbsent(trackId) { java.util.Collections.synchronizedSet(mutableSetOf()) }
+            .add(attachmentId)
     }
 
     fun ensureLoaded() {
@@ -172,7 +190,10 @@ class SubtitleLoader(
                 val track = library.track(trackId) ?: return@launch
                 val selection = library.loadSubtitleSelection(trackId)
                 val (primaryId, _) = resolveSubtitleIds(track, selection)
-                if (primaryId != null) loadAttachmentCues(primaryId, requestedEncoding)
+                if (primaryId != null) {
+                    recordTrackAttachment(trackId, primaryId)
+                    loadAttachmentCues(primaryId, requestedEncoding)
+                }
             }
         }
     }
@@ -216,6 +237,8 @@ class SubtitleLoader(
                         activeSecondaryId.value = secondaryId
                     }
                     if (primaryId == null) return@launch
+                    recordTrackAttachment(id, primaryId)
+                    if (secondaryId != null) recordTrackAttachment(id, secondaryId)
                     val allCached =
                         !force &&
                             attachmentCache[primaryId] != null &&

@@ -427,25 +427,39 @@ object LibraryBackup {
                     val resolvedTrackId =
                         resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
                             ?: continue
-                    val primaryId =
+                    val existingState = library.dao.trackState(resolvedTrackId)
+                    val resolvedPrimary =
                         resolveAttachmentId(
                             target.id,
                             entry.primarySubtitleId,
                             entry.primarySubtitlePath,
                         )
-                    val secondaryId =
+                    val resolvedSecondary =
                         resolveAttachmentId(
-                                target.id,
-                                entry.secondarySubtitleId,
-                                entry.secondarySubtitlePath,
-                            )
-                            ?.takeIf { it != primaryId }
+                            target.id,
+                            entry.secondarySubtitleId,
+                            entry.secondarySubtitlePath,
+                        )
+                    val entryHadSubtitles =
+                        entry.primarySubtitleId != null ||
+                            !entry.primarySubtitlePath.isNullOrBlank() ||
+                            entry.secondarySubtitleId != null ||
+                            !entry.secondarySubtitlePath.isNullOrBlank()
+                    val preserveExistingSubs =
+                        entryHadSubtitles && resolvedPrimary == null && resolvedSecondary == null
+                    val finalPrimary =
+                        if (preserveExistingSubs) existingState?.primarySubtitleId
+                        else resolvedPrimary
+                    val finalSecondary =
+                        (if (preserveExistingSubs) existingState?.secondarySubtitleId
+                            else resolvedSecondary)
+                            ?.takeIf { it != finalPrimary }
                     library.dao.upsertTrackStateIfValid(
                         trackId = resolvedTrackId,
                         positionMs = entry.positionMs.coerceAtLeast(0L),
                         offsetMs = entry.subtitleOffsetMs.coerceIn(-10_000L, 10_000L),
-                        primaryId = primaryId,
-                        secondaryId = secondaryId,
+                        primaryId = finalPrimary,
+                        secondaryId = finalSecondary,
                         updatedAt = entry.updatedAt.coerceAtLeast(0L),
                     )
                 }

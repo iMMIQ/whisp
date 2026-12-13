@@ -60,10 +60,11 @@ internal class ResumeCatalog(
 
     private suspend fun snapshotFor(workId: String, progress: ProgressEntity? = null): Snapshot? {
         val detail = library.dao.details(workId) ?: return null
+        val editionPref = settings.settingsUpdates.first().editionPreference
         val tracks =
             library.availableTracks(
                 detail.work,
-                TrackSections.queue(detail.tracks, progress?.trackId),
+                TrackSections.queue(detail.tracks, progress?.trackId, editionPref),
             )
         if (tracks.isEmpty()) return null
         val position =

@@ -46,6 +46,7 @@ fun WhispRoot(
     inPipMode: Boolean = false,
     requestNotifications: () -> Unit = {},
     onVideoBoundsChanged: (Rect?) -> Unit = {},
+    onLaunchActionConsumed: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
@@ -107,6 +108,7 @@ fun WhispRoot(
             launchAction = launchAction,
             snackbar = snackbar,
             requestNotifications = requestNotifications,
+            onLaunchActionConsumed = onLaunchActionConsumed,
         )
 
         val showMini = !isPlayerRoute && current != null && currentTrack != null

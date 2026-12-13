@@ -119,13 +119,37 @@ class OfflineStore(
     suspend fun removeTrackOffline(workId: String, trackId: String) =
         withWork(workId) { detail ->
             removeTrackDownload(trackId)
+            File(library.offlineDir, trackId).delete()
             val remainingOffline =
                 detail.tracks.any {
                     it.id != trackId &&
                         (media.isCompleted(it.id) || library.offlineFile(it.id) != null)
                 }
+            if (detail.work.sourceId == null) {
+                withContext(Dispatchers.Main.immediate) { detachTracks(setOf(trackId)) }
+            }
             if (!remainingOffline) {
                 library.dao.attachmentsReady(workId, false)
+                if (detail.work.sourceId == null) {
+                    detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
+                    detail.work.coverId?.let {
+                        if (!library.dao.otherOfflineCover(it, workId)) {
+                            File(library.offlineDir, it).delete()
+                        }
+                    }
+                    val trackIds = detail.tracks.map { it.id }.toSet()
+                    if (trackIds.isNotEmpty()) {
+                        withContext(Dispatchers.Main.immediate) { detachTracks(trackIds) }
+                    }
+                    library.dao.deleteWork(workId)
+                    images.purgeWorkAssets(
+                        workId,
+                        (trackIds +
+                                detail.attachments.map { it.id } +
+                                listOfNotNull(detail.work.coverId))
+                            .toSet(),
+                    )
+                }
             }
             library.storageChanged()
         }

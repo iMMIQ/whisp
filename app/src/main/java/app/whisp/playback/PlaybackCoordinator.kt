@@ -15,7 +15,7 @@ import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.whisp.data.*
-import app.whisp.system.AudioDeviceMonitor
+import app.whisp.system.AudioOutputPort
 import app.whisp.ui.PlaybackState
 import app.whisp.ui.SubtitleLoader
 import com.google.common.util.concurrent.ListenableFuture
@@ -36,8 +36,9 @@ class PlaybackCoordinator(
     private val library: LibraryStore,
     private val images: WhispImages,
     private val settings: SettingsStore,
-    private val audioDevices: AudioDeviceMonitor,
+    private val audioDevices: AudioOutputPort,
     private val messages: MutableSharedFlow<String>,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val state = MutableStateFlow(PlaybackState())
     val positionMs = MutableStateFlow(0L)
@@ -54,7 +55,16 @@ class PlaybackCoordinator(
     val subtitles = SubtitleLoader(context, scope, library, settings)
 
     private val queueLauncher =
-        PlaybackQueueLauncher(context, scope, library, images, settings, messages, this)
+        PlaybackQueueLauncher(
+            context,
+            scope,
+            library,
+            images,
+            settings,
+            messages,
+            this,
+            ioDispatcher,
+        )
     private val loopControls = PlaybackLoopControls(scope, library, settings, messages, this)
 
     @Volatile private var speakerConfirmedForSession = false
@@ -99,9 +109,10 @@ class PlaybackCoordinator(
         pendingSpeakerAction = null
     }
 
-    internal var activePlayer: ExoPlayer? = null
+    internal var activePlayer: Player? = null
     internal var activeLoop: AbLoopController? = null
     internal var activeTimer: SleepTimerController? = null
+    internal var shuffleOrderSetter: ((IntArray) -> Unit)? = null
     private var videoToggle: ((Boolean) -> Unit)? = null
     private var textToggle: ((Boolean) -> Unit)? = null
     private val videoOwners = mutableSetOf<Any>()
@@ -153,16 +164,24 @@ class PlaybackCoordinator(
     fun isVideoOutputActive(): Boolean = videoOwners.isNotEmpty() && !audioOnly.value
 
     internal fun attach(
-        player: ExoPlayer,
+        player: Player,
         loop: AbLoopController,
         timer: SleepTimerController,
         setVideoEnabled: (Boolean) -> Unit,
         setTextEnabled: (Boolean) -> Unit = {},
+        setShuffleOrder: ((IntArray) -> Unit)? = null,
     ) {
         activePlayer?.removeListener(playerListener)
         activePlayer = player
         activeLoop = loop
         activeTimer = timer
+        shuffleOrderSetter =
+            setShuffleOrder
+                ?: { indices ->
+                    (player as? ExoPlayer)?.setShuffleOrder(
+                        ShuffleOrder.DefaultShuffleOrder(indices, Random.nextLong()),
+                    )
+                }
         videoToggle = setVideoEnabled
         textToggle = setTextEnabled
         player.addListener(playerListener)
@@ -172,10 +191,9 @@ class PlaybackCoordinator(
         refreshFromPlayer(player)
     }
 
-    internal fun detach(player: ExoPlayer) {
+    internal fun detach(player: Player) {
         if (activePlayer !== player) return
         player.removeListener(playerListener)
-        queueLauncher.cancelBookmarkLoop()
         queueLoadJob?.cancel()
         queueLoadJob = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -183,6 +201,7 @@ class PlaybackCoordinator(
         activePlayer = null
         activeLoop = null
         activeTimer = null
+        shuffleOrderSetter = null
         videoToggle = null
         textToggle = null
         playerFlow.value = null
@@ -211,7 +230,7 @@ class PlaybackCoordinator(
         activePlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs.value
 
     /** Connects to PlaybackService on demand so MediaLibraryService stays started & bound. */
-    internal suspend fun ensurePlayer(): ExoPlayer {
+    internal suspend fun ensurePlayer(): Player {
         activePlayer?.let {
             return it
         }
@@ -250,7 +269,7 @@ class PlaybackCoordinator(
                 )
             }
         }
-        return activePlayer ?: playerFlow.filterNotNull().first() as ExoPlayer
+        return activePlayer ?: playerFlow.filterNotNull().first()
     }
 
     /**
@@ -287,7 +306,7 @@ class PlaybackCoordinator(
     internal fun indexOfTrack(player: Player, trackId: String): Int? =
         (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == trackId }
 
-    private fun resumeReadyPlayer(player: ExoPlayer) {
+    private fun resumeReadyPlayer(player: Player) {
         activeErrorInfo = null
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
         if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
@@ -367,7 +386,7 @@ class PlaybackCoordinator(
         }
         if (player == null || player.mediaItemCount == 0) {
             scope.launch {
-                withContext(Dispatchers.IO) { library.latestDetails() }?.let(::playWork)
+                withContext(ioDispatcher) { library.latestDetails() }?.let(::playWork)
             }
             return
         }
@@ -402,6 +421,7 @@ class PlaybackCoordinator(
     fun selectQueuedTrack(trackId: String) {
         val player = activePlayer ?: return
         val index = indexOfTrack(player, trackId) ?: return
+        if (!player.playWhenReady && guardSpeakerPlayback { selectQueuedTrack(trackId) }) return
         player.seekTo(index, 0L)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
@@ -410,6 +430,7 @@ class PlaybackCoordinator(
     fun retryPlayback() {
         val player = activePlayer ?: return
         if (player.mediaItemCount == 0) return
+        if (guardSpeakerPlayback { retryPlayback() }) return
         activeErrorInfo = null
         player.prepare()
         player.play()
@@ -424,7 +445,7 @@ class PlaybackCoordinator(
             val currentIdx = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
             val rest = (0 until player.mediaItemCount).filter { it != currentIdx }.shuffled()
             val indices = (listOf(currentIdx) + rest).toIntArray()
-            player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(indices, Random.nextLong()))
+            shuffleOrderSetter?.invoke(indices)
         }
         player.shuffleModeEnabled = next
         refreshFromPlayer(player, queueDirty = true)
@@ -629,7 +650,7 @@ class PlaybackCoordinator(
         queueLoadJob?.cancel()
         queueLoadJob = scope.launch {
             val loaded =
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     chunkedQuery(missing) { library.dao.tracksByIds(it) }
                 }
             loaded.forEach { queueSnapshot[it.id] = it }

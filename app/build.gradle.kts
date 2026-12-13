@@ -98,7 +98,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     testOptions { unitTests.isIncludeAndroidResources = true }
-    sourceSets.named("androidTest") { assets.srcDir("$projectDir/schemas") }
+    sourceSets.named("test") { resources.directories.add("$projectDir/schemas") }
+    sourceSets.named("androidTest") { assets.directories.add("$projectDir/schemas") }
     packaging {
         jniLibs.excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**")
         resources.excludes +=
@@ -160,6 +161,7 @@ dependencies {
     }
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
+    testImplementation(composeBom)
     androidTestImplementation(composeBom)
     implementation(libs.compose.ui)
     debugImplementation(libs.compose.ui.tooling)
@@ -191,6 +193,10 @@ dependencies {
     implementation(libs.media3.ui.compose)
     implementation(libs.profileinstaller)
     testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
+    testImplementation(libs.room.testing)
+    testImplementation(libs.media3.test.utils)
+    testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.robolectric)
     robolectricSdk(libs.robolectric.android.all)
@@ -198,6 +204,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.okhttp.mockwebserver)
+    androidTestImplementation(libs.room.testing)
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.uiautomator)
     debugImplementation(libs.compose.ui.test.manifest)

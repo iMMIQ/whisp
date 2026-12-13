@@ -67,6 +67,7 @@ internal fun VideoOutput(
     playing: Boolean,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
+    manageKeepScreenOn: Boolean = true,
 ) {
     val player by playback.playerFlow.collectAsStateWithLifecycle()
     val state by playback.state.collectAsStateWithLifecycle()
@@ -84,10 +85,12 @@ internal fun VideoOutput(
             reportBounds(null)
         }
     }
-    DisposableEffect(view, resumed, active, playing) {
-        val previous = view.keepScreenOn
-        view.keepScreenOn = resumed && active && playing
-        onDispose { view.keepScreenOn = previous }
+    if (manageKeepScreenOn) {
+        DisposableEffect(view, resumed, active, playing) {
+            val previous = view.keepScreenOn
+            view.keepScreenOn = resumed && active && playing
+            onDispose { view.keepScreenOn = previous }
+        }
     }
     Box(
         modifier
@@ -150,6 +153,8 @@ internal fun FullScreenVideo(
     hasQueue: Boolean = false,
     previewCaptionProvider: ((Long) -> String?)? = null,
     onOpenQueue: (() -> Unit)? = null,
+    onBrightnessChange: ((Float?) -> Unit)? = null,
+    manageKeepScreenOn: Boolean = true,
     exit: () -> Unit,
     timeline:
         @Composable
@@ -167,9 +172,10 @@ internal fun FullScreenVideo(
             if (state.videoAspectRatio >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
     }
-    DisposableEffect(activity) {
+    DisposableEffect(activity, onBrightnessChange) {
         val window = activity?.window
-        val originalBrightness = window?.attributes?.screenBrightness
+        val originalBrightness =
+            if (onBrightnessChange == null) window?.attributes?.screenBrightness else null
         val bars = activity?.let {
             WindowCompat.getInsetsController(it.window, it.window.decorView)
         }
@@ -178,7 +184,9 @@ internal fun FullScreenVideo(
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
-            if (window != null && originalBrightness != null) {
+            if (onBrightnessChange != null) {
+                onBrightnessChange(null)
+            } else if (window != null && originalBrightness != null) {
                 window.setScreenBrightness(originalBrightness)
             }
             bars?.show(WindowInsetsCompat.Type.systemBars())
@@ -250,6 +258,7 @@ internal fun FullScreenVideo(
             active = active,
             playing = state.playing,
             contentScale = if (fillScreen) ContentScale.Crop else ContentScale.Fit,
+            manageKeepScreenOn = manageKeepScreenOn,
             modifier = Modifier.matchParentSize(),
         )
         Box(
@@ -399,7 +408,11 @@ internal fun FullScreenVideo(
                                             -delta.y / (size.height * 0.65f).coerceAtLeast(1f)
                                         floatBrightness =
                                             (floatBrightness + step).coerceIn(0.02f, 1f)
-                                        window?.setScreenBrightness(floatBrightness)
+                                        if (onBrightnessChange != null) {
+                                            onBrightnessChange(floatBrightness)
+                                        } else {
+                                            window?.setScreenBrightness(floatBrightness)
+                                        }
                                         hudText = "亮度 ${(floatBrightness * 100).roundToInt()}%"
                                         hudSubText = null
                                     }

@@ -201,6 +201,7 @@ internal fun WhispRootSideEffects(
     launchAction: ExternalLaunchAction?,
     snackbar: SnackbarHostState,
     requestNotifications: () -> Unit,
+    onLaunchActionConsumed: (Int) -> Unit = {},
 ) {
     val openingId by graph.playback.openingTrackId.collectAsStateWithLifecycle()
     val playbackError by graph.playback.error.collectAsStateWithLifecycle()
@@ -248,24 +249,28 @@ internal fun WhispRootSideEffects(
     LaunchedEffect(launchCounter, launchAction, current?.work?.id) {
         val action = launchAction ?: return@LaunchedEffect
         if (launchCounter <= handledLaunchCounter) return@LaunchedEffect
+        fun markConsumed() {
+            handledLaunchCounter = launchCounter
+            onLaunchActionConsumed(launchCounter)
+        }
         when (action) {
             ExternalLaunchAction.OpenPlayer -> {
                 if (current != null) {
-                    handledLaunchCounter = launchCounter
+                    markConsumed()
                     navigator.push(WhispRoute.Player)
                 }
             }
             ExternalLaunchAction.OpenStorage -> {
-                handledLaunchCounter = launchCounter
+                markConsumed()
                 navigator.pushToTab(2, WhispRoute.Storage)
             }
             is ExternalLaunchAction.StartSleepTimer -> {
-                handledLaunchCounter = launchCounter
+                markConsumed()
                 graph.playback.startSleepTimerFromSystem(action.minutes)
                 graph.messages.tryEmit("已开启 ${action.minutes} 分钟助眠定时")
             }
             is ExternalLaunchAction.OpenWorkCode -> {
-                handledLaunchCounter = launchCounter
+                markConsumed()
                 val existing =
                     withContext(Dispatchers.IO) { graph.library.dao.workByRj(action.code) }
                 if (existing != null) {
@@ -282,7 +287,7 @@ internal fun WhispRootSideEffects(
                 }
             }
             is ExternalLaunchAction.SearchQuery -> {
-                handledLaunchCounter = launchCounter
+                markConsumed()
                 val matches =
                     withContext(Dispatchers.IO) { graph.library.searchWorkIds(action.query) }
                 if (matches.size == 1) {
@@ -300,7 +305,7 @@ internal fun WhispRootSideEffects(
                 }
             }
             is ExternalLaunchAction.PlayExternalMedia -> {
-                handledLaunchCounter = launchCounter
+                markConsumed()
                 graph.playback.playExternalUri(action.uri, action.mimeType)
             }
         }
