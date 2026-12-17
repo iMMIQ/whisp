@@ -48,8 +48,8 @@ android {
         applicationId = "app.whisp"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 28
-        versionName = "0.5.0-rc.8"
+        versionCode = 29
+        versionName = "0.5.0-rc.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (!splitApks) ndk { abiFilters += buildAbis }
     }
