@@ -328,6 +328,8 @@ class MediaSourceRouting(
 
     fun snapshotCompletedDownloads(): Set<String> = readDownloads(Download.STATE_COMPLETED).keys
 
+    fun snapshotAllDownloadIds(): Set<String> = readDownloads().keys
+
     fun completedUri(trackId: String): String? =
         downloadManager.downloadIndex
             .getDownload(trackId)

@@ -34,9 +34,12 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +60,8 @@ import app.whisp.playback.PlaybackCoordinator
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -72,7 +77,9 @@ internal fun VideoOutput(
     pipOverlay: Boolean = false,
 ) {
     val player by playback.playerFlow.collectAsStateWithLifecycle()
-    val state by playback.state.collectAsStateWithLifecycle()
+    val videoAspectRatio by
+        remember(playback) { playback.state.map { it.videoAspectRatio }.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(initialValue = 16f / 9f)
     val view = LocalView.current
     val reportBounds = LocalVideoBoundsReporter.current
     val suppressedByPip = LocalPipMode.current && !pipOverlay
@@ -121,7 +128,7 @@ internal fun VideoOutput(
             PlayerSurface(
                 attached,
                 Modifier.matchParentSize()
-                    .resizeWithContentScale(contentScale, Size(state.videoAspectRatio, 1f)),
+                    .resizeWithContentScale(contentScale, Size(videoAspectRatio, 1f)),
             )
         }
     }
@@ -181,10 +188,13 @@ internal fun FullScreenVideo(
     val originalOrientation = rememberSaveable {
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
-    LaunchedEffect(activity, state.videoAspectRatio >= 1f) {
-        activity?.requestedOrientation =
-            if (state.videoAspectRatio >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    val isLargeScreen = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    LaunchedEffect(activity, state.videoAspectRatio >= 1f, isLargeScreen) {
+        if (!isLargeScreen) {
+            activity?.requestedOrientation =
+                if (state.videoAspectRatio >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
     }
     val latestOnBrightnessChange by rememberUpdatedState(onBrightnessChange)
     DisposableEffect(activity) {
@@ -279,41 +289,8 @@ internal fun FullScreenVideo(
         )
         Box(
             Modifier.matchParentSize()
-                .pointerInput(locked, active, skipSeconds) {
-                    detectTapGestures(
-                        onTap = {
-                            if (locked) {
-                                showUnlockHint = !showUnlockHint
-                            } else {
-                                controls = !controls
-                                interaction++
-                            }
-                        },
-                        onDoubleTap = { offset ->
-                            if (locked || !active) return@detectTapGestures
-                            val width = size.width.toFloat().coerceAtLeast(1f)
-                            when {
-                                offset.x < width * 0.34f -> {
-                                    playback.skip(-skipSeconds * 1000L)
-                                    haptics.tick()
-                                    flashHud("−${skipSeconds} 秒")
-                                }
-                                offset.x > width * 0.66f -> {
-                                    playback.skip(skipSeconds * 1000L)
-                                    haptics.tick()
-                                    flashHud("+${skipSeconds} 秒")
-                                }
-                                else -> {
-                                    val wasPlaying = currentState.playWhenReady
-                                    playback.togglePlay()
-                                    haptics.confirm()
-                                    flashHud(if (wasPlaying) "已暂停" else "继续播放")
-                                }
-                            }
-                            interaction++
-                        },
-                    )
-                }
+                // Drag & 2x-speed hold runs BEFORE detectTapGestures so consuming UP on release
+                // cancels tap handling instead of toggling fullscreen controls.
                 .pointerInput(locked, active) {
                     if (locked) return@pointerInput
                     val slopPx = viewConfiguration.touchSlop
@@ -332,6 +309,7 @@ internal fun FullScreenVideo(
                         var floatVol =
                             audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.toFloat()
                                 ?: 0f
+                        var lastAppliedVol = floatVol.roundToInt()
                         val window = activity?.window
                         var floatBrightness =
                             window?.attributes?.screenBrightness?.takeIf { it >= 0f }
@@ -371,11 +349,11 @@ internal fun FullScreenVideo(
                                         ?: event.changes.firstOrNull()
                                         ?: break
                                 if (!change.pressed) {
-                                    if (mode == FullscreenDragMode.Speed2x) {
+                                    if (mode != FullscreenDragMode.None) {
                                         change.consume()
-                                    } else if (mode == FullscreenDragMode.Seek && active) {
-                                        change.consume()
-                                        playback.seek(seekTarget)
+                                        if (mode == FullscreenDragMode.Seek && active) {
+                                            playback.seek(seekTarget)
+                                        }
                                     }
                                     break
                                 }
@@ -448,11 +426,14 @@ internal fun FullScreenVideo(
                                                 maxVol
                                         floatVol = (floatVol + step).coerceIn(0f, maxVol.toFloat())
                                         val nextVol = floatVol.roundToInt()
-                                        audioManager?.setStreamVolume(
-                                            AudioManager.STREAM_MUSIC,
-                                            nextVol,
-                                            0,
-                                        )
+                                        if (nextVol != lastAppliedVol) {
+                                            lastAppliedVol = nextVol
+                                            audioManager?.setStreamVolume(
+                                                AudioManager.STREAM_MUSIC,
+                                                nextVol,
+                                                0,
+                                            )
+                                        }
                                         val pct = if (maxVol > 0) (nextVol * 100 / maxVol) else 0
                                         hudText = "音量 $pct%"
                                         hudSubText = null
@@ -471,6 +452,41 @@ internal fun FullScreenVideo(
                             }
                         }
                     }
+                }
+                .pointerInput(locked, active, skipSeconds) {
+                    detectTapGestures(
+                        onTap = {
+                            if (locked) {
+                                showUnlockHint = !showUnlockHint
+                            } else {
+                                controls = !controls
+                                interaction++
+                            }
+                        },
+                        onDoubleTap = { offset ->
+                            if (locked || !active) return@detectTapGestures
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                offset.x < width * 0.34f -> {
+                                    playback.skip(-skipSeconds * 1000L)
+                                    haptics.tick()
+                                    flashHud("−${skipSeconds} 秒")
+                                }
+                                offset.x > width * 0.66f -> {
+                                    playback.skip(skipSeconds * 1000L)
+                                    haptics.tick()
+                                    flashHud("+${skipSeconds} 秒")
+                                }
+                                else -> {
+                                    val wasPlaying = currentState.playWhenReady
+                                    playback.togglePlay()
+                                    haptics.confirm()
+                                    flashHud(if (wasPlaying) "已暂停" else "继续播放")
+                                }
+                            }
+                            interaction++
+                        },
+                    )
                 },
         )
         WhispFadeVisibility(
@@ -479,10 +495,11 @@ internal fun FullScreenVideo(
             enterMs = 100,
             exitMs = 150,
         ) {
+            val scrimBg = MaterialTheme.colorScheme.background
             Column(
                 Modifier.widthIn(max = 300.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Ink.copy(alpha = 0.80f))
+                    .background(scrimBg.copy(alpha = 0.80f))
                     .border(0.5.dp, Rose.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -517,7 +534,7 @@ internal fun FullScreenVideo(
             val pillShape = RoundedCornerShape(999.dp)
             Row(
                 Modifier.clip(pillShape)
-                    .background(Ink.copy(alpha = 0.78f))
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
                     .border(0.5.dp, Rose.copy(alpha = 0.45f), pillShape)
                     .clickable {
                         locked = false
@@ -543,7 +560,12 @@ internal fun FullScreenVideo(
             Row(
                 Modifier.fillMaxWidth()
                     .background(
-                        Brush.verticalGradient(listOf(Ink.copy(alpha = .78f), Color.Transparent)),
+                        Brush.verticalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.background.copy(alpha = .78f),
+                                Color.Transparent,
+                            ),
+                        ),
                     )
                     .displayCutoutPadding()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -592,7 +614,7 @@ internal fun FullScreenVideo(
                 Column(
                     Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Ink.copy(alpha = 0.66f))
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.66f))
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -628,7 +650,10 @@ internal fun FullScreenVideo(
                     Modifier.fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Ink.copy(alpha = .82f)),
+                                listOf(
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.background.copy(alpha = .82f),
+                                ),
                             ),
                         )
                         .displayCutoutPadding()
@@ -649,17 +674,26 @@ internal fun FullScreenVideo(
                     ) {
                         val quickSpeeds = remember { listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f) }
                         val speedShape = RoundedCornerShape(999.dp)
+                        val speedLabel = formatSpeedLabel(state.speed)
                         Box(
-                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(speedShape)
-                                .background(Ink.copy(alpha = 0.55f))
+                                .background(
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                )
                                 .border(
                                     0.5.dp,
                                     if (abs(state.speed - 1f) > 0.01f) Rose.copy(alpha = 0.5f)
                                     else Cream.copy(alpha = 0.25f),
                                     speedShape,
                                 )
-                                .clickable {
+                                .semantics {
+                                    contentDescription = "播放速度 $speedLabel"
+                                }
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "切换播放速度",
+                                ) {
                                     val idx = quickSpeeds.indexOfFirst {
                                         abs(it - state.speed) < 0.05f
                                     }
@@ -673,7 +707,7 @@ internal fun FullScreenVideo(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                formatSpeedLabel(state.speed),
+                                speedLabel,
                                 style = MaterialTheme.typography.labelMedium.tnum,
                                 color = if (abs(state.speed - 1f) > 0.01f) Rose else Cream,
                             )
@@ -684,7 +718,7 @@ internal fun FullScreenVideo(
                         ) {
                             IconAction(
                                 WhispIcons.Outlined.SkipPrevious,
-                                "上一曲",
+                                stringResource(app.whisp.R.string.action_previous_track),
                                 enabled = active && (state.hasPrevious || state.trackId != null),
                                 haptic = HapticKind.Tick,
                             ) {
@@ -696,7 +730,11 @@ internal fun FullScreenVideo(
                                 forward = false,
                                 enabled = active,
                                 size = 48.dp,
-                                contentDescription = "后退 $skipSeconds 秒",
+                                contentDescription =
+                                    stringResource(
+                                        app.whisp.R.string.action_rewind_seconds,
+                                        skipSeconds,
+                                    ),
                             ) {
                                 playback.skip(-skipSeconds * 1000L)
                                 interaction++
@@ -728,14 +766,18 @@ internal fun FullScreenVideo(
                                 forward = true,
                                 enabled = active,
                                 size = 48.dp,
-                                contentDescription = "前进 $skipSeconds 秒",
+                                contentDescription =
+                                    stringResource(
+                                        app.whisp.R.string.action_forward_seconds,
+                                        skipSeconds,
+                                    ),
                             ) {
                                 playback.skip(skipSeconds * 1000L)
                                 interaction++
                             }
                             IconAction(
                                 WhispIcons.Outlined.SkipNext,
-                                "下一曲",
+                                stringResource(app.whisp.R.string.action_next_track),
                                 enabled = active && state.hasNext,
                                 haptic = HapticKind.Tick,
                             ) {
@@ -746,7 +788,7 @@ internal fun FullScreenVideo(
                         if (hasQueue && onOpenQueue != null) {
                             IconAction(
                                 WhispIcons.AutoMirrored.Outlined.QueueMusic,
-                                "播放队列",
+                                stringResource(app.whisp.R.string.action_queue),
                                 Cream,
                                 haptic = HapticKind.Tick,
                             ) {

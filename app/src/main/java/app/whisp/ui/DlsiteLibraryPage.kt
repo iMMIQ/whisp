@@ -98,7 +98,11 @@ internal fun DlsiteLibraryPage(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, "返回来源", action = back)
+            IconAction(
+                WhispIcons.AutoMirrored.Outlined.ArrowBack,
+                stringResource(R.string.action_back_sources),
+                action = back,
+            )
             Text(
                 "已购作品",
                 Modifier.weight(1f).padding(start = 4.dp),

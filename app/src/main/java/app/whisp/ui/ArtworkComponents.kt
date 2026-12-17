@@ -22,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -170,7 +169,8 @@ internal fun Artwork(
     val platformContext = LocalPlatformContext.current
     val scope = rememberCoroutineScope()
     val requestData = remember(image, epoch) { image?.withEpoch(epoch) }
-    val needSoftwareBitmap = onAmbientColor != null
+    val needSoftwareBitmap =
+        onAmbientColor != null && cachedAmbientColor(requestData?.diskKey) == null
     val currentOnAmbient by rememberUpdatedState(onAmbientColor)
     val latestDiskKey by rememberUpdatedState(requestData?.diskKey)
     val imageRequest =
@@ -243,24 +243,8 @@ internal fun Artwork(
                 )
             }
         } else {
-            if (!loaded && !reduced) {
-                val pulse = rememberInfiniteTransition(label = "artwork-pulse")
-                val alphaState =
-                    pulse.animateFloat(
-                        initialValue = 0.25f,
-                        targetValue = 0.65f,
-                        animationSpec =
-                            infiniteRepeatable(
-                                animation = tween(900, easing = FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Reverse,
-                            ),
-                        label = "artwork-pulse-alpha",
-                    )
-                Box(
-                    Modifier.fillMaxSize().drawBehind {
-                        drawRect(raised.copy(alpha = alphaState.value))
-                    },
-                )
+            if (!loaded) {
+                Box(Modifier.fillMaxSize().background(raised.copy(alpha = 0.35f)))
             }
             AsyncImage(
                 model = imageRequest,
@@ -387,7 +371,12 @@ private fun WorkProgressBar(
     modifier: Modifier = Modifier,
 ) {
     if (progressFraction == null || progressFraction <= 0f) return
-    Box(modifier.fillMaxWidth().height(height).background(Ink.copy(alpha = trackAlpha))) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(MaterialTheme.colorScheme.background.copy(alpha = trackAlpha)),
+    ) {
         Box(
             Modifier.fillMaxHeight()
                 .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
@@ -439,7 +428,7 @@ internal fun WorkCard(
                         Modifier.align(Alignment.TopEnd)
                             .padding(if (compact) 5.dp else 8.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Ink.copy(alpha = .62f))
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = .62f))
                             .padding(
                                 horizontal = if (compact) 5.dp else 6.dp,
                                 vertical = if (compact) 3.dp else 4.dp,

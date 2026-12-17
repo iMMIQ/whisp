@@ -324,7 +324,7 @@ internal fun MiniPlayer(
                     }
                 }
             }
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = "展开播放器", onClick = onClick),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
@@ -454,7 +454,7 @@ private fun MiniPlayerProgressBar(
     val duration =
         state.durationMs.takeIf { state.trackId == track.id && it > 0 } ?: track.durationMs
     if (duration > 0) {
-        val trackBg = Raised.copy(alpha = 0.7f)
+        val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
         Canvas(Modifier.fillMaxWidth().height(2.dp)) {
             val pos = if (state.trackId == track.id) liveDisplayPos else fallbackPosition
             val fraction = (pos.toFloat() / duration.toFloat()).coerceIn(0f, 1f)

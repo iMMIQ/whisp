@@ -261,66 +261,72 @@ class OfflineStore(
             val subtitles = sourceDetail.attachments.filter { it.kind == "subtitle" }
             if (subtitles.isEmpty()) return@withContext 0
             val staged = mutableListOf<AttachmentEntity>()
-            for (sub in subtitles) {
-                currentCoroutineContext().ensureActive()
-                val relative = "_linked/${sub.relativePath}"
-                val newId = stableId("$targetWorkId|$relative")
-                val file = File(library.offlineDir, newId)
-                val written =
-                    runCatching {
-                        atomicStream(file) { sink ->
-                            library.streamAssetToSink(sub.id, sink, 16 * 1024 * 1024)
+            try {
+                for (sub in subtitles) {
+                    currentCoroutineContext().ensureActive()
+                    val relative = "_linked/${sub.relativePath}"
+                    val newId = stableId("$targetWorkId|$relative")
+                    val file = File(library.offlineDir, newId)
+                    val written =
+                        try {
+                            atomicStream(file) { sink ->
+                                library.streamAssetToSink(sub.id, sink, 16 * 1024 * 1024)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            continue
                         }
-                    }
-                        .getOrNull() ?: continue
-                staged +=
-                    AttachmentEntity(
-                        id = newId,
-                        workId = targetWorkId,
-                        title = sub.title,
-                        fileName = sub.fileName,
-                        relativePath = relative,
-                        kind = "subtitle",
-                        uri = Uri.fromFile(file).toString(),
-                        size = written,
-                    )
-            }
-            if (staged.isEmpty()) return@withContext 0
-            library.withWorkLock(targetWorkId) {
-                val targetDetail =
-                    library.dao.details(targetWorkId)
-                        ?: run {
-                            staged.forEach { File(library.offlineDir, it.id).delete() }
-                            throw IOException("目标作品已删除")
-                        }
-                val newAttachmentIds = staged.mapTo(HashSet()) { it.id }
-                val mergedAttachments = targetDetail.attachments + staged
-                val updatedTracks =
-                    targetDetail.tracks.map { track ->
-                        if (track.subtitleId != null) track
-                        else {
-                            val best =
-                                LibraryIndexer.subtitleCandidates(track, mergedAttachments)
-                                    .firstOrNull { candidate ->
-                                        candidate.id in newAttachmentIds &&
-                                            (LibraryIndexer.subtitleBaseStem(candidate.fileName)
-                                                .equals(
-                                                    LibraryIndexer.subtitleBaseStem(track.fileName),
-                                                    ignoreCase = true,
-                                                ) ||
-                                                (track.order < 9999 &&
-                                                    LibraryIndexer.number(candidate.fileName) ==
-                                                        track.order))
-                                    }
-                            if (best != null) track.copy(subtitleId = best.id) else track
-                        }
-                    }
-                library.database.withTransaction {
-                    library.dao.putAttachments(staged)
-                    library.dao.putTracks(updatedTracks)
+                    staged +=
+                        AttachmentEntity(
+                            id = newId,
+                            workId = targetWorkId,
+                            title = sub.title,
+                            fileName = sub.fileName,
+                            relativePath = relative,
+                            kind = "subtitle",
+                            uri = Uri.fromFile(file).toString(),
+                            size = written,
+                        )
                 }
-                library.storageChanged()
-                staged.size
+                if (staged.isEmpty()) return@withContext 0
+                library.withWorkLock(targetWorkId) {
+                    val targetDetail =
+                        library.dao.details(targetWorkId) ?: throw IOException("目标作品已删除")
+                    val newAttachmentIds = staged.mapTo(HashSet()) { it.id }
+                    val mergedAttachments = targetDetail.attachments + staged
+                    val updatedTracks =
+                        targetDetail.tracks.map { track ->
+                            if (track.subtitleId != null) track
+                            else {
+                                val best =
+                                    LibraryIndexer.subtitleCandidates(track, mergedAttachments)
+                                        .firstOrNull { candidate ->
+                                            candidate.id in newAttachmentIds &&
+                                                (LibraryIndexer.subtitleBaseStem(candidate.fileName)
+                                                    .equals(
+                                                        LibraryIndexer.subtitleBaseStem(
+                                                            track.fileName,
+                                                        ),
+                                                        ignoreCase = true,
+                                                    ) ||
+                                                    (track.order < 9999 &&
+                                                        LibraryIndexer.number(candidate.fileName) ==
+                                                            track.order))
+                                        }
+                                if (best != null) track.copy(subtitleId = best.id) else track
+                            }
+                        }
+                    library.database.withTransaction {
+                        library.dao.putAttachments(staged)
+                        library.dao.putTracks(updatedTracks)
+                    }
+                    library.storageChanged()
+                    staged.size
+                }
+            } catch (t: Throwable) {
+                staged.forEach { File(library.offlineDir, it.id).delete() }
+                throw t
             }
         }
 

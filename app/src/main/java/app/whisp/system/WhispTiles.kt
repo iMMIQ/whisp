@@ -20,7 +20,8 @@ abstract class WhispTileService : TileService() {
         super.onStartListening()
         syncTile()
         stateJob?.cancel()
-        stateJob = graph.mainScope.launch { graph.playback.state.collect { syncTile() } }
+        val playback = graph.playbackOrNull() ?: return
+        stateJob = graph.mainScope.launch { playback.state.collect { syncTile() } }
     }
 
     override fun onStopListening() {
@@ -50,14 +51,15 @@ abstract class WhispTileService : TileService() {
 class WhispSleepTimerTileService : WhispTileService() {
     override fun onClick() {
         super.onClick()
-        val remaining = SleepTimer.remainingMinutes(graph.playback.state.value.timerEnd)
+        val remaining =
+            SleepTimer.remainingMinutes(graph.playbackOrNull()?.state?.value?.timerEnd ?: 0L)
         val next = if (remaining <= 0) 30 else if (remaining <= 35) 60 else 0
         graph.playback.startSleepTimerFromSystem(next)
         updateUi(next)
     }
 
     override fun syncTile() =
-        updateUi(SleepTimer.remainingMinutes(graph.playback.state.value.timerEnd))
+        updateUi(SleepTimer.remainingMinutes(graph.playbackOrNull()?.state?.value?.timerEnd ?: 0L))
 
     private fun updateUi(minutes: Int) =
         renderTile(
@@ -71,11 +73,19 @@ class WhispSleepTimerTileService : WhispTileService() {
 class WhispResumeTileService : WhispTileService() {
     override fun onClick() {
         super.onClick()
-        graph.playback.togglePlayFromSystem()
-        syncTile()
+        val perform = {
+            graph.playback.togglePlayFromSystem()
+            syncTile()
+        }
+        val playing = graph.playbackOrNull()?.state?.value?.playWhenReady == true
+        if (!playing && isLocked && graph.settings.settings.value.appLockEnabled) {
+            unlockAndRun(perform)
+        } else {
+            perform()
+        }
     }
 
-    override fun syncTile() = updateUi(graph.playback.state.value.playWhenReady)
+    override fun syncTile() = updateUi(graph.playbackOrNull()?.state?.value?.playWhenReady == true)
 
     private fun updateUi(playing: Boolean) =
         renderTile(

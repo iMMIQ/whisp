@@ -214,7 +214,7 @@ internal fun WhispSheetFooter(
         OutlinedButton(
             enabled = !busy,
             onClick = onCancel,
-            modifier = Modifier.weight(1f).height(48.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             shape = RoundedCornerShape(14.dp),
         ) {
             Text(cancelLabel)
@@ -225,7 +225,7 @@ internal fun WhispSheetFooter(
                 onClick = onConfirm,
                 modifier =
                     Modifier.weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .then(if (confirmTag != null) Modifier.testTag(confirmTag) else Modifier),
                 shape = RoundedCornerShape(14.dp),
             ) {

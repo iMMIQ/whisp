@@ -185,6 +185,7 @@ class DlsiteLoginActivity : ComponentActivity() {
                                         with(settings) {
                                             javaScriptEnabled = true
                                             domStorageEnabled = true
+                                            setGeolocationEnabled(false)
                                             cacheMode = WebSettings.LOAD_NO_CACHE
                                             allowFileAccess = false
                                             allowContentAccess = false
@@ -200,6 +201,29 @@ class DlsiteLoginActivity : ComponentActivity() {
                                             .setAcceptThirdPartyCookies(this, false)
                                         webViewClient =
                                             object : WebViewClient() {
+                                                override fun onReceivedError(
+                                                    view: WebView,
+                                                    request: WebResourceRequest,
+                                                    error: android.webkit.WebResourceError,
+                                                ) {
+                                                    if (request.isForMainFrame) {
+                                                        this@DlsiteLoginActivity.error =
+                                                            "登录页加载失败，请检查网络后重试"
+                                                    }
+                                                }
+
+                                                override fun onRenderProcessGone(
+                                                    view: WebView,
+                                                    detail: android.webkit.RenderProcessGoneDetail,
+                                                ): Boolean {
+                                                    if (browser === view) browser = null
+                                                    (view.parent as? ViewGroup)?.removeView(view)
+                                                    runCatching { view.destroy() }
+                                                    this@DlsiteLoginActivity.error =
+                                                        "登录页渲染进程异常退出，请关闭后重新进入登录"
+                                                    return true
+                                                }
+
                                                 override fun onReceivedSslError(
                                                     view: WebView,
                                                     handler: SslErrorHandler,

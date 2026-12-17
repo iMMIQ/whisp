@@ -77,11 +77,15 @@ class LibraryMigrationTest {
         // Deliberately omit fallbackToDestructiveMigration so any schema mismatch fails loudly.
         val migrated =
             Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-                .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+                .addMigrations(
+                    LibraryDatabase.MIGRATION_1_2,
+                    LibraryDatabase.MIGRATION_2_3,
+                    LibraryDatabase.MIGRATION_3_4,
+                )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(3, migrated.openHelper.readableDatabase.version)
+            assertEquals(4, migrated.openHelper.readableDatabase.version)
             val dao = migrated.library()
             val work = dao.work("w1")
             assertNotNull(work)
@@ -155,11 +159,15 @@ class LibraryMigrationTest {
 
         val migrated =
             Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-                .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+                .addMigrations(
+                    LibraryDatabase.MIGRATION_1_2,
+                    LibraryDatabase.MIGRATION_2_3,
+                    LibraryDatabase.MIGRATION_3_4,
+                )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(3, migrated.openHelper.readableDatabase.version)
+            assertEquals(4, migrated.openHelper.readableDatabase.version)
             val dao = migrated.library()
             val work = dao.work("w1")!!
             assertEquals("rain", work.userTags)

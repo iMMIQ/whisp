@@ -25,6 +25,7 @@ struct FakeSmbState {
     std::string error_msg;
     int seal_value = -1;
     int last_timeout = -1;
+    bool password_is_set = false;
     int close_file_calls = 0;
     int disconnect_calls = 0;
     int destroy_calls = 0;
@@ -209,7 +210,9 @@ void smb2_set_security_mode(smb2_context *, uint16_t) {}
 void smb2_set_seal(smb2_context *, int val) { g_smb.seal_value = val; }
 void smb2_set_authentication(smb2_context *, int) {}
 void smb2_set_user(smb2_context *, const char *) {}
-void smb2_set_password(smb2_context *, const char *) {}
+void smb2_set_password(smb2_context *, const char *password) {
+    g_smb.password_is_set = (password != nullptr && password[0] != '\0');
+}
 void smb2_set_domain(smb2_context *, const char *) {}
 int smb2_connect_share(smb2_context *, const char *, const char *, const char *) {
     return g_smb.connect_status;
@@ -293,6 +296,7 @@ int main() {
     assert(g_jni.has_exception);
     assert(g_jni.exception_message.find("账号或密码") != std::string::npos);
     assert(g_smb.seal_value == 1);
+    assert(!g_smb.password_is_set);
 
     // 2. Successful connect, directory listing skipping symlinks/dots, open, array & direct read.
     g_jni.reset();
@@ -303,6 +307,7 @@ int main() {
         make_bytes("WORKGROUP"), make_bytes("pass"), JNI_FALSE);
     assert(ptr != 0);
     assert(g_smb.seal_value == 0);
+    assert(!g_smb.password_is_set);
 
     smb2_stat_64 st_file{};
     st_file.smb2_type = SMB2_TYPE_FILE;

@@ -50,6 +50,7 @@ class PlaybackCoordinator(
     val loopDraftStart = MutableStateFlow(-1L)
     val lastClearedLoop = MutableStateFlow<LoopState?>(null)
     val audioOnly = MutableStateFlow(false)
+    val videoOutputActive = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
     val speakerGuardPrompt = MutableStateFlow<String?>(null)
     val subtitles = SubtitleLoader(context, scope, library, settings)
@@ -125,6 +126,7 @@ class PlaybackCoordinator(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controllerWaiters = 0
+    private var uiStartedCount = 0
     private var queueLoadJob: Job? = null
     internal val queueSnapshot = mutableMapOf<String, TrackEntity>()
 
@@ -168,7 +170,30 @@ class PlaybackCoordinator(
         }
     }
 
-    fun isVideoOutputActive(): Boolean = videoOwners.isNotEmpty() && !audioOnly.value
+    fun isVideoOutputActive(): Boolean = videoOutputActive.value
+
+    fun onUiStarted() {
+        uiStartedCount++
+    }
+
+    fun onUiStopped() {
+        uiStartedCount = (uiStartedCount - 1).coerceAtLeast(0)
+    }
+
+    fun hasActiveUi(): Boolean = uiStartedCount > 0
+
+    internal fun releaseControllerIfIdle(requireNoActiveUi: Boolean = false): Boolean {
+        if (controllerWaiters > 0) return false
+        if (requireNoActiveUi && uiStartedCount > 0) return false
+        val player = activePlayer
+        if (player != null && (player.isPlaying || player.playWhenReady)) return false
+        val timerActive = activeTimer?.let { it.deadlineMs > 0L || it.stopAfterTrack } == true
+        if (timerActive) return false
+        val future = controllerFuture ?: return false
+        controllerFuture = null
+        MediaController.releaseFuture(future)
+        return true
+    }
 
     internal fun attach(
         player: Player,
@@ -262,16 +287,6 @@ class PlaybackCoordinator(
             try {
                 withTimeout(10_000L) {
                     suspendCancellableCoroutine<Unit> { continuation ->
-                        continuation.invokeOnCancellation {
-                            if (
-                                activePlayer == null &&
-                                    controllerFuture === future &&
-                                    controllerWaiters <= 1
-                            ) {
-                                MediaController.releaseFuture(future)
-                                controllerFuture = null
-                            }
-                        }
                         future.addListener(
                             {
                                 try {
@@ -289,6 +304,19 @@ class PlaybackCoordinator(
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                // Always run MediaController.releaseFuture on the Main application looper.
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (
+                        activePlayer == null &&
+                            controllerFuture === future &&
+                            controllerWaiters <= 1
+                    ) {
+                        MediaController.releaseFuture(future)
+                        controllerFuture = null
+                    }
+                }
+                throw e
             } finally {
                 controllerWaiters = (controllerWaiters - 1).coerceAtLeast(0)
             }
@@ -398,13 +426,13 @@ class PlaybackCoordinator(
         resumeReadyPlayer(player)
     }
 
-    fun togglePlayFromSystem() {
+    fun togglePlayFromSystem(): Job? {
         val player = activePlayer
         if (player != null && player.playWhenReady) {
             player.pause()
-            return
+            return null
         }
-        scope.launch {
+        return scope.launch {
             if (isBlockedBySpeakerGuardSuspended()) {
                 messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
                 return@launch
@@ -515,7 +543,8 @@ class PlaybackCoordinator(
             }
     }
 
-    fun startSleepTimerFromSystem(minutes: Int) = loopControls.startSleepTimerFromSystem(minutes)
+    fun startSleepTimerFromSystem(minutes: Int): Job =
+        loopControls.startSleepTimerFromSystem(minutes)
 
     fun quickBookmarkCurrent() = loopControls.quickBookmarkCurrent()
 
@@ -546,7 +575,9 @@ class PlaybackCoordinator(
 
     fun videoVisibility(owner: Any, visible: Boolean) {
         if (visible) videoOwners += owner else videoOwners -= owner
-        videoToggle?.invoke(videoOwners.isNotEmpty() && !audioOnly.value)
+        val active = videoOwners.isNotEmpty() && !audioOnly.value
+        videoOutputActive.value = active
+        videoToggle?.invoke(active)
     }
 
     fun subtitleVisibility(owner: Any, visible: Boolean) {
@@ -557,7 +588,9 @@ class PlaybackCoordinator(
 
     fun setAudioOnly(enabled: Boolean) {
         audioOnly.value = enabled
-        videoToggle?.invoke(videoOwners.isNotEmpty() && !enabled)
+        val active = videoOwners.isNotEmpty() && !enabled
+        videoOutputActive.value = active
+        videoToggle?.invoke(active)
     }
 
     internal fun reportError(message: String) {

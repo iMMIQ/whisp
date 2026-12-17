@@ -15,7 +15,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="@string/widget_default_title"
-        android:textColor="#FFF9EDF3"
+        android:textColor="@color/whisp_cream"
         android:textSize="15sp"
         android:textStyle="bold" />
 
@@ -27,7 +27,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="@string/widget_default_subtitle"
-        android:textColor="#FFBBA9C5"
+        android:textColor="@color/whisp_muted"
         android:textSize="12sp" />
 
     <LinearLayout
@@ -49,8 +49,9 @@
             android:minHeight="48dp"
             android:paddingHorizontal="10dp"
             android:paddingVertical="8dp"
+            android:contentDescription="@string/widget_action_play"
             android:text="@string/widget_action_play"
-            android:textColor="#FFEE9EBE"
+            android:textColor="@color/whisp_rose"
             android:textSize="13sp"
             android:textStyle="bold" />
 
@@ -66,8 +67,9 @@
             android:minHeight="48dp"
             android:paddingHorizontal="10dp"
             android:paddingVertical="8dp"
+            android:contentDescription="@string/widget_action_timer"
             android:text="@string/widget_action_timer"
-            android:textColor="#FFF9EDF3"
+            android:textColor="@color/whisp_cream"
             android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

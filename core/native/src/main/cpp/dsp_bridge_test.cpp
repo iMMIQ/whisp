@@ -220,6 +220,32 @@ int main() {
     for (float s : state.values)
         assert(std::isfinite(s));
 
+    // 12. Float stereo fast paths (swap, mono, gain+balance) sanitize NaN/Inf cleanly.
+    in_f[0] = NAN;
+    in_f[1] = 0.5f;
+    in_f[2] = 0.4f;
+    in_f[3] = INFINITY;
+    for (int i = 2; i < 8; ++i) {
+        in_f[i * 2] = 0.3f;
+        in_f[i * 2 + 1] = -0.1f;
+    }
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    assert(std::fabs(out_f[0] - 0.5f) < 0.001f);
+    assert(std::fabs(out_f[1]) < 0.001f);
+    assert(std::fabs(out_f[2]) < 0.001f);
+    assert(std::fabs(out_f[3] - 0.4f) < 0.001f);
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_FALSE, 0, -0.5f, 2.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 16; ++i)
+        assert(std::isfinite(out_f[i]));
+    assert(std::fabs(out_f[4] - 0.6f) < 0.001f);
+    assert(std::fabs(out_f[5] - (-0.1f)) < 0.001f);
+
     std::puts("dsp_bridge_test passed");
     return 0;
 }

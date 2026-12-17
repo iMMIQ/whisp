@@ -13,7 +13,6 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -59,8 +58,9 @@ internal fun EmbeddedScriptPane(
     fontSizeSp: Int,
     modifier: Modifier,
 ) {
+    val scriptIds = remember(scripts) { scripts.map { it.id } }
     var selectedId by
-        rememberSaveable(scripts.map { it.id }) {
+        rememberSaveable(scriptIds) {
             mutableStateOf(preferredId ?: scripts.first().id)
         }
     LaunchedEffect(preferredId) {
@@ -69,8 +69,7 @@ internal fun EmbeddedScriptPane(
         }
     }
     val selected = scripts.firstOrNull { it.id == selectedId } ?: scripts.first()
-    val scrollStates = remember { mutableMapOf<String, LazyListState>() }
-    val listState = scrollStates.getOrPut(selected.id) { LazyListState() }
+    val listState = key(selected.id) { rememberLazyListState() }
     val decoded = rememberDecodedAssetText(selected.id, encoding, graph, "台本读取失败")
 
     Column(modifier.testTag("script-pane")) {
@@ -344,22 +343,29 @@ internal fun PlayerSubtitles(
                         slideOutVertically(tween(if (reduced) 0 else 120)) { it / 2 },
             ) {
                 val pillShape = RoundedCornerShape(999.dp)
-                Row(
-                    Modifier.clip(pillShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(0.5.dp, Rose.copy(alpha = 0.35f), pillShape)
-                        .clickable { following = true }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Box(
+                    Modifier.heightIn(min = 48.dp)
+                        .clip(pillShape)
+                        .clickable(onClickLabel = "跟随当前播放字幕") { following = true }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        WhispIcons.Outlined.MyLocation,
-                        "跟随字幕",
-                        tint = Rose,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text("回到当前", style = MaterialTheme.typography.labelMedium, color = Cream)
+                    Row(
+                        Modifier.clip(pillShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(0.5.dp, Rose.copy(alpha = 0.35f), pillShape)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            WhispIcons.Outlined.MyLocation,
+                            null,
+                            tint = Rose,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text("回到当前", style = MaterialTheme.typography.labelMedium, color = Cream)
+                    }
                 }
             }
         }

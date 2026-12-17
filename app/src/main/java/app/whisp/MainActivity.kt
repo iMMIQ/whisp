@@ -63,11 +63,14 @@ class MainActivity : ComponentActivity() {
     private var hideRecents = true
     private var hideArtwork = false
     private var appLockEnabled = false
+    private var appLockKnown = false
     private var appLocked by mutableStateOf(false)
     private var lockStateResolved by mutableStateOf(false)
     private var appLockError by mutableStateOf<String?>(null)
     private var activityResumed = false
     private var backgroundedAtElapsedMs = 0L
+    private var pendingAutoUnlockPrompt = false
+    private var authInFlight = false
     private var authSignal: CancellationSignal? = null
     private var videoBounds: Rect? = null
 
@@ -103,6 +106,8 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private fun onUnlockSucceeded() {
+        authInFlight = false
+        pendingAutoUnlockPrompt = false
         appLocked = false
         appLockError = null
         updateBackgroundProtection()
@@ -110,6 +115,7 @@ class MainActivity : ComponentActivity() {
 
     private val legacyCredentialLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            authInFlight = false
             if (result.resultCode == Activity.RESULT_OK) onUnlockSucceeded()
             else appLockError = "身份验证未完成，请重试"
         }
@@ -117,12 +123,17 @@ class MainActivity : ComponentActivity() {
     private fun triggerAppUnlock() {
         if (!appLocked) return
         authSignal?.cancel()
+        pendingAutoUnlockPrompt = false
+        authInFlight = true
         appLockError = null
         authSignal =
             AppLockAuthenticator.authenticate(
                 context = this,
                 onSuccess = ::onUnlockSucceeded,
-                onError = { appLockError = it },
+                onError = {
+                    authInFlight = false
+                    appLockError = it
+                },
                 onLegacyCredentialIntent = legacyCredentialLauncher::launch,
             )
     }
@@ -162,17 +173,32 @@ class MainActivity : ComponentActivity() {
         pendingLaunchAction =
             ExternalIntentParser.restoreFromBundle(savedInstanceState, "pending-launch")
         notificationRequested = savedInstanceState?.getBoolean("notification-requested") ?: false
+        val graph = (application as WhispApp).graph
+        val loadedSettings =
+            if (graph.settings.hasLoadedSettings) graph.settings.settings.value else null
         backgroundedAtElapsedMs =
             if (sameProcess) savedInstanceState.getLong("backgrounded-at-elapsed", 0L) else 0L
         appLocked = if (sameProcess) savedInstanceState.getBoolean("app-locked") else false
-        lockStateResolved = sameProcess
+        pendingAutoUnlockPrompt =
+            if (sameProcess) savedInstanceState.getBoolean("pending-auto-unlock", false) else false
+        val savedLockKnown = sameProcess && savedInstanceState.getBoolean("app-lock-known", false)
+        appLockKnown = savedLockKnown || loadedSettings != null
+        if (savedLockKnown) {
+            appLockEnabled = savedInstanceState.getBoolean("app-lock-enabled", false)
+        } else if (loadedSettings != null) {
+            appLockEnabled = loadedSettings.appLockEnabled
+        }
+        if (loadedSettings != null) {
+            hideRecents = loadedSettings.hideRecents
+            hideArtwork = loadedSettings.hideArtwork
+        }
+        lockStateResolved = sameProcess && appLockKnown
         if (savedInstanceState == null) enqueueLaunchIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        val graph = (application as WhispApp).graph
-        var initialLockChecked = sameProcess
+        var initialLockChecked = lockStateResolved
         lifecycleScope.launch {
             graph.settings.settingsUpdates
                 .map { Triple(it.hideRecents, it.hideArtwork, it.appLockEnabled) }
@@ -181,15 +207,36 @@ class MainActivity : ComponentActivity() {
                     hideRecents = recents
                     hideArtwork = artwork
                     appLockEnabled = lockEnabled
+                    appLockKnown = true
                     if (!initialLockChecked) {
                         initialLockChecked = true
-                        if (lockEnabled && AppLockAuthenticator.isDeviceSecure(this@MainActivity)) {
+                        val deviceSecure = AppLockAuthenticator.isDeviceSecure(this@MainActivity)
+                        if (sameProcess) {
+                            if (
+                                WindowExperiencePolicy.shouldRelockOnResume(
+                                    appLockEnabled = lockEnabled,
+                                    appLocked = appLocked,
+                                    backgroundedAtElapsedMs = backgroundedAtElapsedMs,
+                                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                                    deviceSecure = deviceSecure,
+                                    timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
+                                )
+                            ) {
+                                appLocked = true
+                                pendingAutoUnlockPrompt = true
+                            }
+                            if (activityResumed) backgroundedAtElapsedMs = 0L
+                        } else if (lockEnabled && deviceSecure) {
                             appLocked = true
-                            if (activityResumed) triggerAppUnlock()
+                            pendingAutoUnlockPrompt = true
                         }
                         lockStateResolved = true
+                        if (appLocked && pendingAutoUnlockPrompt && activityResumed) {
+                            triggerAppUnlock()
+                        }
                     } else if (!lockEnabled && appLocked) {
                         appLocked = false
+                        pendingAutoUnlockPrompt = false
                         appLockError = null
                     }
                     if (Build.VERSION.SDK_INT >= 33) {
@@ -215,8 +262,13 @@ class MainActivity : ComponentActivity() {
                             Triple(it.hasVideo, it.playing, it.videoAspectRatio)
                         },
                         graph.playback.audioOnly,
-                    ) { (hasVideo, playing, aspectRatio), audioOnly ->
-                        (hasVideo && playing && !audioOnly) to aspectRatio
+                        graph.playback.videoOutputActive,
+                    ) { (hasVideo, playing, aspectRatio), audioOnly, videoOutputActive ->
+                        Triple(
+                            hasVideo && playing && !audioOnly && videoOutputActive,
+                            aspectRatio,
+                            videoOutputActive,
+                        )
                     }
                     .distinctUntilChanged()
                     .collect { syncAutoPip(graph) }
@@ -224,7 +276,9 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             var hasUnlockedOnce by
-                remember(sameProcess) { mutableStateOf(sameProcess && !appLocked) }
+                remember(sameProcess) {
+                    mutableStateOf(sameProcess && lockStateResolved && !appLocked)
+                }
             if (lockStateResolved && !appLocked) hasUnlockedOnce = true
             val amoled by
                 remember(graph) {
@@ -343,25 +397,33 @@ class MainActivity : ComponentActivity() {
         enqueueLaunchIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as WhispApp).graph.playback.onUiStarted()
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
-        if (
-            WindowExperiencePolicy.shouldRelockOnResume(
-                appLockEnabled = appLockEnabled,
-                appLocked = appLocked,
-                backgroundedAtElapsedMs = backgroundedAtElapsedMs,
-                nowElapsedMs = SystemClock.elapsedRealtime(),
-                deviceSecure = AppLockAuthenticator.isDeviceSecure(this),
-                timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
-            )
-        ) {
-            appLocked = true
+        if (appLockKnown) {
+            if (
+                WindowExperiencePolicy.shouldRelockOnResume(
+                    appLockEnabled = appLockEnabled,
+                    appLocked = appLocked,
+                    backgroundedAtElapsedMs = backgroundedAtElapsedMs,
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    deviceSecure = AppLockAuthenticator.isDeviceSecure(this),
+                    timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
+                )
+            ) {
+                appLocked = true
+                pendingAutoUnlockPrompt = true
+            }
+            backgroundedAtElapsedMs = 0L
         }
-        backgroundedAtElapsedMs = 0L
         updateBackgroundProtection()
         syncAutoPip((application as WhispApp).graph)
-        if (appLocked) triggerAppUnlock()
+        if (appLocked && pendingAutoUnlockPrompt) triggerAppUnlock()
     }
 
     override fun onPause() {
@@ -374,17 +436,22 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        (application as WhispApp).graph.playbackOrNull()?.onUiStopped()
         if (!isChangingConfigurations) {
             if (appLockEnabled && !appLocked && backgroundedAtElapsedMs == 0L) {
                 backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
             }
-            authSignal?.cancel()
-            authSignal = null
+            if (!authInFlight) {
+                if (appLocked) pendingAutoUnlockPrompt = true
+                authSignal?.cancel()
+                authSignal = null
+            }
         }
         super.onStop()
     }
 
     override fun onDestroy() {
+        authInFlight = false
         authSignal?.cancel()
         authSignal = null
         super.onDestroy()
@@ -397,6 +464,9 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean("notification-requested", notificationRequested)
         outState.putLong("backgrounded-at-elapsed", backgroundedAtElapsedMs)
         outState.putBoolean("app-locked", appLocked)
+        outState.putBoolean("app-lock-enabled", appLockEnabled)
+        outState.putBoolean("app-lock-known", appLockKnown)
+        outState.putBoolean("pending-auto-unlock", pendingAutoUnlockPrompt)
         super.onSaveInstanceState(outState)
     }
 }
@@ -440,7 +510,7 @@ internal fun AppLockScreen(
             FilledTonalButton(
                 onClick = onUnlock,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.padding(top = 8.dp).height(48.dp),
+                modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp),
             ) {
                 Text("验证解锁")
             }

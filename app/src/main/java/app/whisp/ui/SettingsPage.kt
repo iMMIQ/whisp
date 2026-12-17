@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.R
@@ -145,9 +146,14 @@ internal fun SettingsPage(
         it.offline + it.streaming + it.images + it.customArtwork + it.library
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().testTag("settings-page")) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().testTag("settings-page"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
+            Modifier.widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -158,7 +164,7 @@ internal fun SettingsPage(
             )
         }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -215,6 +221,44 @@ internal fun SettingsPage(
                         tag = "settings-shake-timer",
                         onCheckedChange = { v -> updateSettings { it.copy(shakeExtendTimer = v) } },
                     )
+                    if (
+                        android.os.Build.VERSION.SDK_INT >= 31 &&
+                            !app.whisp.playback.SleepTimerController.canScheduleExactAlarms(context)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "精确助眠定时权限",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Cream,
+                                )
+                                Text(
+                                    "授予闹钟与提醒权限后，夜间定时停止可保持硬件省电卸载",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Muted,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.provider.Settings
+                                                    .ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                                "package:${context.packageName}".toUri(),
+                                            ),
+                                        )
+                                    }
+                                },
+                            ) {
+                                Text("前往授权")
+                            }
+                        }
+                    }
                 }
             }
             item(key = "section-playback") {

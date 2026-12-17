@@ -156,6 +156,9 @@ data class Settings(
     val autoBackupUri: String = "",
     val lastAutoBackupAt: Long = 0L,
 ) {
+    val isPrivateExternalMetadata: Boolean
+        get() = hideArtwork || appLockEnabled
+
     val hasDspEffects: Boolean
         get() =
             swapChannels ||
@@ -237,11 +240,19 @@ internal constructor(
             )
     }
 
+    private val loadedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    val hasLoadedSettings: Boolean
+        get() = loadedFlag.get()
+
     private val preferencesFlow: Flow<AppPreferences> = store.data
 
     // No placeholder value: background resumption and privacy hooks read persisted preferences.
     val settingsUpdates: Flow<Settings> =
-        preferencesFlow.map { it.settings.normalized() }.distinctUntilChanged()
+        preferencesFlow
+            .map { it.settings.normalized() }
+            .onEach { loadedFlag.set(true) }
+            .distinctUntilChanged()
 
     val settings: StateFlow<Settings> =
         settingsUpdates.stateIn(scope, SharingStarted.Eagerly, Settings())

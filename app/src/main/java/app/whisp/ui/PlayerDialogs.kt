@@ -513,7 +513,7 @@ internal fun SleepTimerDialog(
                                 onExtendMinutes(mins)
                                 haptics.tick()
                             },
-                            modifier = Modifier.weight(1f).height(44.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text("+$mins 分钟", style = MaterialTheme.typography.labelLarge.tnum)
@@ -530,7 +530,7 @@ internal fun SleepTimerDialog(
                                 haptics.confirm()
                                 dismiss()
                             },
-                            modifier = Modifier.weight(1f).height(48.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text("$minutes 分钟", style = MaterialTheme.typography.titleSmall.tnum)
@@ -601,7 +601,7 @@ internal fun SleepTimerDialog(
                         onJumpToStartAnchor()
                         dismiss()
                     },
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(WhispIcons.Outlined.History, null, Modifier.size(18.dp))
@@ -632,7 +632,7 @@ internal fun SleepTimerDialog(
                         haptics.tick()
                         dismiss()
                     },
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text("取消定时", color = MaterialTheme.colorScheme.error)

@@ -84,6 +84,7 @@ class DlsiteSession(snapshot: String = "", private val changed: (String) -> Unit
         val snapshot =
             synchronized(this) {
                 if (closed) return
+                val before = encode()
                 cookies
                     .filter { matchesOrigin(it, url) }
                     .forEach { cookie ->
@@ -106,9 +107,10 @@ class DlsiteSession(snapshot: String = "", private val changed: (String) -> Unit
                     }
                 this.cookies.removeAll { it.second.expiresAt <= System.currentTimeMillis() }
                 while (this.cookies.size > 200) this.cookies.removeAt(0)
-                encode()
+                val after = encode()
+                if (after == before) null else after
             }
-        changed(snapshot)
+        if (snapshot != null) changed(snapshot)
     }
 
     @Synchronized

@@ -3,7 +3,10 @@ package app.whisp.data
 
 import java.io.IOException
 
-internal class NativeNfsSession(address: NfsAddress) : NfsSession {
+internal class NativeNfsSession(address: NfsAddress) : NfsSession, PoolableSession {
+    override val isAlive: Boolean
+        @Synchronized get() = connection != 0L
+
     private var connection =
         NfsNative.connect(
             address.host.removeSurrounding("[", "]").toByteArray(Charsets.UTF_8),

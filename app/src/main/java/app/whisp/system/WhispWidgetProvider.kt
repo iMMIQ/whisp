@@ -13,13 +13,14 @@ import app.whisp.MainActivity
 import app.whisp.R
 import app.whisp.WhispApp
 import app.whisp.playback.SleepTimer
+import app.whisp.ui.PlaybackState
 import app.whisp.ui.shortTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Lightweight dark-themed home screen widget for one-tap bedside resume and sleep-timer control.
@@ -54,7 +55,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
             manager: AppWidgetManager,
             appWidgetIds: IntArray,
             pendingResult: PendingResult? = null,
-            afterActionDelayMs: Long = 0L,
+            awaitAction: Job? = null,
         ) {
             val graph = (context.applicationContext as? WhispApp)?.graph
             if (graph == null) {
@@ -64,20 +65,23 @@ class WhispWidgetProvider : AppWidgetProvider() {
             val job =
                 graph.scope.launch {
                     try {
-                        if (afterActionDelayMs > 0L) delay(afterActionDelayMs)
+                        if (awaitAction != null) {
+                            withTimeoutOrNull(4_000L) { awaitAction.join() }
+                        }
                         val settings = graph.settings.settingsUpdates.first()
-                        val state = graph.playback.state.value
-                        val privateMode = settings.hideArtwork || settings.appLockEnabled
+                        val state = graph.playbackOrNull()?.state?.value ?: PlaybackState()
+                        val privateMode = settings.isPrivateExternalMetadata
                         val remaining = SleepTimer.remainingMinutes(state.timerEnd)
                         val resolved =
                             if (privateMode) null
                             else
                                 withContext(Dispatchers.IO) {
+                                    val dao = graph.database.library()
                                     val workId =
-                                        state.trackId?.let { graph.library.dao.track(it)?.workId }
-                                            ?: graph.library.dao.latestProgress()?.workId
+                                        state.trackId?.let { dao.track(it)?.workId }
+                                            ?: dao.latestProgress()?.workId
                                     workId
-                                        ?.let { graph.library.dao.work(it) }
+                                        ?.let { dao.work(it) }
                                         ?.let {
                                             shortTitle(it.title).ifBlank { it.title } to it.artist
                                         }
@@ -171,21 +175,37 @@ class WhispWidgetActionReceiver : BroadcastReceiver() {
                     manager?.getAppWidgetIds(
                         ComponentName(context, WhispWidgetProvider::class.java),
                     ) ?: IntArray(0)
-                if (intent.action == WhispWidgetProvider.ACTION_TOGGLE_PLAY) {
-                    graph.playback.togglePlayFromSystem()
-                } else {
-                    val remaining = SleepTimer.remainingMinutes(graph.playback.state.value.timerEnd)
-                    if (remaining > 0) graph.playback.extendTimer(15)
-                    else graph.playback.startSleepTimerFromSystem(30)
-                }
+                val actionJob: Job? =
+                    if (intent.action == WhispWidgetProvider.ACTION_TOGGLE_PLAY) {
+                        graph.playback.togglePlayFromSystem()
+                    } else {
+                        val remaining =
+                            SleepTimer.remainingMinutes(
+                                graph.playbackOrNull()?.state?.value?.timerEnd ?: 0L,
+                            )
+                        if (remaining > 0) {
+                            graph.playback.extendTimer(15)
+                            null
+                        } else {
+                            graph.playback.startSleepTimerFromSystem(30)
+                        }
+                    }
                 if (manager != null && ids.isNotEmpty()) {
                     WhispWidgetProvider.updateWidgetsAsync(
                         context,
                         manager,
                         ids,
                         pendingResult = pending,
-                        afterActionDelayMs = 250L,
+                        awaitAction = actionJob,
                     )
+                } else if (actionJob != null) {
+                    graph.scope.launch {
+                        try {
+                            withTimeoutOrNull(4_000L) { actionJob.join() }
+                        } finally {
+                            pending.finish()
+                        }
+                    }
                 } else {
                     pending.finish()
                 }

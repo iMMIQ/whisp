@@ -10,9 +10,11 @@ import app.whisp.data.SourceKind
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -70,8 +72,10 @@ object LanDiscovery {
                 return@callbackFlow
             }
             val found = ConcurrentHashMap<String, DiscoveredNasService>()
-            val executor =
-                if (Build.VERSION.SDK_INT >= 34) Executors.newSingleThreadExecutor() else null
+            // Use a non-shutdown executor so async unregister callbacks after awaitClose never
+            // throw RejectedExecutionException on NsdManager's internal ServiceHandler thread.
+            val executor: Executor? =
+                if (Build.VERSION.SDK_INT >= 34) Dispatchers.IO.asExecutor() else null
             val infoCallbacks = ConcurrentHashMap<String, Any>()
             val closed = AtomicBoolean(false)
             val callbackLock = Any()
@@ -81,10 +85,8 @@ object LanDiscovery {
             }
 
             fun removeByName(rawName: String?) {
-                val name = rawName?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: return
-                val removed = found.keys.filter { it.startsWith("$name|") }
-                if (removed.isNotEmpty()) {
-                    removed.forEach(found::remove)
+                val key = rawName?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: return
+                if (found.remove(key) != null) {
                     emitSnapshot()
                 }
             }
@@ -92,7 +94,7 @@ object LanDiscovery {
             fun record(info: NsdServiceInfo, host: String?) {
                 val cleanHost = host?.trim()?.takeIf(String::isNotEmpty) ?: return
                 val cleanName = info.serviceName?.trim()?.ifEmpty { cleanHost } ?: cleanHost
-                val key = "${cleanName.lowercase()}|$cleanHost:${info.port}"
+                val key = cleanName.lowercase()
                 found[key] = DiscoveredNasService(cleanName, cleanHost, info.port, kind)
                 emitSnapshot()
             }
@@ -160,7 +162,6 @@ object LanDiscovery {
                 legacyWorker?.cancel()
                 trySend(emptyList())
                 close()
-                executor?.shutdownNow()
                 return@callbackFlow
             }
 
@@ -175,7 +176,6 @@ object LanDiscovery {
                     infoCallbacks.clear()
                 }
                 runCatching { nsd.stopServiceDiscovery(discoveryListener) }
-                executor?.shutdownNow()
             }
         }
 
@@ -250,7 +250,7 @@ object LanDiscovery {
                             }
 
                             override fun onServiceResolved(info: NsdServiceInfo) {
-                                val host = info.host?.hostAddress?.substringBefore('%')
+                                val host = pickBestAddress(listOfNotNull(info.host))
                                 onResolved(info, host)
                                 if (cont.isActive) cont.resume(Unit)
                             }

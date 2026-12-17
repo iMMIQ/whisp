@@ -67,6 +67,11 @@ inline float soft_clip(float sample) {
 }
 
 #if WHISP_HAS_NEON
+inline float32x4_t sanitize_float_neon(float32x4_t v) {
+    const uint32x4_t finite = vcltq_f32(vabsq_f32(v), vdupq_n_f32(INFINITY));
+    return vbslq_f32(finite, v, vdupq_n_f32(0.0f));
+}
+
 inline float32x4_t soft_clip_neon(float32x4_t x) {
     const float32x4_t zero = vdupq_n_f32(0.0f);
     const float32x4_t knee = vdupq_n_f32(0.85f);
@@ -185,22 +190,65 @@ template <> struct SampleTraits<float> {
     }
 
     static inline int32_t fast_mono_neon(const float *in, float *out, int32_t frames) {
+        int32_t i = 0;
+#if WHISP_HAS_NEON
+        for (; i + 4 <= frames; i += 4) {
+            float32x4x2_t lr = vld2q_f32(in + i * 2);
+            float32x4_t l = sanitize_float_neon(lr.val[0]);
+            float32x4_t r = sanitize_float_neon(lr.val[1]);
+            float32x4_t m = vmulq_n_f32(vaddq_f32(l, r), 0.5f);
+            float32x4x2_t out_lr = {{ m, m }};
+            vst2q_f32(out + i * 2, out_lr);
+        }
+#else
         (void)in;
         (void)out;
         (void)frames;
-        // Float inputs may contain NaN/Inf from corrupted streams; sanitize in scalar loop.
-        return 0;
+#endif
+        return i;
     }
 
     static inline int32_t fast_swap_neon(const float *in, float *out, int32_t frames) {
+        int32_t i = 0;
+#if WHISP_HAS_NEON
+        for (; i + 4 <= frames; i += 4) {
+            float32x4x2_t lr = vld2q_f32(in + i * 2);
+            float32x4x2_t rl = {{ sanitize_float_neon(lr.val[1]), sanitize_float_neon(lr.val[0]) }};
+            vst2q_f32(out + i * 2, rl);
+        }
+#else
         (void)in;
         (void)out;
         (void)frames;
-        // Float inputs may contain NaN/Inf from corrupted streams; sanitize in scalar loop.
-        return 0;
+#endif
+        return i;
     }
+
     static inline int32_t fast_gain_balance_neon(const float *in, float *out, int32_t frames,
                                                  bool swap, bool mono, float l_mul, float r_mul) {
+        int32_t i = 0;
+#if WHISP_HAS_NEON
+        const float32x4_t v_lm = vdupq_n_f32(l_mul);
+        const float32x4_t v_rm = vdupq_n_f32(r_mul);
+        for (; i + 4 <= frames; i += 4) {
+            float32x4x2_t lr = vld2q_f32(in + i * 2);
+            float32x4_t l = sanitize_float_neon(lr.val[0]);
+            float32x4_t r = sanitize_float_neon(lr.val[1]);
+            if (mono) {
+                float32x4_t m = vmulq_n_f32(vaddq_f32(l, r), 0.5f);
+                l = m;
+                r = m;
+            } else if (swap) {
+                float32x4_t tmp = l;
+                l = r;
+                r = tmp;
+            }
+            l = soft_clip_neon(vmulq_f32(l, v_lm));
+            r = soft_clip_neon(vmulq_f32(r, v_rm));
+            float32x4x2_t out_lr = {{ l, r }};
+            vst2q_f32(out + i * 2, out_lr);
+        }
+#else
         (void)in;
         (void)out;
         (void)frames;
@@ -208,8 +256,8 @@ template <> struct SampleTraits<float> {
         (void)mono;
         (void)l_mul;
         (void)r_mul;
-        // Float inputs may contain NaN/Inf from corrupted streams; sanitize in scalar loop.
-        return 0;
+#endif
+        return i;
     }
 };
 

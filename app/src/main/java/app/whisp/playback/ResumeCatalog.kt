@@ -115,13 +115,13 @@ internal class ResumeCatalog(
         return browseMediaItem(
             snapshot.tracks[snapshot.position.index],
             snapshot.work,
-            currentSettings.hideArtwork || currentSettings.appLockEnabled,
+            currentSettings.isPrivateExternalMetadata,
         )
     }
 
     suspend fun childrenFor(parentId: String): List<MediaItem> {
         val currentSettings = settings.settingsUpdates.first()
-        val hide = currentSettings.hideArtwork || currentSettings.appLockEnabled
+        val hide = currentSettings.isPrivateExternalMetadata
         val editionPref = currentSettings.editionPreference
         if (hide) {
             if (parentId != RECENT_ROOT && parentId != ROOT) return emptyList()
@@ -167,7 +167,7 @@ internal class ResumeCatalog(
         return browseMediaItem(
             track,
             work,
-            currentSettings.hideArtwork || currentSettings.appLockEnabled,
+            currentSettings.isPrivateExternalMetadata,
         )
     }
 }

@@ -229,7 +229,7 @@ data class AttachmentFtsEntity(val fileName: String)
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index("updatedAt")],
+    indices = [Index("updatedAt"), Index("trackId")],
 )
 data class ProgressEntity(
     @PrimaryKey val workId: String,
@@ -249,7 +249,7 @@ data class ProgressEntity(
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index("workId"), Index("positionMs")],
+    indices = [Index("workId"), Index("positionMs"), Index("trackId")],
 )
 data class BookmarkEntity(
     @PrimaryKey val id: String,

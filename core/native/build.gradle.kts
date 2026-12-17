@@ -20,16 +20,16 @@ val useCcache = providers.gradleProperty("ccache").isPresent
 
 android {
     namespace = "app.whisp.core.nativebridge"
-    compileSdk = 37
-    ndkVersion = "30.0.16248370"
+    compileSdk = libs.versions.compileSdk.get().toInt()
+    ndkVersion = libs.versions.ndk.get()
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
+            version = libs.versions.cmake.get()
         }
     }
     defaultConfig {
-        minSdk = 28
+        minSdk = libs.versions.minSdk.get().toInt()
         consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
             cmake {

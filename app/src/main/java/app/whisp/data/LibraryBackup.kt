@@ -15,8 +15,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
 
 private val backupJson = Json {
     ignoreUnknownKeys = true
@@ -150,6 +152,7 @@ object LibraryBackup {
         )
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun writeToUri(
         context: Context,
         uriString: String,
@@ -159,9 +162,8 @@ object LibraryBackup {
         withContext(Dispatchers.IO) {
             val uri = uriString.toUri()
             val snapshot = exportSnapshot(library, settingsStore)
-            val encoded = encode(snapshot)
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(encoded.toByteArray(Charsets.UTF_8))
+                backupJson.encodeToStream(snapshot, out)
                 out.flush()
             } ?: error("无法写入自动备份文件")
             settingsStore.update { it.copy(lastAutoBackupAt = System.currentTimeMillis()) }
@@ -380,6 +382,7 @@ object LibraryBackup {
                         return attachments.firstOrNull { it.relativePath == path }?.id
                     }
 
+                    val dirtyWorks = LinkedHashMap<String, WorkEntity>()
                     for (entry in snapshot.works) {
                         val target = resolveWork(entry.workId, entry.rj) ?: continue
                         val current = byId[target.id] ?: target
@@ -390,17 +393,10 @@ object LibraryBackup {
                         val nextArtist =
                             if (entry.artist != entry.originalArtist) entry.artist
                             else current.artist
-                        if (nextTitle != current.title || nextArtist != current.artist) {
-                            library.dao.updateWorkIdentity(current.id, nextTitle, nextArtist)
-                        }
-                        if (entry.favorite && !current.favorite) {
-                            library.dao.setFavorite(current.id, true)
-                        }
+                        val nextFavorite = current.favorite || entry.favorite
                         val nextTags =
                             if (entry.userTags.isNotBlank() && current.userTags != entry.userTags) {
-                                normalizeUserTags(entry.userTags).also {
-                                    library.dao.updateWorkTags(current.id, it)
-                                }
+                                normalizeUserTags(entry.userTags)
                             } else current.userTags
                         val nextOffset =
                             if (
@@ -409,21 +405,25 @@ object LibraryBackup {
                                     kotlin.math.abs(current.volumeOffsetDb - entry.volumeOffsetDb) >
                                         0.05f
                             ) {
-                                entry.volumeOffsetDb.coerceIn(-12f, 12f).also {
-                                    library.dao.updateWorkVolumeOffset(current.id, it)
-                                }
+                                entry.volumeOffsetDb.coerceIn(-12f, 12f)
                             } else current.volumeOffsetDb
-                        byId[current.id] =
+                        val updated =
                             current.copy(
                                 title = nextTitle,
                                 artist = nextArtist,
-                                favorite = current.favorite || entry.favorite,
+                                favorite = nextFavorite,
                                 userTags = nextTags,
                                 volumeOffsetDb = nextOffset,
                             )
+                        if (updated != current) {
+                            byId[current.id] = updated
+                            dirtyWorks[current.id] = updated
+                        }
                         restoredWorks++
                     }
+                    dirtyWorks.values.chunked(500).forEach { library.dao.putWorks(it) }
 
+                    val dirtyProgress = LinkedHashMap<String, ProgressEntity>()
                     for (entry in snapshot.progress) {
                         val target = resolveWork(entry.workId, entry.rj) ?: continue
                         val resolvedTrackId =
@@ -438,17 +438,16 @@ object LibraryBackup {
                                     entry.positionMs.coerceAtLeast(0L),
                                     entry.updatedAt,
                                 )
-                            library.dao.saveProgressIfValid(
-                                next.workId,
-                                next.trackId,
-                                next.positionMs,
-                                next.updatedAt,
-                            )
                             progressByWork[target.id] = next
+                            dirtyProgress[target.id] = next
                             restoredProgress++
                         }
                     }
+                    dirtyProgress.values.chunked(500).forEach {
+                        library.dao.saveProgressBatch(it)
+                    }
 
+                    val dirtyBookmarks = ArrayList<BookmarkEntity>(snapshot.bookmarks.size)
                     for (entry in snapshot.bookmarks) {
                         val target = resolveWork(entry.workId, entry.rj) ?: continue
                         val resolvedTrackId =
@@ -459,7 +458,7 @@ object LibraryBackup {
                         val bookmarkId =
                             entry.id.trim().takeIf(String::isNotEmpty)
                                 ?: stableId("bm|${target.id}|$resolvedTrackId|$posMs")
-                        library.dao.saveBookmark(
+                        dirtyBookmarks +=
                             BookmarkEntity(
                                 id = bookmarkId,
                                 workId = target.id,
@@ -467,11 +466,12 @@ object LibraryBackup {
                                 positionMs = posMs,
                                 title = entry.title.trim().take(200),
                                 endMs = validEndMs,
-                            ),
-                        )
+                            )
                         restoredBookmarks++
                     }
+                    dirtyBookmarks.chunked(500).forEach { library.dao.saveBookmarks(it) }
 
+                    val dirtyTrackStates = LinkedHashMap<String, TrackStateEntity>()
                     for (entry in snapshot.trackStates) {
                         val target = resolveWork(entry.workId, entry.rj) ?: continue
                         val resolvedTrackId =
@@ -534,15 +534,7 @@ object LibraryBackup {
                         val mergedUpdatedAt =
                             if (existingState != null) maxOf(existingState.updatedAt, nextUpdatedAt)
                             else nextUpdatedAt
-                        library.dao.upsertTrackStateIfValid(
-                            trackId = resolvedTrackId,
-                            positionMs = clampedPos,
-                            offsetMs = clampedOffset,
-                            primaryId = finalPrimary,
-                            secondaryId = finalSecondary,
-                            updatedAt = mergedUpdatedAt,
-                        )
-                        trackStateById[resolvedTrackId] =
+                        val nextState =
                             TrackStateEntity(
                                 trackId = resolvedTrackId,
                                 positionMs = clampedPos,
@@ -551,7 +543,10 @@ object LibraryBackup {
                                 secondarySubtitleId = finalSecondary,
                                 updatedAt = mergedUpdatedAt,
                             )
+                        trackStateById[resolvedTrackId] = nextState
+                        dirtyTrackStates[resolvedTrackId] = nextState
                     }
+                    dirtyTrackStates.values.chunked(500).forEach { library.dao.putTrackStates(it) }
 
                     val seenPlaylistItemIds = HashSet<String>()
                     for (pl in snapshot.playlists) {

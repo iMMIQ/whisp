@@ -58,6 +58,7 @@ internal fun SkipSecondsSelector(selected: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 internal fun SubtitleSizeSlider(sizeSp: Int, onChange: (Int) -> Unit) {
+    var previewSp by remember(sizeSp) { mutableIntStateOf(sizeSp) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "字幕字号",
@@ -66,20 +67,28 @@ internal fun SubtitleSizeSlider(sizeSp: Int, onChange: (Int) -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Text(
-            "样例 · ${sizeSp}sp",
+            "样例 · ${previewSp}sp",
             color = Cream,
-            fontSize = sizeSp.sp,
+            fontSize = previewSp.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
-    SyncedSlider(sizeSp.toFloat(), 16f..30f, steps = 13) { onChange(it.roundToInt()) }
+    SyncedSlider(
+        value = sizeSp.toFloat(),
+        range = 16f..30f,
+        steps = 13,
+        onPreview = { previewSp = it.roundToInt() },
+    ) {
+        onChange(it.roundToInt())
+    }
 }
 
 @Composable
 internal fun WorkVolumeOffsetSlider(volumeDb: Float, onChange: (Float) -> Unit) {
     val haptics = rememberWhispHaptics()
-    val dbInt = volumeDb.roundToInt()
+    var previewDb by remember(volumeDb) { mutableFloatStateOf(volumeDb) }
+    val dbInt = previewDb.roundToInt()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "本作品音量补偿",
@@ -92,10 +101,11 @@ internal fun WorkVolumeOffsetSlider(volumeDb: Float, onChange: (Float) -> Unit) 
             style = MaterialTheme.typography.labelMedium.tnum,
             color = if (dbInt != 0) Rose else Muted,
         )
-        if (abs(volumeDb) > 0.25f) {
+        if (abs(previewDb) > 0.25f) {
             TextButton(
                 onClick = {
                     haptics.tick()
+                    previewDb = 0f
                     onChange(0f)
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -104,7 +114,14 @@ internal fun WorkVolumeOffsetSlider(volumeDb: Float, onChange: (Float) -> Unit) 
             }
         }
     }
-    SyncedSlider(volumeDb, -12f..12f, steps = 23) { onChange(it.roundToInt().toFloat()) }
+    SyncedSlider(
+        value = volumeDb,
+        range = -12f..12f,
+        steps = 23,
+        onPreview = { previewDb = it.roundToInt().toFloat() },
+    ) {
+        onChange(it.roundToInt().toFloat())
+    }
 }
 
 @Composable
@@ -209,6 +226,8 @@ internal fun AudioComfortControls(
         tag = monoTag,
         onCheckedChange = { v -> onUpdateSettings { it.copy(monoAudio = v) } },
     )
+    var previewBalance by
+        remember(settings.stereoBalance) { mutableFloatStateOf(settings.stereoBalance) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "左右声道平衡",
@@ -216,7 +235,7 @@ internal fun AudioComfortControls(
             color = Muted,
             modifier = Modifier.weight(1f),
         )
-        val balPct = (settings.stereoBalance * 100f).roundToInt()
+        val balPct = (previewBalance * 100f).roundToInt()
         Text(
             when {
                 balPct < -1 -> "左 +${-balPct}%"
@@ -226,10 +245,11 @@ internal fun AudioComfortControls(
             style = MaterialTheme.typography.labelMedium.tnum,
             color = if (abs(balPct) > 1) Rose else Muted,
         )
-        if (abs(settings.stereoBalance) > 0.02f) {
+        if (abs(previewBalance) > 0.02f) {
             TextButton(
                 onClick = {
                     haptics.tick()
+                    previewBalance = 0f
                     onUpdateSettings { it.copy(stereoBalance = 0f) }
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -238,11 +258,16 @@ internal fun AudioComfortControls(
             }
         }
     }
-    SyncedSlider(settings.stereoBalance, -1f..1f) { value ->
+    SyncedSlider(
+        value = settings.stereoBalance,
+        range = -1f..1f,
+        onPreview = { value -> previewBalance = if (abs(value) < 0.04f) 0f else value },
+    ) { value ->
         val snapped = if (abs(value) < 0.04f) 0f else value
         onUpdateSettings { it.copy(stereoBalance = snapped) }
     }
     extraAfterBalance?.invoke()
+    var previewGain by remember(settings.volumeGain) { mutableFloatStateOf(settings.volumeGain) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             "夜间精细音量",
@@ -251,12 +276,16 @@ internal fun AudioComfortControls(
             modifier = Modifier.weight(1f),
         )
         Text(
-            "${(settings.volumeGain * 100f).roundToInt()}%",
+            "${(previewGain * 100f).roundToInt()}%",
             style = MaterialTheme.typography.labelMedium.tnum,
-            color = if (settings.volumeGain < 0.99f) Rose else Muted,
+            color = if (previewGain < 0.99f) Rose else Muted,
         )
     }
-    SyncedSlider(settings.volumeGain, 0.15f..1.0f) { value ->
+    SyncedSlider(
+        value = settings.volumeGain,
+        range = 0.15f..1.0f,
+        onPreview = { previewGain = it },
+    ) { value ->
         onUpdateSettings { it.copy(volumeGain = value) }
     }
     WhispToggleRow(

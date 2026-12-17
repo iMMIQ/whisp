@@ -194,7 +194,7 @@ internal fun PlayerTimeline(
 ) {
     val timeline = playback.positionMs.collectAsStateWithLifecycle()
     val buffered = playback.bufferedMs.collectAsStateWithLifecycle()
-    var dragging by remember(track.id) { mutableStateOf<Long?>(null) }
+    val draggingState = remember(track.id) { mutableStateOf<Long?>(null) }
     var fineBounds by remember(track.id) { mutableStateOf<LongRange?>(null) }
     val duration =
         state.durationMs.takeIf { state.trackId == track.id && it > 0 } ?: track.durationMs
@@ -217,7 +217,7 @@ internal fun PlayerTimeline(
                 loopStart = state.loopStart.takeIf { it >= 0 } ?: markA,
                 loopEnd = state.loopEnd,
                 onPreview = {
-                    dragging = it
+                    draggingState.value = it
                     onScrubPreview(it)
                 },
                 onSeek = playback::seek,
@@ -228,20 +228,20 @@ internal fun PlayerTimeline(
                 onScrubbingChange = onScrubbingChange,
             )
         }
-        TimelineLabels(positionProvider, dragging, fineBounds, duration)
+        TimelineLabels(positionProvider, draggingState, fineBounds, duration)
     }
 }
 
 @Composable
 private fun TimelineLabels(
     positionProvider: () -> Long,
-    dragging: Long?,
+    draggingState: State<Long?>,
     fineBounds: LongRange?,
     duration: Long,
 ) {
     val displaySeconds by
-        remember(positionProvider, dragging) {
-            derivedStateOf { (dragging ?: positionProvider()).coerceAtLeast(0L) / 1000L }
+        remember(positionProvider, draggingState) {
+            derivedStateOf { (draggingState.value ?: positionProvider()).coerceAtLeast(0L) / 1000L }
         }
     val color = if (fineBounds != null) Rose.copy(alpha = 0.8f) else Muted
     val style = MaterialTheme.typography.bodySmall.tnum
@@ -372,12 +372,12 @@ internal fun PlayerErrorBanner(
 @Composable
 private fun StatusPill(text: String, onClick: () -> Unit) {
     val shape = RoundedCornerShape(999.dp)
-    // Enlarged 36dp minimum touch area while preserving compact visual capsule.
+    // Enlarged 48dp minimum touch area while preserving compact visual capsule.
     Box(
-        Modifier.heightIn(min = 36.dp)
+        Modifier.heightIn(min = 48.dp)
             .clip(shape)
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -474,12 +474,12 @@ internal fun InlineAbLoopBar(
                 onClose()
             }
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (state.loopStart >= 0L) {
+        if (state.loopStart >= 0L) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 SmallStepButton("A−0.5s") {
                     haptics.tick()
                     playback.adjustLoop(deltaStartMs = -500L, preview = true)
@@ -488,7 +488,6 @@ internal fun InlineAbLoopBar(
                     haptics.tick()
                     playback.adjustLoop(deltaStartMs = 500L, preview = true)
                 }
-                Spacer(Modifier.weight(1f))
                 SmallStepButton("B−0.5s") {
                     haptics.tick()
                     playback.adjustLoop(deltaEndMs = -500L, preview = true)
@@ -497,14 +496,20 @@ internal fun InlineAbLoopBar(
                     haptics.tick()
                     playback.adjustLoop(deltaEndMs = 500L, preview = true)
                 }
-            } else {
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 OutlinedButton(
                     onClick = {
                         playback.markLoopStart()
                         haptics.tick()
                     },
                     enabled = enabled,
-                    modifier = Modifier.weight(1f).height(38.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -513,7 +518,7 @@ internal fun InlineAbLoopBar(
                 Button(
                     onClick = { if (playback.markLoopEnd()) haptics.confirm() },
                     enabled = enabled && markA >= 0L,
-                    modifier = Modifier.weight(1f).height(38.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -527,11 +532,11 @@ internal fun InlineAbLoopBar(
 @Composable
 private fun SmallStepButton(label: String, onClick: () -> Unit) {
     Box(
-        Modifier.height(34.dp)
+        Modifier.heightIn(min = 40.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Rose.copy(alpha = 0.12f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall.tnum, color = Cream)
@@ -710,13 +715,13 @@ internal fun PlayerControls(
                 haptic = HapticKind.Tick,
                 action = playback::previous,
             )
+            val rewindLabel = stringResource(R.string.action_rewind_seconds, settings.skipSeconds)
             SkipActionButton(
                 seconds = settings.skipSeconds,
                 forward = false,
                 enabled = shownTrack != null,
-                contentDescription =
-                    stringResource(R.string.action_rewind_seconds, settings.skipSeconds),
-                onClickLabel = "后退${settings.skipSeconds}秒",
+                contentDescription = rewindLabel,
+                onClickLabel = rewindLabel,
                 onLongClickLabel = if (subtitles.cues.isNotEmpty()) "上一句字幕" else null,
                 onLongClick = if (subtitles.cues.isNotEmpty()) ({ jumpCue(-1) }) else null,
                 onClick = { playback.skip(-settings.skipSeconds * 1000L) },
@@ -795,13 +800,13 @@ internal fun PlayerControls(
                     )
                 }
             }
+            val forwardLabel = stringResource(R.string.action_forward_seconds, settings.skipSeconds)
             SkipActionButton(
                 seconds = settings.skipSeconds,
                 forward = true,
                 enabled = shownTrack != null,
-                contentDescription =
-                    stringResource(R.string.action_forward_seconds, settings.skipSeconds),
-                onClickLabel = "前进${settings.skipSeconds}秒",
+                contentDescription = forwardLabel,
+                onClickLabel = forwardLabel,
                 onLongClickLabel = if (subtitles.cues.isNotEmpty()) "下一句字幕" else null,
                 onLongClick = if (subtitles.cues.isNotEmpty()) ({ jumpCue(1) }) else null,
                 onClick = { playback.skip(settings.skipSeconds * 1000L) },

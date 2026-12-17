@@ -218,6 +218,76 @@ interface LibraryDao {
 
     @Query(
         """
+        WITH orphan_ids(id) AS (
+            SELECT id FROM works WHERE :hasOrphanOffline = 1 AND id IN (:orphanOfflineIds)
+            UNION
+            SELECT workId FROM orphan_offline_cache
+        )
+        SELECT w.* FROM works w
+        WHERE (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
+          AND (:favoriteOnly = 0 OR w.favorite = 1)
+          AND (:offlineOnly = 0 OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
+          AND (:series IS NULL OR w.series = :series)
+          AND (:sourceId IS NULL OR w.sourceId = :sourceId)
+          AND (:artistFilter IS NULL OR w.artist LIKE :artistFilter ESCAPE '\' OR w.searchMetadata LIKE :artistFilter ESCAPE '\')
+          AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
+          AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
+          AND (
+              :ftsQuery IS NULL
+              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+              OR w.id IN (
+                  SELECT t.workId FROM tracks t
+                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                  WHERE tracks_fts MATCH :ftsQuery
+              )
+              OR w.id IN (
+                  SELECT a.workId FROM attachments a
+                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                  WHERE attachments_fts MATCH :ftsQuery
+              )
+          )
+          AND (
+              :likePattern IS NULL
+              OR w.title LIKE :likePattern ESCAPE '\'
+              OR w.rj LIKE :likePattern ESCAPE '\'
+              OR w.artist LIKE :likePattern ESCAPE '\'
+              OR w.originalTitle LIKE :likePattern ESCAPE '\'
+              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+              OR w.userTags LIKE :likePattern ESCAPE '\'
+              OR EXISTS (
+                  SELECT 1 FROM tracks t
+                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+              )
+              OR EXISTS (
+                  SELECT 1 FROM attachments a
+                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              )
+          )
+        ORDER BY
+          CASE WHEN :sort = 'added_asc' THEN w.addedAt END ASC,
+          CASE WHEN :sort = 'title_asc' THEN LOWER(w.title) END ASC,
+          CASE WHEN :sort = 'title_desc' THEN LOWER(w.title) END DESC,
+          CASE WHEN :sort = 'offline_first' THEN (CASE WHEN w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids) THEN 1 ELSE 0 END) END DESC,
+          w.addedAt DESC
+        """,
+    )
+    fun pagingWorksWithoutProgress(
+        hasOrphanOffline: Boolean,
+        orphanOfflineIds: List<String>,
+        favoriteOnly: Boolean,
+        offlineOnly: Boolean,
+        series: String?,
+        sourceId: String? = null,
+        artistFilter: String? = null,
+        tagFilter: String? = null,
+        hasSubtitlesOnly: Boolean = false,
+        ftsQuery: String? = null,
+        likePattern: String? = null,
+        sort: String,
+    ): PagingSource<Int, WorkEntity>
+
+    @Query(
+        """
         SELECT tracks.id, tracks.workId FROM tracks
         INNER JOIN works ON works.id = tracks.workId
         WHERE works.sourceId IS NULL AND works.offlineAttachments = 0
@@ -430,6 +500,8 @@ interface LibraryDao {
 
     @Upsert suspend fun putTrackState(state: TrackStateEntity)
 
+    @Upsert suspend fun putTrackStates(states: List<TrackStateEntity>)
+
     @Transaction
     suspend fun upsertTrackStatePartial(
         trackId: String,
@@ -535,6 +607,8 @@ interface LibraryDao {
 
     @Upsert suspend fun saveProgress(progress: ProgressEntity)
 
+    @Upsert suspend fun saveProgressBatch(entries: List<ProgressEntity>)
+
     @Query(
         """
         INSERT OR REPLACE INTO progress (workId, trackId, positionMs, updatedAt)
@@ -559,6 +633,8 @@ interface LibraryDao {
     fun observeBookmarksForWork(workId: String): Flow<List<BookmarkEntity>>
 
     @Upsert suspend fun saveBookmark(bookmark: BookmarkEntity)
+
+    @Upsert suspend fun saveBookmarks(bookmarks: List<BookmarkEntity>)
 
     @Query("DELETE FROM bookmarks WHERE id = :id") suspend fun deleteBookmark(id: String)
 
@@ -631,7 +707,7 @@ interface LibraryDao {
             PlaylistItemEntity::class,
             OrphanOfflineCacheEntity::class,
         ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class LibraryDatabase : RoomDatabase() {
@@ -742,6 +818,19 @@ abstract class LibraryDatabase : RoomDatabase() {
                     )
                     db.execSQL(
                         "DELETE FROM `bookmarks` WHERE NOT EXISTS (SELECT 1 FROM `tracks` WHERE `tracks`.`id` = `bookmarks`.`trackId`)",
+                    )
+                }
+            }
+
+        /** Additive v3 -> v4 migration: adds trackId indices on progress and bookmarks tables. */
+        val MIGRATION_3_4: Migration =
+            object : Migration(3, 4) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_progress_trackId` ON `progress` (`trackId`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_bookmarks_trackId` ON `bookmarks` (`trackId`)",
                     )
                 }
             }

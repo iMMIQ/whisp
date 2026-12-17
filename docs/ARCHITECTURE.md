@@ -18,7 +18,7 @@ flowchart TD
     IMG["WhispImages (Coil 3)"]
     ROUTE["MediaSourceRouting (Media3 Cache / DownloadManager)"]
     SRC["SourceRegistry"]
-    DB["Room LibraryDatabase (v3 + FTS4)"]
+    DB["Room LibraryDatabase (v4 + FTS4)"]
     SET["SettingsStore (Typed DataStore) & SecretStore (Keystore)"]
     PROTO["Local SAF / libsmb2 JNI / libnfs JNI / WebDAV / ASMR.ONE / DLsite"]
 
@@ -56,7 +56,7 @@ flowchart TD
 | `:core:model` | `MediaFormats.kt`, `TextEncoding.kt`, `DlsiteDetails.kt`, `SmbAddress.kt`, `NfsAddress.kt`, `AudioDeviceMonitor.kt`, `ShakeDetector.kt`, `WhispClock.kt` | 纯领域模型、格式与编码解码、网络路径编解码、可注入时钟与音频路由/传感器状态机 |
 | `:core:native` | `CMakeLists.txt`, `nfs_bridge.cpp`, `smb_bridge.cpp`, `dsp_bridge.cpp`, `NfsNative.kt`, `SmbNative.kt`, `DspNative.kt` | `libnfs 8.0.0`、`libsmb2 7.0.0` 与 ARM64 NEON 音频 DSP 原生库、无 STL JNI 桥接与 ASan/UBSan 主机测试 |
 | `:app`（入口） | `WhispApp.kt`, `MainActivity.kt`, `DlsiteLoginActivity.kt` | 懒加载 `AppGraph` 依赖装配、画中画（PiP）、后台多任务隐私保护、DLsite 官方登录容器 |
-| `:app`（数据与传输） | `LibraryDatabase.kt`, `LibraryStore.kt`, `LibrarySync.kt`, `SmbClient.kt`, `NfsClient.kt`, `MediaSourceRouting.kt` | Room v3（FTS4 + Paging 3 + `track_state` + 歌单表 + 离线孤儿缓存表）、类型化 DataStore、原生 SMB/NFS 连接池与离线存储 |
+| `:app`（数据与传输） | `LibraryDatabase.kt`, `LibraryStore.kt`, `LibrarySync.kt`, `SmbClient.kt`, `NfsClient.kt`, `MediaSourceRouting.kt` | Room v4（FTS4 + Paging 3 + `track_state` + 歌单表 + 离线孤儿缓存表 + `trackId` 索引）、类型化 DataStore、原生 SMB/NFS 连接池与离线存储 |
 | `:app`（播放） | `PlaybackService.kt`, `PlaybackRuntime.kt`, `PlaybackAudioPolicy.kt`, `PlaybackCoordinator.kt`, `PlaybackControllers.kt`, `WhispAudioProcessor.kt`, `OfflineService.kt` | `MediaLibraryService`、解耦可测的播放运行时与纯策略仲裁层、ExoPlayer 生命周期、原生 NEON DSP、硬件卸载、A–B 循环、睡眠定时与系统续播 |
 | `:app`（界面） | `WhispRoot.kt`, `WindowExperiencePolicy.kt`, `LibraryPage.kt`, `DetailPage.kt`, `PlayerPage.kt`, `PlayerControls.kt`, `PlayerSubtitlePane.kt`, `WhispIcons.kt` | Jetpack Compose 界面、统一窗口/隐私/亮度策略层、Paging 3 分页网格、Navigation 3、本地精简矢量图标与共享元素转场 |
 | `:benchmark` | `BaselineProfileGenerator.kt`, `StartupBenchmark.kt` | AndroidX Macrobenchmark 冷启动基准测试与 Baseline Profile 自动采集模块 |
@@ -65,7 +65,7 @@ flowchart TD
 
 ## 数据存储与身份模型
 
-### Room 数据库（Schema v3，FTS4 + 单曲状态表 + 歌单表）
+### Room 数据库（Schema v4，FTS4 + 单曲状态表 + 歌单表）
 
 数据库定义位于 [LibraryDatabase.kt](../app/src/main/java/app/whisp/data/LibraryDatabase.kt)，导出 Schema 存放在 `app/schemas/app.whisp.data.LibraryDatabase/`。
 
@@ -112,7 +112,7 @@ flowchart TD
 
 - **突发友好缓冲（`WhispLoadControl`）**：流式播放采用 25s–180s 宽滞回窗口（本地播放 15s–60s），内存上限固定 32 MiB，便于音频成批拉取后让 Wi-Fi / 蜂窝射频进入休眠，同时避免视频占用过多内存。
 - **智能重试（`WhispLoadErrorHandlingPolicy`）**：对瞬时网络波动提供最多 5 次退避重试；遇到 `DlsiteLoginRequired`、`FileNotFoundException` 或 HTTP 401/403/404/410 等不可恢复错误时立即快速失败，并通过 `PlaybackErrorFormatter` 转换为面向用户的可执行提示。
-- **睡眠定时（`SleepTimerController`）**：优先使用 `AlarmManager.setAndAllowWhileIdle` 在 Doze 模式下按单调时钟唤醒（保持主等待期间硬件音频卸载）；淡出窗口内申请短时 `PARTIAL_WAKE_LOCK` 按二次感知曲线平滑衰减音量，到期暂停后延迟恢复音量基准至下次播放，避免尾音爆破。
+- **睡眠定时（`SleepTimerController`）**：声明 `SCHEDULE_EXACT_ALARM` 权限并在获授权时优先使用 `AlarmManager.setExactAndAllowWhileIdle` 按单调时钟唤醒（保持主等待期间硬件音频卸载）；未获精确闹钟权限时自动回退协程调度并在恢复播放时对账 `elapsedRealtime`；淡出窗口内申请短时 `PARTIAL_WAKE_LOCK` 按二次感知曲线平滑衰减音量，到期暂停后延迟恢复音量基准至下次播放，避免尾音爆破。
 
 ### 字幕与视频
 

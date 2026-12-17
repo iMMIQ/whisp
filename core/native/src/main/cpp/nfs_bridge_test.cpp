@@ -22,6 +22,7 @@ struct FakeNfsState {
     uint64_t file_mode = S_IFREG | 0444;
     uint64_t file_size = 64;
     int pread_calls = 0;
+    int last_autoreconnect = -1;
     int close_file_calls = 0;
     int umount_calls = 0;
     int destroy_calls = 0;
@@ -242,7 +243,7 @@ void nfs_destroy_context(nfs_context *nfs) {
 }
 void nfs_set_timeout(nfs_context *, int) {}
 void nfs_set_retrans(nfs_context *, int) {}
-void nfs_set_autoreconnect(nfs_context *, int) {}
+void nfs_set_autoreconnect(nfs_context *, int val) { g_nfs.last_autoreconnect = val; }
 void nfs_set_uid(nfs_context *, int) {}
 void nfs_set_gid(nfs_context *, int) {}
 void nfs_set_auxiliary_gids(nfs_context *, uint32_t, uint32_t *) {}
@@ -358,6 +359,7 @@ int main() {
         {".", 2, 0, {0}},
         {"..", 2, 0, {0}},
         {nullptr, 1, 0, {0}},
+        {"symlink.mp3", 5, 0, {0}},
         {"future.flac", 1, 1024, {4102444800LL}}, // Year 2100 (> 32-bit signed max)
     };
     const int find_calls_before_entries = g_jni.find_class_calls;
@@ -423,6 +425,7 @@ int main() {
 
     Java_app_whisp_data_NfsNative_closeFile(&env, nullptr, ptr, file_handle);
     Java_app_whisp_data_NfsNative_close(&env, nullptr, ptr);
+    assert(g_nfs.last_autoreconnect == 0);
     assert(g_nfs.umount_calls == 1);
     assert(g_nfs.destroy_calls == 1);
     assert(g_jni.calls_while_exception_pending == 0);

@@ -395,17 +395,26 @@ internal fun PrecisionSeekBar(
                         StrokeCap.Round,
                     )
                 }
-                listOf(loopStart, loopEnd)
-                    .filter { it in start..end }
-                    .forEach { marker ->
-                        drawLine(
-                            Rose,
-                            Offset(x(marker), y - 8.dp.toPx()),
-                            Offset(x(marker), y + 8.dp.toPx()),
-                            2.dp.toPx(),
-                            StrokeCap.Round,
-                        )
-                    }
+                val markerStroke = 2.dp.toPx()
+                val markerHalfHeight = 8.dp.toPx()
+                if (loopStart in start..end) {
+                    drawLine(
+                        Rose,
+                        Offset(x(loopStart), y - markerHalfHeight),
+                        Offset(x(loopStart), y + markerHalfHeight),
+                        markerStroke,
+                        StrokeCap.Round,
+                    )
+                }
+                if (loopEnd != loopStart && loopEnd in start..end) {
+                    drawLine(
+                        Rose,
+                        Offset(x(loopEnd), y - markerHalfHeight),
+                        Offset(x(loopEnd), y + markerHalfHeight),
+                        markerStroke,
+                        StrokeCap.Round,
+                    )
+                }
             }
 
             // Played progress + thumb

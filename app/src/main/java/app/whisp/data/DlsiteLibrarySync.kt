@@ -218,8 +218,12 @@ internal class DlsiteLibrarySync(
                     if (!hasCustomCover && coverId != null && coverUrl != null) {
                         val target = File(library.offlineDir, coverId)
                         if (!target.isFile) {
-                            runCatching {
+                            try {
                                 atomicFile(target, sources.fetchDlsiteBytes(coverUrl))
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Best-effort cover caching while syncing metadata.
                             }
                         }
                     }

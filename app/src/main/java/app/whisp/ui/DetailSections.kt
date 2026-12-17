@@ -362,25 +362,27 @@ internal fun DetailHeader(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(siblingWorks, key = { it.id }) { sibling ->
+            items(siblingWorks, key = { it.id }, contentType = { "sibling" }) { sibling ->
                 val srcName =
                     sourceList.firstOrNull { it.id == sibling.sourceId }?.name
                         ?: sibling.origin.uppercase()
-                AssistChip(
-                    onClick = {
-                        if (onOpenWork != null) onOpenWork(sibling.id)
-                        else onLinkSiblingSubtitles(sibling.id, srcName)
-                    },
-                    label = { Text("同号来源：$srcName") },
-                    leadingIcon = { Icon(WhispIcons.Outlined.Lan, null, Modifier.size(16.dp)) },
-                )
-                AssistChip(
-                    onClick = { onLinkSiblingSubtitles(sibling.id, srcName) },
-                    label = { Text("复用 $srcName 字幕") },
-                    leadingIcon = {
-                        Icon(WhispIcons.Outlined.Subtitles, null, Modifier.size(16.dp))
-                    },
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(
+                        onClick = {
+                            if (onOpenWork != null) onOpenWork(sibling.id)
+                            else onLinkSiblingSubtitles(sibling.id, srcName)
+                        },
+                        label = { Text("同号来源：$srcName") },
+                        leadingIcon = { Icon(WhispIcons.Outlined.Lan, null, Modifier.size(16.dp)) },
+                    )
+                    AssistChip(
+                        onClick = { onLinkSiblingSubtitles(sibling.id, srcName) },
+                        label = { Text("复用 $srcName 字幕") },
+                        leadingIcon = {
+                            Icon(WhispIcons.Outlined.Subtitles, null, Modifier.size(16.dp))
+                        },
+                    )
+                }
             }
         }
     }
@@ -395,7 +397,7 @@ internal fun DetailHeader(
                     haptics.confirm()
                     onPlayPrimary()
                 },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Icon(WhispIcons.Filled.PlayArrow, null)
@@ -436,7 +438,7 @@ internal fun DetailHeader(
                     onCommitPreview(true)
                 },
                 enabled = !savingPreview && detail.tracks.isNotEmpty(),
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Icon(WhispIcons.Filled.PlayArrow, null)
@@ -453,7 +455,7 @@ internal fun DetailHeader(
                     onCommitPreview(false)
                 },
                 enabled = !savingPreview,
-                modifier = Modifier.height(52.dp),
+                modifier = Modifier.heightIn(min = 52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Icon(WhispIcons.Outlined.Add, null)

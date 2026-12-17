@@ -2,6 +2,7 @@
 package app.whisp.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -33,12 +34,12 @@ import app.whisp.data.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class LibraryTab(val label: String) {
-    ALL("全部"),
-    FAVORITES("收藏"),
-    SERIES("系列"),
-    PLAYLISTS("歌单"),
-    OFFLINE("离线"),
+internal enum class LibraryTab(@param:StringRes val labelRes: Int) {
+    ALL(R.string.tab_library_all),
+    FAVORITES(R.string.tab_library_favorites),
+    SERIES(R.string.tab_library_series),
+    PLAYLISTS(R.string.tab_library_playlists),
+    OFFLINE(R.string.tab_library_offline),
 }
 
 @Composable
@@ -290,8 +291,10 @@ internal fun LibraryPage(
                         .focusRequester(searchFocus),
             )
         }
+        val tabLabels = LibraryTab.entries.map { it to stringResource(it.labelRes) }
+        val libraryTabOptions = remember(tabLabels) { tabLabels }
         WhispTabBar(
-            options = LibraryTab.entries.map { it to it.label },
+            options = libraryTabOptions,
             selected = tab,
             onSelect = { item ->
                 haptics.tick()

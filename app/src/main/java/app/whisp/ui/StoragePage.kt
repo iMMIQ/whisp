@@ -47,9 +47,14 @@ internal fun StoragePage(
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
+            Modifier.widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, backLabel, Cream, action = back)
@@ -61,7 +66,7 @@ internal fun StoragePage(
             )
         }
         LazyColumn(
-            Modifier.fillMaxSize().testTag("storage-page"),
+            Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("storage-page"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {

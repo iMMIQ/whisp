@@ -35,12 +35,12 @@ val releaseSecrets = releaseSecretsText?.let { raw ->
 
 android {
     namespace = "app.whisp"
-    compileSdk = 37
-    ndkVersion = "30.0.16248370"
+    compileSdk = libs.versions.compileSdk.get().toInt()
+    ndkVersion = libs.versions.ndk.get()
     defaultConfig {
         applicationId = "app.whisp"
-        minSdk = 28
-        targetSdk = 36
+        minSdk = libs.versions.minSdk.get().toInt()
+        targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 28
         versionName = "0.5.0-rc.8"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

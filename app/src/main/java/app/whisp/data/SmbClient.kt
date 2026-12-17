@@ -17,7 +17,10 @@ internal class NativeSmbSession(
     private val address: SmbAddress,
     account: SmbAccount,
     password: String,
-) : SmbSession {
+) : SmbSession, PoolableSession {
+    override val isAlive: Boolean
+        @Synchronized get() = connection != 0L
+
     private var connection: Long = run {
         require(account.user.isNotEmpty() || password.isEmpty()) { "请填写账号" }
         val host = address.host

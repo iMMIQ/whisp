@@ -232,7 +232,7 @@ internal fun IconAction(
             if (backdrop)
                 Modifier.padding(2.dp)
                     .clip(CircleShape)
-                    .background(Ink.copy(alpha = .46f))
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = .46f))
                     .border(0.5.dp, Cream.copy(alpha = 0.12f), CircleShape)
             else Modifier,
     ) {
@@ -245,22 +245,57 @@ internal fun SyncedSlider(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
+    onPreview: ((Float) -> Unit)? = null,
+    debounceCommitMs: Long = 180L,
     onValueChange: (Float) -> Unit,
 ) {
     val coerced = value.coerceIn(range.start, range.endInclusive)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
     key(range.start, range.endInclusive, steps) {
         val sliderState = rememberSliderState(value = coerced, trackRange = range, steps = steps)
         var dragging by remember { mutableStateOf(false) }
+        var pendingCommit by remember { mutableStateOf<Float?>(null) }
+        var lastCommitted by remember { mutableFloatStateOf(coerced) }
         LaunchedEffect(coerced, dragging) {
-            if (!dragging) sliderState.value = coerced
+            if (!dragging) {
+                sliderState.value = coerced
+                lastCommitted = coerced
+            }
+        }
+        LaunchedEffect(pendingCommit, debounceCommitMs) {
+            val target = pendingCommit ?: return@LaunchedEffect
+            if (debounceCommitMs > 0L) kotlinx.coroutines.delay(debounceCommitMs)
+            if (pendingCommit == target) {
+                pendingCommit = null
+                if (target != lastCommitted) {
+                    lastCommitted = target
+                    latestOnValueChange(target)
+                }
+            }
         }
         Slider(
             state = sliderState,
-            onValueChange = {
+            onValueChange = { next ->
                 dragging = true
-                onValueChange(it)
+                onPreview?.invoke(next)
+                if (debounceCommitMs <= 0L) {
+                    if (next != lastCommitted) {
+                        lastCommitted = next
+                        latestOnValueChange(next)
+                    }
+                } else {
+                    pendingCommit = next
+                }
             },
-            onValueChangeFinished = { dragging = false },
+            onValueChangeFinished = {
+                dragging = false
+                val finalVal = pendingCommit ?: sliderState.value
+                pendingCommit = null
+                if (finalVal != lastCommitted) {
+                    lastCommitted = finalVal
+                    latestOnValueChange(finalVal)
+                }
+            },
         )
     }
 }
@@ -444,7 +479,7 @@ internal fun WhispErrorBanner(
 @Composable
 internal fun RemovableFilterChip(
     label: String,
-    closeDescription: String? = null,
+    closeDescription: String? = "移除 $label",
     iconSize: Dp = 15.dp,
     onRemove: () -> Unit,
 ) {

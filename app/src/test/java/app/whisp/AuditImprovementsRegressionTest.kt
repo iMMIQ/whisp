@@ -24,6 +24,7 @@ import app.whisp.testing.TestWhispEnv
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -400,11 +401,22 @@ class AuditImprovementsRegressionTest {
 
         val migrated =
             Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-                .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+                .addMigrations(
+                    LibraryDatabase.MIGRATION_1_2,
+                    LibraryDatabase.MIGRATION_2_3,
+                    LibraryDatabase.MIGRATION_3_4,
+                )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(3, migrated.openHelper.readableDatabase.version)
+            assertEquals(4, migrated.openHelper.readableDatabase.version)
+            val indices = buildSet {
+                migrated.openHelper.readableDatabase
+                    .query("SELECT name FROM sqlite_master WHERE type = 'index'")
+                    .use { cursor -> while (cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+            assertTrue("index_progress_trackId" in indices)
+            assertTrue("index_bookmarks_trackId" in indices)
             val dao = migrated.library()
             assertEquals("RJ012345", dao.work("w1")?.rj)
             assertNotNull(dao.workByRj("rj012345"))
@@ -643,7 +655,8 @@ class AuditImprovementsRegressionTest {
             // 5. SubtitleTimeline rejects NaN/Infinity timestamps.
             assertTrue(SubtitleTimeline.lrc("[00:NaN]bad\n[00:Infinity]bad").isEmpty())
 
-            // 6. AsmrOneClient.login refuses 307 redirects so credentials cannot be forwarded.
+            // 6. AsmrOneClient.login and decode() both refuse 307 redirects so credentials/headers
+            // cannot be forwarded to third-party origins.
             mockwebserver3.MockWebServer().use { server ->
                 server.start()
                 server.enqueue(
@@ -652,10 +665,206 @@ class AuditImprovementsRegressionTest {
                         .addHeader("Location", "https://attacker.example/steal")
                         .build(),
                 )
+                server.enqueue(
+                    mockwebserver3.MockResponse.Builder()
+                        .code(307)
+                        .addHeader("Location", "https://attacker.example/steal")
+                        .build(),
+                )
+                val client = AsmrOneClient(okhttp3.OkHttpClient(), server.url("/"), "secret-token")
                 try {
-                    AsmrOneClient(okhttp3.OkHttpClient(), server.url("/")).login("user", "secret")
+                    client.login("user", "secret")
                     fail("Login must refuse HTTP 307 redirects")
+                } catch (_: java.io.IOException) {}
+                try {
+                    client.verifySession()
+                    fail("GET API decode() must refuse HTTP 307 redirects")
                 } catch (_: java.io.IOException) {}
             }
         }
+
+    @Test
+    fun progressWriterAllowsSamePositionRetryAfterMaxConsecutiveFailures() =
+        runTest(StandardTestDispatcher()) {
+            var remainingFailures = 5
+            var written: ProgressEntity? = null
+            val writer =
+                ProgressWriter(
+                    scope = backgroundScope,
+                    write = { entity ->
+                        if (remainingFailures > 0) {
+                            remainingFailures--
+                            throw java.io.IOException("transient db lock")
+                        }
+                        written = entity
+                    },
+                )
+            val progress = ProgressEntity("w1", "t1", 42_000L, 100L)
+            writer.save(progress)
+            repeat(5) {
+                runCatching { writer.flush() }
+            }
+            assertNull(written)
+            // After 5 failures dropped the entry, a subsequent save of the exact same position must
+            // NOT be suppressed by a stale `latest`.
+            writer.saveImmediate(progress)
+            writer.flush()
+            assertEquals(progress, written)
+        }
+
+    @Test
+    fun dlsiteSessionSkipsRedundantCallbackAndSleepTimerReconcilesAfterDoze() =
+        runTest(StandardTestDispatcher()) {
+            var callbackCount = 0
+            val session = DlsiteSession("[]") { callbackCount++ }
+            val url = "https://play.dlsite.com/api/me".toHttpUrl()
+            val cookie =
+                okhttp3.Cookie.Builder()
+                    .name("sid")
+                    .value("abc")
+                    .domain("dlsite.com")
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                    .build()
+            session.saveFromResponse(url, listOf(cookie))
+            assertEquals(1, callbackCount)
+            // Identical Set-Cookie must not trigger redundant Keystore encryption & Room writes.
+            session.saveFromResponse(url, listOf(cookie))
+            assertEquals(1, callbackCount)
+
+            // SleepTimerController.reconcileOnResume() expires promptly if elapsedRealtime passed
+            // while paused in Doze on the coroutine fallback path.
+            val clock = FakeClock(elapsedMs = 1_000L)
+            var expired = false
+            val timer =
+                SleepTimerController(
+                    context = null,
+                    scope = backgroundScope,
+                    onExpired = { expired = true },
+                    onChanged = {},
+                    clock = clock,
+                    alarmScheduler = null,
+                )
+            timer.setMinutes(1)
+            assertFalse(expired)
+            clock.advanceBy(65_000L)
+            timer.reconcileOnResume()
+            assertTrue(expired)
+        }
+
+    @Test
+    fun settingsPrivateExternalMetadataAndStaleOrphanCacheClearedOnStartup() =
+        runTest(StandardTestDispatcher()) {
+            assertFalse(
+                Settings(hideArtwork = false, appLockEnabled = false).isPrivateExternalMetadata,
+            )
+            assertTrue(
+                Settings(hideArtwork = true, appLockEnabled = false).isPrivateExternalMetadata,
+            )
+            assertTrue(
+                Settings(hideArtwork = false, appLockEnabled = true).isPrivateExternalMetadata,
+            )
+
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                // Simulate a stale orphan_offline_cache row left over from a prior process session.
+                env.library.dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w-stale-orphan",
+                            rj = null,
+                            title = "Stale Orphan",
+                            originalTitle = "Stale Orphan",
+                            artist = "",
+                            sourceId = null,
+                            offlineAttachments = false,
+                        ),
+                    ),
+                )
+                env.library.dao.putOrphanOfflineCache(
+                    listOf(OrphanOfflineCacheEntity("w-stale-orphan")),
+                )
+                val count = env.library.visibleWorkCount.first()
+                assertEquals(
+                    "First query after startup must clear stale orphan_offline_cache rows",
+                    0,
+                    count,
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun pooledFsClientNeverRepoolsClosedOrBrokenSession() {
+        var nextId = 0
+        val created = mutableListOf<Int>()
+        val closed = mutableSetOf<Int>()
+        data class FakeKey(override val sourceId: String) : PoolKeyWithSource
+        class FakeSession(val id: Int) : PoolableSession {
+            override val isAlive: Boolean
+                get() = id !in closed
+
+            override fun close() {
+                closed += id
+            }
+        }
+        val pool =
+            PooledFsClient<FakeKey, FakeSession>(
+                protocol = "SMB",
+                threadName = "test-pool",
+                idleTimeoutMs = 60_000L,
+                maxIdlePerSource = 2,
+                report = {},
+                openFile = { session, _ ->
+                    object : RemoteReadHandle {
+                        override val length: Long = 16L
+
+                        override fun read(
+                            buffer: ByteArray,
+                            offset: Long,
+                            bufferOffset: Int,
+                            count: Int,
+                        ): Int {
+                            if (session.id == 1) throw java.io.IOException("reset")
+                            return 4
+                        }
+
+                        override fun close() = Unit
+                    }
+                },
+            )
+        val key = FakeKey("s1")
+        // Open handle with session #1, force read failure where reconnect also fails, then close.
+        var connectCalls = 0
+        val handle =
+            pool.open(key, "a.mp3") {
+                connectCalls++
+                if (connectCalls == 1) {
+                    val id = ++nextId
+                    created += id
+                    FakeSession(id)
+                } else {
+                    throw java.io.IOException("offline")
+                }
+            }
+        try {
+            handle.read(ByteArray(4), 0L, 0, 4)
+            fail("Expected read failure")
+        } catch (_: java.io.IOException) {}
+        handle.close()
+        assertTrue("Broken session #1 must be closed", 1 in closed)
+
+        // Subsequent open must allocate a fresh session #2, never reusing closed session #1.
+        val handle2 =
+            pool.open(key, "a.mp3") {
+                val id = ++nextId
+                created += id
+                FakeSession(id)
+            }
+        assertEquals(4, handle2.read(ByteArray(4), 0L, 0, 4))
+        handle2.close()
+        assertEquals(listOf(1, 2), created)
+        pool.closeIdle()
+    }
 }

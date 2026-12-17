@@ -34,7 +34,11 @@ class AppGraph(val context: Context) {
 
     val database: LibraryDatabase =
         Room.databaseBuilder(context, LibraryDatabase::class.java, "whisp.db")
-            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+            .addMigrations(
+                LibraryDatabase.MIGRATION_1_2,
+                LibraryDatabase.MIGRATION_2_3,
+                LibraryDatabase.MIGRATION_3_4,
+            )
             .build()
 
     val secrets by lazy { SecretStore() }
@@ -120,10 +124,10 @@ class AppGraph(val context: Context) {
     }
 
     val offline: OfflineStore by lazy {
-        OfflineStore(context, library, media, images) { playback.detachTracks(it) }
+        OfflineStore(context, library, media, images) { playbackOrNull()?.detachTracks(it) }
     }
 
-    val playback: PlaybackCoordinator by lazy {
+    private val playbackLazy = lazy {
         PlaybackCoordinator(
             context,
             mainScope,
@@ -135,6 +139,11 @@ class AppGraph(val context: Context) {
         )
     }
 
+    val playback: PlaybackCoordinator by playbackLazy
+
+    fun playbackOrNull(): PlaybackCoordinator? =
+        if (playbackLazy.isInitialized()) playbackLazy.value else null
+
     val sync: LibrarySync by lazy {
         LibrarySync(
             context = context,
@@ -144,7 +153,7 @@ class AppGraph(val context: Context) {
             offline = offline,
             images = images,
             messages = messages,
-            detachTracks = { playback.detachTracks(it) },
+            detachTracks = { playbackOrNull()?.detachTracks(it) },
         )
     }
 

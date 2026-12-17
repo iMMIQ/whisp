@@ -366,6 +366,12 @@ internal class SleepTimerController(
     companion object {
         private const val DOZE_WAKE_MARGIN_MS = 3_000L
 
+        internal fun canScheduleExactAlarms(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 31) return true
+            val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
+            return alarmManager.canScheduleExactAlarms()
+        }
+
         internal fun perceptualFadeFactor(linearFraction: Float): Float {
             val clamped = linearFraction.coerceIn(0f, 1f)
             return clamped * clamped
@@ -470,6 +476,22 @@ internal class SleepTimerController(
         stopAfterTrack = false
         onChanged()
         return true
+    }
+
+    fun reconcileOnResume() {
+        val target = deadlineMs
+        if (target <= 0L || fading || handledByAlarm) return
+        val now = clock.elapsedRealtimeMs()
+        val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
+        val wakeLead = fadeLead + DOZE_WAKE_MARGIN_MS
+        if (target - now <= wakeLead + 2_000L) {
+            timerJob?.cancel()
+            timerJob = null
+            onWakeForDeadline()
+        } else {
+            timerJob?.cancel()
+            scheduleCurrentDeadline()
+        }
     }
 
     private fun scheduleCurrentDeadline() {

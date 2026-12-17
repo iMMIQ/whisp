@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,10 +28,10 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-internal enum class WorkDetailTab(val label: String) {
-    TRACKS("曲目"),
-    DESCRIPTION("介绍"),
-    INFO("资料"),
+internal enum class WorkDetailTab(@param:StringRes val labelRes: Int) {
+    TRACKS(app.whisp.R.string.tab_detail_tracks),
+    DESCRIPTION(app.whisp.R.string.tab_detail_description),
+    INFO(app.whisp.R.string.tab_detail_info),
 }
 
 private fun facetAction(
@@ -78,8 +80,10 @@ internal fun WorkContentTabs(
     select: (WorkDetailTab) -> Unit,
     onRefresh: (() -> Unit)? = null,
 ) {
+    val workTabLabels = WorkDetailTab.entries.map { it to stringResource(it.labelRes) }
+    val workTabOptions = remember(workTabLabels) { workTabLabels }
     WhispTabBar(
-        options = WorkDetailTab.entries.map { it to it.label },
+        options = workTabOptions,
         selected = tab,
         onSelect = select,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -375,11 +379,12 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
         )
         if (click != null) {
             Row(
-                Modifier.clip(RoundedCornerShape(10.dp))
+                Modifier.heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Rose.copy(alpha = 0.12f))
                     .border(0.5.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
                     .clickable(onClick = click)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(

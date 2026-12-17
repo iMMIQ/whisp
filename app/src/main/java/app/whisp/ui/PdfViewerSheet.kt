@@ -10,8 +10,11 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -25,10 +28,14 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -37,6 +44,7 @@ import app.whisp.AppGraph
 import app.whisp.data.AttachmentEntity
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -73,6 +81,8 @@ private val NightInvertMatrix =
         ),
     )
 
+private val NightInvertColorFilter = ColorFilter.colorMatrix(NightInvertMatrix)
+
 private class PdfSession(
     val file: File,
     val descriptor: ParcelFileDescriptor,
@@ -81,6 +91,10 @@ private class PdfSession(
     val pageCount: Int = renderer.pageCount
     private val lock = Mutex()
     @Volatile private var closed = false
+    private val aspectRatios = ConcurrentHashMap<Int, Float>()
+
+    fun cachedWidthOverHeight(index: Int): Float = aspectRatios[index] ?: 0.707f
+
     // Keep GC-managed bitmaps bounded by byte budget (32 MiB) and keyed by (page, width) so
     // orientation changes re-render sharply without excessive native RAM.
     private val cache =
@@ -111,6 +125,10 @@ private class PdfSession(
                         val aspect =
                             if (page.width > 0) page.height.toFloat() / page.width.toFloat()
                             else 1.414f
+                        if (page.width > 0 && page.height > 0) {
+                            aspectRatios[index] =
+                                (page.width.toFloat() / page.height.toFloat()).coerceIn(0.35f, 2.5f)
+                        }
                         val height = (width * aspect).toInt().coerceIn(320, 4096)
                         val bitmap = createBitmap(width, height)
                         Canvas(bitmap).drawColor(AndroidColor.WHITE)
@@ -161,7 +179,14 @@ internal fun PdfViewerDialog(
     var loading by remember(attachment.id) { mutableStateOf(true) }
     var error by remember(attachment.id) { mutableStateOf<String?>(null) }
     var nightInvert by rememberSaveable { mutableStateOf(true) }
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val listState = rememberLazyListState()
+    val effectiveRenderWidthPx =
+        remember(targetWidthPx, zoomScale) {
+            (targetWidthPx * zoomScale.coerceIn(1f, 2f)).toInt().coerceIn(720, 2048)
+        }
 
     LaunchedEffect(attachment.id) {
         loading = true
@@ -211,8 +236,6 @@ internal fun PdfViewerDialog(
         }
     }
 
-    val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
-
     Dialog(
         onDismissRequest = dismiss,
         properties =
@@ -239,12 +262,21 @@ internal fun PdfViewerDialog(
                     )
                     session?.let { active ->
                         if (active.pageCount > 0) {
-                            Text(
-                                "第 ${currentPage.coerceIn(1, active.pageCount)} / ${active.pageCount} 页",
-                                style = MaterialTheme.typography.bodySmall.tnum,
-                                color = Muted,
-                            )
+                            PdfPageCounter(listState, active.pageCount)
                         }
+                    }
+                }
+                if (zoomScale > 1.02f) {
+                    TextButton(
+                        onClick = {
+                            zoomScale = 1f
+                            panX = 0f
+                        },
+                    ) {
+                        Text(
+                            "${(zoomScale * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium.tnum,
+                        )
                     }
                 }
                 IconAction(
@@ -258,7 +290,38 @@ internal fun PdfViewerDialog(
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.weight(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { viewportSize = it }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (zoomScale > 1.05f) {
+                                    zoomScale = 1f
+                                    panX = 0f
+                                } else {
+                                    zoomScale = 2.0f
+                                    panX = 0f
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextZoom = (zoomScale * zoom).coerceIn(1f, 3f)
+                            zoomScale = nextZoom
+                            if (nextZoom <= 1.02f) {
+                                panX = 0f
+                            } else {
+                                val maxPanX =
+                                    ((viewportSize.width * (nextZoom - 1f)) / 2f).coerceAtLeast(0f)
+                                panX = (panX + pan.x).coerceIn(-maxPanX, maxPanX)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
                 when {
                     loading ->
                         Column(
@@ -286,16 +349,25 @@ internal fun PdfViewerDialog(
                         } else {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier =
+                                    Modifier.fillMaxSize().graphicsLayer {
+                                        scaleX = zoomScale
+                                        scaleY = zoomScale
+                                        translationX = panX
+                                    },
                                 contentPadding =
                                     PaddingValues(horizontal = 12.dp, vertical = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(active.pageCount, key = { it }) { pageIndex ->
+                                items(
+                                    active.pageCount,
+                                    key = { it },
+                                    contentType = { "pdf-page" },
+                                ) { pageIndex ->
                                     PdfPageCard(
                                         session = active,
                                         pageIndex = pageIndex,
-                                        targetWidthPx = targetWidthPx,
+                                        targetWidthPx = effectiveRenderWidthPx,
                                         nightInvert = nightInvert,
                                     )
                                 }
@@ -306,6 +378,17 @@ internal fun PdfViewerDialog(
             }
         }
     }
+}
+
+@Composable
+private fun PdfPageCounter(listState: LazyListState, pageCount: Int) {
+    val currentPage by
+        remember(listState) { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
+    Text(
+        "第 ${currentPage.coerceIn(1, pageCount)} / $pageCount 页",
+        style = MaterialTheme.typography.bodySmall.tnum,
+        color = Muted,
+    )
 }
 
 @Composable
@@ -320,6 +403,7 @@ private fun PdfPageCard(
         bitmap = session.renderPage(pageIndex, targetWidthPx)
     }
     val shape = RoundedCornerShape(12.dp)
+    val cachedAspect = session.cachedWidthOverHeight(pageIndex)
     Box(
         Modifier.fillMaxWidth()
             .clip(shape)
@@ -331,16 +415,19 @@ private fun PdfPageCard(
         if (current != null) {
             val aspect =
                 if (current.height > 0) current.width.toFloat() / current.height.toFloat()
-                else 0.707f
+                else cachedAspect
             Image(
                 bitmap = current,
                 contentDescription = "第 ${pageIndex + 1} 页",
                 contentScale = ContentScale.FillWidth,
-                colorFilter = if (nightInvert) ColorFilter.colorMatrix(NightInvertMatrix) else null,
+                colorFilter = if (nightInvert) NightInvertColorFilter else null,
                 modifier = Modifier.fillMaxWidth().aspectRatio(aspect.coerceIn(0.35f, 2.5f)),
             )
         } else {
-            Box(Modifier.fillMaxWidth().height(360.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(cachedAspect),
+                contentAlignment = Alignment.Center,
+            ) {
                 CircularProgressIndicator(Modifier.size(24.dp), color = Rose, strokeWidth = 2.dp)
             }
         }

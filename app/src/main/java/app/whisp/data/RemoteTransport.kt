@@ -14,6 +14,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -26,6 +27,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -33,6 +35,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -100,7 +103,7 @@ internal class DirectWindowReader(
     private val nativeReadDirect: (Long, Long, Long, ByteBuffer, Int, Int) -> Int,
     private val nativeCloseFile: (Long, Long) -> Unit,
 ) : RemoteReadHandle {
-    private val window: ByteBuffer = ByteBuffer.allocateDirect(WINDOW_SIZE)
+    private var window: ByteBuffer? = null
     private var windowStart = -1L
     private var windowAvailable = 0
 
@@ -116,15 +119,17 @@ internal class DirectWindowReader(
             if (count == 0) return@synchronized 0
             if (offset >= length) return@synchronized -1
             val maxReadable = minOf(count.toLong(), length - offset).toInt()
+            val cached = window
             if (
-                windowAvailable > 0 &&
+                cached != null &&
+                    windowAvailable > 0 &&
                     offset >= windowStart &&
                     offset - windowStart < windowAvailable
             ) {
                 val cachedOffset = (offset - windowStart).toInt()
                 val copied = minOf(maxReadable, windowAvailable - cachedOffset)
-                window.position(cachedOffset)
-                window.get(buffer, bufferOffset, copied)
+                cached.position(cachedOffset)
+                cached.get(buffer, bufferOffset, copied)
                 return@synchronized copied
             }
             if (maxReadable >= WINDOW_SIZE) {
@@ -142,18 +147,25 @@ internal class DirectWindowReader(
                 return@synchronized n
             }
             val fetchSize = minOf(WINDOW_SIZE.toLong(), length - offset).toInt()
-            val n = nativeReadDirect(currentConnection(), file, offset, window, 0, fetchSize)
+            val targetWindow =
+                cached?.takeIf { it.capacity() >= fetchSize }
+                    ?: ByteBuffer.allocateDirect(
+                            minOf(WINDOW_SIZE.toLong(), length).toInt().coerceAtLeast(fetchSize),
+                        )
+                        .also { window = it }
+            val n = nativeReadDirect(currentConnection(), file, offset, targetWindow, 0, fetchSize)
             if (n <= 0) throw IOException("${protocolPrefix}文件已改变，请重新扫描")
             windowStart = offset
             windowAvailable = n
             val copied = minOf(maxReadable, n)
-            window.position(0)
-            window.get(buffer, bufferOffset, copied)
+            targetWindow.position(0)
+            targetWindow.get(buffer, bufferOffset, copied)
             copied
         }
 
     override fun close() =
         synchronized(sessionLock) {
+            window = null
             windowStart = -1L
             windowAvailable = 0
             val handle = file
@@ -171,6 +183,19 @@ internal class DirectWindowReader(
 internal interface PoolKeyWithSource {
     val sourceId: String
 }
+
+internal interface PoolableSession : Closeable {
+    val isAlive: Boolean
+        get() = true
+}
+
+internal fun <T> runBlockingIoInterruptible(block: suspend CoroutineScope.() -> T): T =
+    try {
+        runBlocking(Dispatchers.IO, block)
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw InterruptedIOException("操作已取消").apply { initCause(e) }
+    }
 
 /**
  * Shared idle-session pool, 4-worker concurrent directory walker, and reconnect-on-reset handle
@@ -215,7 +240,8 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
     }
 
     private fun release(key: K, session: S, generation: Long, broken: Boolean) {
-        if (idleTimeoutMs <= 0L || broken) {
+        val alive = if (session is PoolableSession) session.isAlive else true
+        if (idleTimeoutMs <= 0L || broken || !alive) {
             runCatching { session.close() }
             return
         }
@@ -373,6 +399,8 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
             @Volatile private var broken = false
             @Volatile private var closed = false
 
+            private var activeReads = 0
+
             override val length: Long
                 get() = expectedLength
 
@@ -380,21 +408,20 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 val activeReader =
                     synchronized(handleLock) {
                         if (closed) throw IOException("连接已关闭")
+                        activeReads++
                         currentReader
                     }
                 try {
                     return activeReader.read(buffer, offset, bufferOffset, count)
                 } catch (firstError: Exception) {
                     if (closed || Thread.currentThread().isInterrupted) {
-                        broken = true
+                        synchronized(handleLock) { broken = true }
                         throw firstError
                     }
                     val (oldSession, oldReader) =
                         synchronized(handleLock) {
-                            if (closed) {
-                                broken = true
-                                throw firstError
-                            }
+                            broken = true
+                            if (closed) throw firstError
                             currentSession to currentReader
                         }
                     runCatching { oldReader.close() }
@@ -404,7 +431,6 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                         try {
                             connect()
                         } catch (_: Exception) {
-                            broken = true
                             throw firstError
                         }
                     if (closed) {
@@ -416,9 +442,13 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             openFile(freshSession, relativePath)
                         } catch (openError: Exception) {
                             runCatching { freshSession.close() }
-                            broken = true
                             throw openError
                         }
+                    if (freshReader.length != expectedLength) {
+                        runCatching { freshReader.close() }
+                        runCatching { freshSession.close() }
+                        throw IOException("$protocol：文件已改变，请重新扫描")
+                    }
                     val installed =
                         synchronized(handleLock) {
                             if (closed) {
@@ -427,6 +457,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                                 currentSession = freshSession
                                 currentGeneration = freshGen
                                 currentReader = freshReader
+                                broken = false
                                 true
                             }
                         }
@@ -435,16 +466,14 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                         runCatching { freshSession.close() }
                         throw firstError
                     }
-                    if (freshReader.length != expectedLength) {
-                        broken = true
-                        throw IOException("$protocol：文件已改变，请重新扫描")
-                    }
                     return try {
                         freshReader.read(buffer, offset, bufferOffset, count)
                     } catch (retryError: Exception) {
-                        broken = true
+                        synchronized(handleLock) { broken = true }
                         throw retryError
                     }
+                } finally {
+                    synchronized(handleLock) { activeReads-- }
                 }
             }
 
@@ -453,6 +482,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                     synchronized(handleLock) {
                         if (closed) return
                         closed = true
+                        if (activeReads > 0) broken = true
                         Quad(currentSession, currentReader, currentGeneration, broken)
                     }
                 var failed = isBroken
@@ -611,6 +641,10 @@ class RemoteFileDataSource(
             started = true
             transferStarted(dataSpec)
             return remaining
+        } catch (e: InterruptedException) {
+            close()
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("操作已取消").apply { initCause(e) }
         } catch (e: Exception) {
             close()
             throw if (e is IOException) e else IOException(e)

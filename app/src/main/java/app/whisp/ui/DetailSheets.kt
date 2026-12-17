@@ -5,14 +5,18 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.offline.Download
 import app.whisp.AppGraph
 import app.whisp.data.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 internal fun DetailDownloadSectionPickerSheet(
@@ -212,7 +216,6 @@ internal fun DetailSheetsHost(
     inLibrary: Boolean,
     sections: List<TrackSection>,
     downloadSummary: WorkDownloadSummary,
-    allDownloads: Map<String, Download>,
     downloadSectionPicker: Boolean,
     onDismissDownloadSectionPicker: () -> Unit,
     trackMenuTarget: TrackEntity?,
@@ -258,9 +261,16 @@ internal fun DetailSheetsHost(
         )
     }
     trackMenuTarget?.let { targetTrack ->
+        val isTrackOffline by
+            remember(targetTrack.id) {
+                    graph.media.completedDownloads
+                        .map { targetTrack.id in it }
+                        .distinctUntilChanged()
+                }
+                .collectAsStateWithLifecycle(initialValue = false)
         DetailTrackMenuSheet(
             targetTrack = targetTrack,
-            isTrackOffline = allDownloads[targetTrack.id]?.state == Download.STATE_COMPLETED,
+            isTrackOffline = isTrackOffline,
             onPlayNext = {
                 graph.playback.appendToQueue(detail.work, listOf(targetTrack), playNext = true)
             },

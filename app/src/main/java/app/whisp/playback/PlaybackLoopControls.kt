@@ -23,11 +23,9 @@ internal class PlaybackLoopControls(
     private val messages: MutableSharedFlow<String>,
     private val coordinator: PlaybackCoordinator,
 ) {
-    fun startSleepTimerFromSystem(minutes: Int) {
-        scope.launch {
-            runCatching { coordinator.ensurePlayer() }
-            coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
-        }
+    fun startSleepTimerFromSystem(minutes: Int): kotlinx.coroutines.Job = scope.launch {
+        runCatching { coordinator.ensurePlayer() }
+        coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
     }
 
     fun quickBookmarkCurrent() {

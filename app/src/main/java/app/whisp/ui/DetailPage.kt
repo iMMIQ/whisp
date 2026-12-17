@@ -161,7 +161,6 @@ internal fun WorkDetailScreen(
     var trackMenuTarget by remember { mutableStateOf<TrackEntity?>(null) }
     var playlistAddTarget by remember { mutableStateOf<PlaylistAddRequest?>(null) }
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    val allDownloads by graph.media.downloads.collectAsStateWithLifecycle()
 
     val asmrSourceForReview =
         remember(target, detail.work.sourceId, sourceList) {
@@ -250,25 +249,38 @@ internal fun WorkDetailScreen(
     val remembered by
         remember(detail.work.id) { graph.library.observeProgress(detail.work.id) }
             .collectAsStateWithLifecycle(initialValue = null)
-    val downloadSummary =
-        remember(detail.work.offlineAttachments, detail.tracks, allDownloads) {
-            val trackStates = detail.tracks.mapNotNull { allDownloads[it.id] }
-            val complete =
-                detail.work.offlineAttachments &&
-                    detail.tracks.isNotEmpty() &&
-                    detail.tracks.all { allDownloads[it.id]?.state == Download.STATE_COMPLETED }
-            val active = trackStates.any {
-                it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED
+    val downloadSummary by
+        remember(detail.work.id, detail.work.offlineAttachments, detail.tracks) {
+                graph.media.downloads
+                    .map { allDownloads ->
+                        val trackStates = detail.tracks.mapNotNull { allDownloads[it.id] }
+                        val complete =
+                            detail.work.offlineAttachments &&
+                                detail.tracks.isNotEmpty() &&
+                                detail.tracks.all {
+                                    allDownloads[it.id]?.state == Download.STATE_COMPLETED
+                                }
+                        val active = trackStates.any {
+                            it.state == Download.STATE_DOWNLOADING ||
+                                it.state == Download.STATE_QUEUED
+                        }
+                        val paused =
+                            !complete &&
+                                !active &&
+                                trackStates.any { it.state == Download.STATE_STOPPED }
+                        val pct =
+                            if (detail.tracks.isEmpty()) 0f
+                            else
+                                trackStates
+                                    .map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }
+                                    .sum() / (detail.tracks.size * 100f)
+                        WorkDownloadSummary(complete, active, paused, pct.coerceIn(0f, 1f))
+                    }
+                    .distinctUntilChanged()
             }
-            val paused =
-                !complete && !active && trackStates.any { it.state == Download.STATE_STOPPED }
-            val pct =
-                if (detail.tracks.isEmpty()) 0f
-                else
-                    trackStates.map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }.sum() /
-                        (detail.tracks.size * 100f)
-            WorkDownloadSummary(complete, active, paused, pct.coerceIn(0f, 1f))
-        }
+            .collectAsStateWithLifecycle(
+                initialValue = WorkDownloadSummary(false, false, false, 0f),
+            )
 
     val sections =
         remember(detail.tracks, settings.editionPreference) {
@@ -367,12 +379,6 @@ internal fun WorkDetailScreen(
                     listState.firstVisibleItemScrollOffset > collapseThresholdPx
             }
         }
-    val stickyClearance by
-        animateDpAsState(
-            targetValue = if (headerCollapsed) 52.dp else 0.dp,
-            animationSpec = tween(if (reduced) 0 else 160),
-            label = "sticky-clearance",
-        )
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -381,7 +387,7 @@ internal fun WorkDetailScreen(
                 Modifier.fillMaxSize()
                     .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
         ) {
-            item(key = "detail-header") {
+            item(key = "detail-header", contentType = "header") {
                 DetailHeader(
                     detail = detail,
                     target = target,
@@ -431,7 +437,13 @@ internal fun WorkDetailScreen(
                     filter = filter,
                 )
             }
-            stickyHeader(key = "detail-tabs") {
+            stickyHeader(key = "detail-tabs", contentType = "tabs") {
+                val stickyClearance by
+                    animateDpAsState(
+                        targetValue = if (headerCollapsed) 52.dp else 0.dp,
+                        animationSpec = tween(if (reduced) 0 else 160),
+                        label = "sticky-clearance",
+                    )
                 Column(
                     Modifier.fillMaxWidth()
                         .background(bg)
@@ -567,7 +579,6 @@ internal fun WorkDetailScreen(
         inLibrary = inLibrary,
         sections = sections,
         downloadSummary = downloadSummary,
-        allDownloads = allDownloads,
         downloadSectionPicker = downloadSectionPicker,
         onDismissDownloadSectionPicker = { downloadSectionPicker = false },
         trackMenuTarget = trackMenuTarget,

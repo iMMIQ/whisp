@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -156,7 +157,11 @@ internal fun AsmrOnePage(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, "返回来源", action = back)
+            IconAction(
+                WhispIcons.AutoMirrored.Outlined.ArrowBack,
+                stringResource(app.whisp.R.string.action_back_sources),
+                action = back,
+            )
             Column(
                 Modifier.weight(1f)
                     .padding(start = 4.dp)

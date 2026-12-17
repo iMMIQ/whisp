@@ -355,18 +355,18 @@ internal class PlaybackQueueLauncher(
     }
 
     fun playExternalUri(uri: Uri, mimeType: String? = null) {
-        if (isDisallowedPrivateFileUri(uri)) {
-            coordinator.reportError("拒绝访问应用私有目录文件")
-            return
-        }
         if (coordinator.guardSpeakerPlayback { playExternalUri(uri, mimeType) }) return
         launchOpen("无法打开外部媒体文件") {
+            if (withContext(ioDispatcher) { isDisallowedPrivateFileUri(uri) }) {
+                coordinator.reportError("拒绝访问应用私有目录文件")
+                return@launchOpen
+            }
             val displayName =
                 withContext(ioDispatcher) { resolveDisplayName(uri) }
                     ?: uri.lastPathSegment
                     ?: "外部媒体"
             val player = coordinator.ensurePlayer()
-            val hide = settings.settingsUpdates.first().hideArtwork
+            val hide = settings.settingsUpdates.first().isPrivateExternalMetadata
             val extras = Bundle().apply { putString("externalTitle", displayName) }
             val metadata =
                 MediaMetadata.Builder()
@@ -388,13 +388,26 @@ internal class PlaybackQueueLauncher(
     }
 
     private fun isDisallowedPrivateFileUri(uri: Uri): Boolean {
-        if (!uri.scheme.equals("file", ignoreCase = true)) return false
+        val scheme = uri.scheme?.lowercase() ?: return true
+        if (scheme == "content") {
+            val authority = uri.authority?.lowercase().orEmpty()
+            return authority == "${context.packageName.lowercase()}.diagnostics"
+        }
+        if (scheme != "file") return false
         val path = uri.path ?: return true
         return runCatching {
                 val target = java.io.File(path).canonicalFile
-                val privateRoot = context.dataDir.canonicalFile
-                target == privateRoot ||
-                    target.path.startsWith(privateRoot.path + java.io.File.separator)
+                val roots =
+                    listOfNotNull(
+                        context.dataDir.canonicalFile,
+                        runCatching {
+                            context.createDeviceProtectedStorageContext().dataDir.canonicalFile
+                        }
+                            .getOrNull(),
+                    )
+                roots.any { root ->
+                    target == root || target.path.startsWith(root.path + java.io.File.separator)
+                }
             }
             .getOrDefault(true)
     }
@@ -468,7 +481,7 @@ internal class PlaybackQueueLauncher(
         entries: List<Pair<TrackEntity, WorkEntity>>,
     ): List<MediaItem> {
         if (entries.isEmpty()) return emptyList()
-        val hide = settings.settingsUpdates.first().hideArtwork
+        val hide = settings.settingsUpdates.first().isPrivateExternalMetadata
         val artworkByCover =
             if (hide) emptyMap()
             else

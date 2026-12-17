@@ -118,6 +118,7 @@ internal class ProgressWriter(
                         pending.putIfAbsent(progress.workId, progress)
                     } else {
                         failures.remove(progress.workId)
+                        if (latest?.workId == progress.workId) latest = null
                     }
                 }
             }

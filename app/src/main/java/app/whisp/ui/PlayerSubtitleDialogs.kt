@@ -131,6 +131,8 @@ internal fun LiveSubtitleTuneOverlay(
             TextButton(onClick = onClose) { Text("完成", fontWeight = FontWeight.SemiBold) }
         }
         SubtitleOffsetStepper(trackOffsetMs, onTrackOffsetChange, label = "本曲偏移")
+        var previewSubSize by
+            remember(settings.subtitleSize) { mutableIntStateOf(settings.subtitleSize) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "字号",
@@ -139,12 +141,17 @@ internal fun LiveSubtitleTuneOverlay(
                 modifier = Modifier.width(44.dp),
             )
             Box(Modifier.weight(1f)) {
-                SyncedSlider(settings.subtitleSize.toFloat(), 16f..30f, steps = 13) { value ->
+                SyncedSlider(
+                    value = settings.subtitleSize.toFloat(),
+                    range = 16f..30f,
+                    steps = 13,
+                    onPreview = { previewSubSize = it.roundToInt() },
+                ) { value ->
                     onUpdateSettings { it.copy(subtitleSize = value.roundToInt()) }
                 }
             }
             Text(
-                "${settings.subtitleSize}sp",
+                "${previewSubSize}sp",
                 style = MaterialTheme.typography.labelMedium.tnum,
                 color = Rose,
                 modifier = Modifier.padding(start = 8.dp),

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="whisp_cream">#FFF9EDF3</color>
+    <color name="whisp_muted">#FFBBA9C5</color>
+    <color name="whisp_rose">#FFEE9EBE</color>
+    <color name="whisp_widget_bg">#E617101F</color>
+    <color name="whisp_widget_stroke">#33F9EDF3</color>
+    <color name="whisp_widget_pill_bg">#33EE9EBE</color>
+    <color name="whisp_widget_pill_stroke">#55EE9EBE</color>
+</resources>

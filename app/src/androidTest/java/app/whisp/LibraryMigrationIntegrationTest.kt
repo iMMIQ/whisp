@@ -57,19 +57,24 @@ class LibraryMigrationIntegrationTest {
         migrationHelper
             .runMigrationsAndValidate(
                 name,
-                3,
+                4,
                 true,
                 LibraryDatabase.MIGRATION_1_2,
                 LibraryDatabase.MIGRATION_2_3,
+                LibraryDatabase.MIGRATION_3_4,
             )
             .close()
         val database =
             Room.databaseBuilder(context, LibraryDatabase::class.java, name)
-                .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+                .addMigrations(
+                    LibraryDatabase.MIGRATION_1_2,
+                    LibraryDatabase.MIGRATION_2_3,
+                    LibraryDatabase.MIGRATION_3_4,
+                )
                 .build()
         try {
             val dao = database.library()
-            assertEquals(3, database.openHelper.readableDatabase.version)
+            assertEquals(4, database.openHelper.readableDatabase.version)
             assertEquals("Whisper Demo", dao.work("w1")?.title)
             assertEquals(listOf("w1"), dao.searchWorkIdsFts("whisper*"))
             dao.upsertTrackPosition("t1", 10_000L, 123L)

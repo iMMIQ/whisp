@@ -5,10 +5,10 @@ plugins {
 
 android {
     namespace = "app.whisp.benchmark"
-    compileSdk = 37
+    compileSdk = libs.versions.compileSdk.get().toInt()
     targetProjectPath = ":app"
     defaultConfig {
-        minSdk = 28
+        minSdk = libs.versions.minSdk.get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

@@ -159,9 +159,13 @@ internal class LibraryWorkMerger(
     }
 
     fun removeObsoleteDownloads(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val existingDownloads = if (ids.size > 1) media.snapshotAllDownloadIds() else null
         for (id in ids) {
-            if (media.downloadManager.downloadIndex.getDownload(id) != null)
-                offline.removeTrackDownload(id)
+            val hasDownload =
+                if (existingDownloads != null) id in existingDownloads
+                else media.downloadManager.downloadIndex.getDownload(id) != null
+            if (hasDownload) offline.removeTrackDownload(id)
             media.streamingCache.removeResource(id)
         }
     }

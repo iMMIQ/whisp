@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 [versions]
+compileSdk = "37"
+targetSdk = "36"
+minSdk = "28"
+ndk = "30.0.16248370"
+cmake = "3.31.6"
 agp = "9.4.1"
 kotlin = "2.4.21"
 ksp = "2.3.12"

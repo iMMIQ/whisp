@@ -28,6 +28,8 @@ import app.whisp.DlsiteLoginActivity
 import app.whisp.R
 import app.whisp.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -43,7 +45,9 @@ internal fun SourcesPage(
 ) {
     val sources by graph.library.sourceList.collectAsStateWithLifecycle()
     val busy by graph.sync.busy.collectAsStateWithLifecycle()
-    val downloads by graph.media.downloads.collectAsStateWithLifecycle()
+    val downloadKeys by
+        remember(graph) { graph.media.downloads.map { it.keys }.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(initialValue = emptySet())
     val workCountsBySource by graph.library.workCountsBySource.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -92,7 +96,6 @@ internal fun SourcesPage(
             }
         }
 
-    val downloadKeys = remember(downloads) { downloads.keys }
     val offlineBundle by
         produceState(
             Pair(emptyMap<String, List<String>>(), emptyList<WorkEntity>()),
@@ -123,9 +126,14 @@ internal fun SourcesPage(
     val trackIdsByWork = offlineBundle.first
     val offlineWorks = offlineBundle.second
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            Modifier.widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -146,12 +154,12 @@ internal fun SourcesPage(
             }
         }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(sources, key = { it.id }) { source ->
+            items(sources, key = { it.id }, contentType = { "source" }) { source ->
                 val count = workCountsBySource[source.id] ?: 0
                 WhispCardRow(
                     padding = PaddingValues(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
@@ -247,13 +255,13 @@ internal fun SourcesPage(
                         FilledTonalButton(onClick = { adding = true }) {
                             Icon(WhispIcons.Outlined.CreateNewFolder, null)
                             Spacer(Modifier.width(10.dp))
-                            Text("添加作品")
+                            Text(stringResource(R.string.action_add_works))
                         }
                     }
                 }
             }
             if (offlineWorks.isNotEmpty()) {
-                item {
+                item(key = "offline-header", contentType = "header") {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -283,84 +291,16 @@ internal fun SourcesPage(
                     }
                 }
             }
-            items(offlineWorks, key = { it.id }) { work ->
+            items(offlineWorks, key = { it.id }, contentType = { "offline-work" }) { work ->
                 val trackIds = trackIdsByWork[work.id].orEmpty()
-                val states = trackIds.mapNotNull { downloads[it] }
-                val complete =
-                    work.offlineAttachments &&
-                        trackIds.all { downloads[it]?.state == Download.STATE_COMPLETED }
-                val failed = states.any { it.state == Download.STATE_FAILED }
-                val active = states.any {
-                    it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED
-                }
-                val paused =
-                    !complete && !active && states.any { it.state == Download.STATE_STOPPED }
-                val percentage =
-                    states.map { it.percentDownloaded.takeIf { value -> value >= 0 } ?: 0f }.sum() /
-                        trackIds.size.coerceAtLeast(1)
-                WhispCard(
-                    radius = 18.dp,
-                    padding = PaddingValues(12.dp),
-                    spacing = 0.dp,
-                    onClick = { openWork(work.id) },
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Artwork(
-                            image = work.coverId?.let { WhispImage.Asset(it) },
-                            description = null,
-                            modifier =
-                                Modifier.size(width = 50.dp, height = 40.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                        )
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(
-                                shortTitle(work.title).ifBlank { work.title },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Cream,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                when {
-                                    complete -> "已离线保存"
-                                    failed -> "下载失败"
-                                    paused -> "已暂停 · ${percentage.toInt()}%"
-                                    else -> "下载中 · ${percentage.toInt()}%"
-                                },
-                                style = MaterialTheme.typography.bodySmall.tnum,
-                                color =
-                                    when {
-                                        failed -> MaterialTheme.colorScheme.error
-                                        complete -> Rose.copy(alpha = 0.85f)
-                                        else -> Muted
-                                    },
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                        IconAction(
-                            if (complete) WhispIcons.Outlined.DeleteOutline
-                            else WhispIcons.Outlined.Refresh,
-                            if (complete) "移除离线副本" else "重试下载",
-                            Muted,
-                            haptic = HapticKind.Tick,
-                        ) {
-                            if (complete) confirmingRemoveOffline = work
-                            else runAction { graph.offline.downloadWork(work.id) }
-                        }
-                    }
-                    if (!complete) {
-                        LinearProgressIndicator(
-                            progress = { (percentage / 100).coerceIn(0f, 1f) },
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .padding(top = 10.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
-                            color = if (failed) MaterialTheme.colorScheme.error else Rose,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        )
-                    }
-                }
+                OfflineWorkRow(
+                    graph = graph,
+                    work = work,
+                    trackIds = trackIds,
+                    openWork = openWork,
+                    onRemove = { confirmingRemoveOffline = work },
+                    onRetry = { runAction { graph.offline.downloadWork(work.id) } },
+                )
             }
         }
     }
@@ -453,6 +393,112 @@ internal fun SourcesPage(
                     asmrSheetOpen = false
                     editingAsmrSourceId = null
                 },
+            )
+        }
+    }
+}
+
+private data class OfflineWorkUiState(
+    val complete: Boolean = false,
+    val failed: Boolean = false,
+    val paused: Boolean = false,
+    val percentage: Int = 0,
+)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun OfflineWorkRow(
+    graph: AppGraph,
+    work: WorkEntity,
+    trackIds: List<String>,
+    openWork: (String) -> Unit,
+    onRemove: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val uiState by
+        remember(work.id, work.offlineAttachments, trackIds) {
+                graph.media.downloads
+                    .map { downloads ->
+                        val states = trackIds.mapNotNull { downloads[it] }
+                        val complete =
+                            work.offlineAttachments &&
+                                trackIds.all { downloads[it]?.state == Download.STATE_COMPLETED }
+                        val failed = states.any { it.state == Download.STATE_FAILED }
+                        val active = states.any {
+                            it.state == Download.STATE_DOWNLOADING ||
+                                it.state == Download.STATE_QUEUED
+                        }
+                        val paused =
+                            !complete &&
+                                !active &&
+                                states.any { it.state == Download.STATE_STOPPED }
+                        val pct =
+                            states.map { it.percentDownloaded.takeIf { v -> v >= 0 } ?: 0f }.sum() /
+                                trackIds.size.coerceAtLeast(1)
+                        OfflineWorkUiState(complete, failed, paused, pct.toInt().coerceIn(0, 100))
+                    }
+                    .distinctUntilChanged()
+            }
+            .collectAsStateWithLifecycle(initialValue = OfflineWorkUiState())
+
+    WhispCard(
+        radius = 18.dp,
+        padding = PaddingValues(12.dp),
+        spacing = 0.dp,
+        onClick = { openWork(work.id) },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Artwork(
+                image = work.coverId?.let { WhispImage.Asset(it) },
+                description = null,
+                modifier =
+                    Modifier.size(width = 50.dp, height = 40.dp).clip(RoundedCornerShape(10.dp)),
+            )
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(
+                    shortTitle(work.title).ifBlank { work.title },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Cream,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when {
+                        uiState.complete -> "已离线保存"
+                        uiState.failed -> "下载失败"
+                        uiState.paused -> "已暂停 · ${uiState.percentage}%"
+                        else -> "下载中 · ${uiState.percentage}%"
+                    },
+                    style = MaterialTheme.typography.bodySmall.tnum,
+                    color =
+                        when {
+                            uiState.failed -> MaterialTheme.colorScheme.error
+                            uiState.complete -> Rose.copy(alpha = 0.85f)
+                            else -> Muted
+                        },
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            IconAction(
+                if (uiState.complete) WhispIcons.Outlined.DeleteOutline
+                else WhispIcons.Outlined.Refresh,
+                if (uiState.complete) "移除离线副本" else "重试下载",
+                Muted,
+                haptic = HapticKind.Tick,
+            ) {
+                if (uiState.complete) onRemove() else onRetry()
+            }
+        }
+        if (!uiState.complete) {
+            LinearProgressIndicator(
+                progress = { (uiState.percentage / 100f).coerceIn(0f, 1f) },
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                color = if (uiState.failed) MaterialTheme.colorScheme.error else Rose,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
     }

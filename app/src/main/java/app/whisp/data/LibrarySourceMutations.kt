@@ -40,6 +40,7 @@ internal class LibrarySourceMutations(
             sources.dav.list(normalized.toHttpUrlOrNull()!!, source, password)
         }
         dao.putSource(source)
+        sources.secrets.evict(id)
         return id
     }
 
@@ -65,6 +66,8 @@ internal class LibrarySourceMutations(
             )
         withContext(Dispatchers.IO) { sources.smb.check(source, password) }
         dao.putSource(source)
+        sources.secrets.evict(id)
+        sources.smb.evict(id)
         return id
     }
 

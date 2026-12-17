@@ -2,12 +2,16 @@
 package app.whisp.playback
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.content.Intent
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.*
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Scheduler
+import app.whisp.MainActivity
 import app.whisp.R
 import app.whisp.WhispApp
+import app.whisp.system.ExternalIntentParser
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class OfflineService :
@@ -27,6 +31,17 @@ class OfflineService :
 
     override fun getScheduler(): Scheduler = PlatformScheduler(this, 1701)
 
+    private val contentIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            1702,
+            Intent(this, MainActivity::class.java)
+                .setAction(ExternalIntentParser.ACTION_OPEN_STORAGE)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
     override fun getForegroundNotification(
         downloads: MutableList<Download>,
         notMetRequirements: Int,
@@ -34,7 +49,7 @@ class OfflineService :
         notificationHelper.buildProgressNotification(
             this,
             R.drawable.ic_whisp,
-            null,
+            contentIntent,
             "离线保存",
             downloads,
             notMetRequirements,

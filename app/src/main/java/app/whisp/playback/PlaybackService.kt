@@ -39,7 +39,18 @@ class PlaybackService : MediaLibraryService() {
     private val graph
         get() = (application as WhispApp).graph
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope =
+        CoroutineScope(
+            SupervisorJob() +
+                Dispatchers.Main.immediate +
+                CoroutineExceptionHandler { _, throwable ->
+                    android.util.Log.e(
+                        "PlaybackService",
+                        "Uncaught playback coroutine error: ${throwable.javaClass.simpleName}",
+                        throwable,
+                    )
+                },
+        )
     private lateinit var player: ExoPlayer
     private lateinit var runtime: PlaybackRuntime
     private lateinit var shakeDetector: SleepShakeDetector
@@ -137,6 +148,9 @@ class PlaybackService : MediaLibraryService() {
                         graph.sources.smb.closeIdle()
                         graph.sources.nfs.closeIdle()
                     }
+                    if (graph.playback.releaseControllerIfIdle(requireNoActiveUi = true)) {
+                        stopSelf()
+                    }
                 },
                 onMessage = { graph.messages.tryEmit(it) },
                 alarmContext = this,
@@ -167,10 +181,11 @@ class PlaybackService : MediaLibraryService() {
 
     private fun refreshSystemSurfaces() {
         surfaceRefreshJob?.cancel()
+        val appContext = applicationContext
         surfaceRefreshJob = scope.launch {
             kotlinx.coroutines.delay(250L)
-            WhispWidgetProvider.requestUpdate(this@PlaybackService)
-            graph.scope.launch { WhispShortcuts.refresh(this@PlaybackService, graph) }
+            WhispWidgetProvider.requestUpdate(appContext)
+            graph.scope.launch { WhispShortcuts.refresh(appContext, graph) }
         }
     }
 
@@ -179,6 +194,9 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (::runtime.isInitialized) runtime.saveProgress(immediate = true)
+        if (::player.isInitialized && !player.playWhenReady && !player.isPlaying) {
+            graph.playback.releaseControllerIfIdle(requireNoActiveUi = false)
+        }
         super.onTaskRemoved(rootIntent)
     }
 

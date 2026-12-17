@@ -13,9 +13,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.Credentials
@@ -91,29 +89,31 @@ class SourceRegistry(
         require(source.kindType == SourceKind.DLSITE) { "来源类型不匹配" }
         if (source.secret.isBlank()) throw DlsiteLoginRequired()
         lateinit var session: DlsiteSession
+        var persistJob: kotlinx.coroutines.Job? = null
         session =
-            DlsiteSession(secrets.decryptCached(source)) {
-                scope.launch {
-                    dlsiteCookieWrites.withLock {
-                        dao.source(sourceId)
-                            ?.takeIf {
-                                it.kindType == SourceKind.DLSITE &&
-                                    dlsiteClients[sourceId]?.session === session
-                            }
-                            ?.let {
-                                runCatching {
-                                    dao.updateSourceSecret(
-                                        it.id,
-                                        secrets.encrypt(session.encode()),
-                                    )
+            DlsiteSession(secrets.decryptCached(source)) { snapshot ->
+                synchronized(dlsiteCookieWrites) {
+                    persistJob?.cancel()
+                    persistJob = scope.launch {
+                        kotlinx.coroutines.delay(300L)
+                        dlsiteCookieWrites.withLock {
+                            dao.source(sourceId)
+                                ?.takeIf {
+                                    it.kindType == SourceKind.DLSITE &&
+                                        dlsiteClients[sourceId]?.session === session
                                 }
-                                    .onFailure { err ->
-                                        Log.w(
-                                            "WhispDlsite",
-                                            "Cookie persist deferred: ${err.javaClass.simpleName}",
-                                        )
+                                ?.let {
+                                    runCatching {
+                                        dao.updateSourceSecret(it.id, secrets.encrypt(snapshot))
                                     }
-                            }
+                                        .onFailure { err ->
+                                            Log.w(
+                                                "WhispDlsite",
+                                                "Cookie persist deferred: ${err.javaClass.simpleName}",
+                                            )
+                                        }
+                                }
+                        }
                     }
                 }
             }
@@ -188,7 +188,7 @@ class SourceRegistry(
     fun headersFor(uri: String, knownSources: List<SourceEntity>): Map<String, String> {
         val url = uri.toHttpUrlOrNull() ?: return emptyMap()
         if (isDlsiteHost(url.host)) return mapOf("Referer" to "https://www.dlsite.com/")
-        val sources = knownSources.ifEmpty { runBlocking(Dispatchers.IO) { dao.sources() } }
+        val sources = knownSources.ifEmpty { runBlockingIoInterruptible { dao.sources() } }
         val source =
             sources
                 .asSequence()
@@ -444,7 +444,7 @@ class SourceRegistry(
         val asset = spec.uri.lastPathSegment ?: throw IOException("文件标识无效")
         val sourceId = spec.uri.authority ?: throw IOException("来源未关联")
         val (targetUri, authHeader) =
-            runBlocking(Dispatchers.IO) {
+            runBlockingIoInterruptible {
                 val source = dao.source(sourceId) ?: throw IOException("来源已移除")
                 require(source.kindType == expected) { "来源类型不匹配" }
                 val raw =
@@ -462,7 +462,7 @@ class SourceRegistry(
     private fun loadSource(uri: String, expected: SourceKind): SourceEntity {
         val sourceId = uri.toUri().authority ?: throw IOException("来源未关联")
         val source =
-            runBlocking(Dispatchers.IO) { dao.source(sourceId) } ?: throw IOException("来源已移除")
+            runBlockingIoInterruptible { dao.source(sourceId) } ?: throw IOException("来源已移除")
         require(source.kindType == expected) { "来源类型不匹配" }
         return source
     }

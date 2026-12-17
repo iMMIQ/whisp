@@ -157,6 +157,7 @@ internal class PlaybackRuntime(
     private var videoTrackEnabled: Boolean = false
     private var textTrackEnabled: Boolean = false
     private var pendingAppliedProfile: DeviceAudioProfile? = null
+    private var applyingDeviceProfile: Boolean = false
     private var lastAppliedDeviceKey: String? = null
     private var lastAppliedGain: Float = 1f
     private var softFadeInterrupted: Boolean = false
@@ -173,6 +174,7 @@ internal class PlaybackRuntime(
         object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
+                    timer.reconcileOnResume()
                     loop.onReady()
                     onClearPlaybackError()
                 } else if (!player.playWhenReady) {
@@ -531,7 +533,7 @@ internal class PlaybackRuntime(
                 }
                 val autoProfileEnabledNow =
                     (old == null || !old.autoDeviceAudioProfile) && s.autoDeviceAudioProfile
-                val dspOrProfileChanged =
+                val deviceProfileFieldsChanged =
                     old == null ||
                         old.swapChannels != s.swapChannels ||
                         old.monoAudio != s.monoAudio ||
@@ -539,11 +541,14 @@ internal class PlaybackRuntime(
                         old.nightDynamicsStrength != s.nightDynamicsStrength ||
                         old.stereoBalance != s.stereoBalance ||
                         old.highPassFilter != s.highPassFilter ||
+                        gainChanged
+                val dspOrPolicyChanged =
+                    deviceProfileFieldsChanged ||
                         old.gaplessPriority != s.gaplessPriority ||
                         old.sleepFadeSeconds != s.sleepFadeSeconds ||
                         old.shakeExtendTimer != s.shakeExtendTimer ||
                         old.autoDeviceAudioProfile != s.autoDeviceAudioProfile
-                if (dspOrProfileChanged) {
+                if (dspOrPolicyChanged) {
                     syncAudioProcessor(s)
                     timer.fadeDurationMs = s.sleepFadeSeconds * 1000L
                     reconcileSessionPolicies()
@@ -551,20 +556,24 @@ internal class PlaybackRuntime(
                 if (autoProfileEnabledNow) {
                     lastAppliedDeviceKey = null
                     applyOrPersistDeviceProfile(audioDevices.output.value, s)
-                } else if (old != null && (dspOrProfileChanged || gainChanged)) {
+                } else if (old != null && deviceProfileFieldsChanged) {
                     val expectedApplied = pendingAppliedProfile
-                    if (
-                        expectedApplied != null &&
-                            s.toDeviceAudioProfile().normalized() == expectedApplied
-                    ) {
-                        pendingAppliedProfile = null
+                    if (expectedApplied != null) {
+                        if (s.toDeviceAudioProfile().normalized() == expectedApplied) {
+                            pendingAppliedProfile = null
+                        } else if (!applyingDeviceProfile) {
+                            pendingAppliedProfile = null
+                            persistActiveDeviceProfileIfNeeded(s)
+                        }
                     } else {
                         persistActiveDeviceProfileIfNeeded(s)
                     }
                 }
-                if (old == null || old.hideArtwork != s.hideArtwork) {
+                if (old == null || old.isPrivateExternalMetadata != s.isPrivateExternalMetadata) {
                     hideArtworkJob?.cancel()
-                    hideArtworkJob = scope.launch { onHideArtworkChanged(s.hideArtwork) }
+                    hideArtworkJob = scope.launch {
+                        onHideArtworkChanged(s.isPrivateExternalMetadata)
+                    }
                 }
             }
         }
@@ -583,16 +592,28 @@ internal class PlaybackRuntime(
         }
         if (output.deviceKey == lastAppliedDeviceKey) return
         lastAppliedDeviceKey = output.deviceKey
-        val saved = settingsStore.deviceAudioProfileFor(output.deviceKey)
+        val saved =
+            try {
+                settingsStore.deviceAudioProfileFor(output.deviceKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return
+            }
         if (saved != null) {
             val normalized = saved.normalized()
             if (settings.toDeviceAudioProfile().normalized() != normalized) {
                 pendingAppliedProfile = normalized
+                applyingDeviceProfile = true
                 try {
                     settingsStore.update { it.applyingDeviceAudioProfile(normalized) }
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
                     pendingAppliedProfile = null
                     throw e
+                } catch (_: Exception) {
+                    pendingAppliedProfile = null
+                } finally {
+                    applyingDeviceProfile = false
                 }
             }
         } else {

@@ -474,12 +474,12 @@ fun WhispRoot(
                             val activeEntries =
                                 navigator.tabStacks
                                     .map { tabStack ->
+                                        val decorator =
+                                            rememberSaveableStateHolderNavEntryDecorator<NavKey>()
+                                        val decorators = remember(decorator) { listOf(decorator) }
                                         rememberDecoratedNavEntries(
                                             backStack = tabStack,
-                                            entryDecorators =
-                                                listOf(
-                                                    rememberSaveableStateHolderNavEntryDecorator(),
-                                                ),
+                                            entryDecorators = decorators,
                                             entryProvider = navEntryProvider,
                                         )
                                     }[navigator.activeTabIndex]

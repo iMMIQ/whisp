@@ -95,7 +95,7 @@ internal fun AddToPlaylistSheet(
                             addTo(id, title, dismiss)
                         }
                     },
-                    modifier = Modifier.height(52.dp),
+                    modifier = Modifier.heightIn(min = 52.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text("新建")

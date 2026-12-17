@@ -48,4 +48,12 @@
     <string name="widget_action_play">播放</string>
     <string name="widget_action_timer">定时30分</string>
     <string name="action_process_text_whisp">在 Whisp 中查找</string>
+    <string name="tab_library_all">全部</string>
+    <string name="tab_library_favorites">收藏</string>
+    <string name="tab_library_series">系列</string>
+    <string name="tab_library_playlists">歌单</string>
+    <string name="tab_library_offline">离线</string>
+    <string name="tab_detail_tracks">曲目</string>
+    <string name="tab_detail_description">介绍</string>
+    <string name="tab_detail_info">资料</string>
 </resources>

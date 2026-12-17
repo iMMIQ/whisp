@@ -212,7 +212,10 @@ internal fun WhispImageLightbox(
                     Modifier.fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Ink.copy(alpha = 0.78f), Color.Transparent),
+                                listOf(
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                                    Color.Transparent,
+                                ),
                             ),
                         )
                         .statusBarsPadding()

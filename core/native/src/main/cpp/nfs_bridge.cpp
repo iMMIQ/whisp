@@ -54,11 +54,15 @@ struct NfsOps {
         return nfs_pread(ctx, file, buf, static_cast<size_t>(count), pos);
     }
 
-    static void prepare_close(Ctx *ctx) { nfs_set_timeout(ctx, 1000); }
+    static void prepare_close(Ctx *ctx) {
+        nfs_set_autoreconnect(ctx, 0);
+        nfs_set_timeout(ctx, 1000);
+    }
 
     static void close_file(Ctx *ctx, Fh *file) { nfs_close(ctx, file); }
 
     static void destroy_context(Ctx *ctx) {
+        nfs_set_autoreconnect(ctx, 0);
         nfs_set_timeout(ctx, 1000);
         nfs_umount(ctx);
         nfs_destroy_context(ctx);
@@ -132,6 +136,8 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_app_whisp_data_NfsNative_entries(
     whisp_fs::DirEntryList<uint32_t> entries;
     while (auto *item = nfs_readdir(conn->ctx, dir)) {
         if (!item->name || !strcmp(item->name, ".") || !strcmp(item->name, ".."))
+            continue;
+        if (item->type != 1 && item->type != 2)
             continue;
         if (!entries.push<NfsOps>(env, item->name, item->type, item->size,
                                   static_cast<int64_t>(item->mtime.tv_sec))) {

@@ -401,9 +401,7 @@ class LibrarySync(
                     for (track in tracksByWork[workId].orEmpty()) {
                         media.streamingCache.removeResource(track.id)
                         if (
-                            track.id !in completedDownloads &&
-                                !media.isCompleted(track.id) &&
-                                library.offlineFile(track.id) == null
+                            track.id !in completedDownloads && library.offlineFile(track.id) == null
                         ) {
                             offline.removeTrackDownload(track.id)
                             tracksToDetach += track.id
@@ -415,6 +413,8 @@ class LibrarySync(
                 }
                 val purgedWorkAssets = mutableListOf<Pair<String, Set<String>>>()
                 val lateDetachTracks = mutableSetOf<String>()
+                val latePurgeCacheTracks = mutableListOf<String>()
+                val lateRemoveDownloadTracks = mutableListOf<String>()
                 sources.evictSource(id)
                 // Wait for any in-flight per-work mutations (e.g. downloadAttachments / setCover)
                 // to finish before removing works and purging assets.
@@ -422,9 +422,9 @@ class LibrarySync(
                     library.withWorkLock(workId) { /* barrier */ }
                 }
                 sources.dlsiteCookieWrites.withLock {
+                    val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
+                    val currentCompleted = media.snapshotCompletedDownloads()
                     library.database.withTransaction {
-                        val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
-                        val currentCompleted = media.snapshotCompletedDownloads()
                         val currentSourceWorks = library.dao.sourceWorks(id)
                         val allIds = (affectedIds + currentSourceWorks.map { it.id }).distinct()
                         val latestWorks = chunkedQuery(allIds) { library.dao.worksByIds(it) }
@@ -438,9 +438,7 @@ class LibrarySync(
                             val workTracks = latestTracks[work.id].orEmpty()
                             val workAttachments = latestAttachments[work.id].orEmpty()
                             val hasPinnedAudio = workTracks.any {
-                                it.id in currentCompleted ||
-                                    it.id in offlineFiles ||
-                                    media.isCompleted(it.id)
+                                it.id in currentCompleted || it.id in offlineFiles
                             }
                             if (!hasPinnedAudio && !work.offlineAttachments) {
                                 val assets =
@@ -450,9 +448,9 @@ class LibrarySync(
                                         .toSet()
                                 workTracks.forEach { track ->
                                     lateDetachTracks += track.id
-                                    media.streamingCache.removeResource(track.id)
+                                    latePurgeCacheTracks += track.id
                                     if (track.id !in currentCompleted) {
-                                        offline.removeTrackDownload(track.id)
+                                        lateRemoveDownloadTracks += track.id
                                     }
                                 }
                                 library.dao.deleteWork(work.id)
@@ -464,6 +462,8 @@ class LibrarySync(
                         library.dao.deleteSource(id)
                     }
                 }
+                latePurgeCacheTracks.forEach { media.streamingCache.removeResource(it) }
+                lateRemoveDownloadTracks.forEach { offline.removeTrackDownload(it) }
                 if (lateDetachTracks.isNotEmpty()) {
                     withContext(Dispatchers.Main.immediate) { detachTracks(lateDetachTracks) }
                 }

@@ -702,7 +702,8 @@ class AsmrOneClient(
         authEndpoint: Boolean = false,
     ): T =
         try {
-            val bytes = http.onlineBytes(request(url, authEndpoint = authEndpoint), 4 * 1024 * 1024)
+            val bytes =
+                apiHttp.onlineBytes(request(url, authEndpoint = authEndpoint), 4 * 1024 * 1024)
             withContext(Dispatchers.Default) {
                 asmrJson.decodeFromString<T>(bytes.toString(Charsets.UTF_8))
             }

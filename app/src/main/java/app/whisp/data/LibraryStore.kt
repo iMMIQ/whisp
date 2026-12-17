@@ -83,7 +83,7 @@ class LibraryStore(
     }
 
     private val orphanSyncMutex = Mutex()
-    private var syncedOrphanOverflow: Set<String> = emptySet()
+    private var syncedOrphanOverflow: Set<String>? = null
 
     private suspend fun prepareOrphanQueryArgs(
         orphanIds: Set<String>,
@@ -147,20 +147,15 @@ class LibraryStore(
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     private class TrackedSharedFlow<T>(
         private val delegate: SharedFlow<T>,
-        private val activeCollectors: AtomicInteger,
-        private val everCollected: AtomicBoolean,
-        private val evicted: AtomicBoolean,
-        private val cacheScope: CoroutineScope,
+        private val onSubscribe: () -> Unit,
+        private val onUnsubscribe: () -> Unit,
     ) : SharedFlow<T> by delegate {
         override suspend fun collect(collector: FlowCollector<T>): Nothing {
-            everCollected.set(true)
-            activeCollectors.incrementAndGet()
+            onSubscribe()
             try {
                 delegate.collect(collector)
             } finally {
-                if (activeCollectors.decrementAndGet() == 0 && evicted.get()) {
-                    cacheScope.cancel()
-                }
+                onUnsubscribe()
             }
         }
     }
@@ -171,7 +166,26 @@ class LibraryStore(
         val everCollected: AtomicBoolean,
         val evicted: AtomicBoolean,
         val flow: Flow<PagingData<WorkEntity>>,
+        var idleJob: Job? = null,
     )
+
+    private fun scheduleIdleEviction(key: PagedWorksKey, entry: CachedPagedWorks) {
+        entry.idleJob?.cancel()
+        entry.idleJob = scope.launch {
+            delay(15_000L)
+            val shouldCancel =
+                synchronized(pagedWorksCache) {
+                    if (entry.activeCollectors.get() == 0) {
+                        if (pagedWorksCache[key] === entry) pagedWorksCache.remove(key)
+                        entry.evicted.set(true)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            if (shouldCancel) entry.cacheScope.cancel()
+        }
+    }
 
     private val pagedWorksCache =
         object : LinkedHashMap<PagedWorksKey, CachedPagedWorks>(8, 0.75f, true) {
@@ -183,16 +197,13 @@ class LibraryStore(
                     if (entry != null) {
                         entry.evicted.set(true)
                         if (entry.activeCollectors.get() == 0) {
-                            if (entry.everCollected.get()) {
-                                entry.cacheScope.cancel()
-                            } else {
-                                // Grace window so a caller that just received this flow can still
-                                // start collecting before the evicted scope is torn down.
-                                scope.launch {
-                                    delay(5_000L)
-                                    if (entry.activeCollectors.get() == 0 && entry.evicted.get()) {
-                                        entry.cacheScope.cancel()
-                                    }
+                            entry.idleJob?.cancel()
+                            // Grace window so a caller that just received this flow can still
+                            // start collecting before the evicted scope is torn down.
+                            entry.idleJob = scope.launch {
+                                delay(5_000L)
+                                if (entry.activeCollectors.get() == 0 && entry.evicted.get()) {
+                                    entry.cacheScope.cancel()
                                 }
                             }
                         }
@@ -218,7 +229,14 @@ class LibraryStore(
                     w.sourceId != null ||
                         w.offlineAttachments ||
                         w.id in orphanOfflineWorkIds.value ||
-                        dao.tracksForWork(w.id).any { media.isCompleted(it.id) }
+                        run {
+                            val tracks = dao.tracksForWork(w.id)
+                            if (tracks.isEmpty()) false
+                            else {
+                                val completed = media.snapshotCompletedDownloads()
+                                tracks.any { it.id in completed }
+                            }
+                        }
                 if (visible) w else null
             }
         synchronized(resumeWorkCache) {
@@ -231,93 +249,120 @@ class LibraryStore(
     fun pagedWorks(filter: LibraryQueryFilter, sort: String): Flow<PagingData<WorkEntity>> {
         val key = PagedWorksKey(filter, sort)
         return synchronized(pagedWorksCache) {
-            pagedWorksCache
-                .getOrPut(key) {
-                    val cacheScope =
-                        CoroutineScope(
-                            scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]),
-                        )
-                    val activeCollectors = AtomicInteger(0)
-                    val everCollected = AtomicBoolean(false)
-                    val evicted = AtomicBoolean(false)
-                    val cached =
-                        orphanOfflineWorkIds
-                            .flatMapLatest { orphanIds ->
-                                val (hasOrphan, orphanList) = prepareOrphanQueryArgs(orphanIds)
-                                val trimmed = filter.query.trim()
-                                val fts =
-                                    if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
-                                val like =
-                                    if (trimmed.isNotEmpty() && fts == null) {
-                                        escapeLikePattern(trimmed)
-                                    } else null
-                                val artistLike =
-                                    filter.artist?.trim()?.takeIf(String::isNotEmpty)?.let {
-                                        escapeLikePattern(it)
-                                    }
-                                val tagLike =
-                                    filter.tag?.trim()?.takeIf(String::isNotEmpty)?.let {
-                                        escapeLikePattern(it)
-                                    }
-                                Pager(
-                                        config =
-                                            PagingConfig(
-                                                pageSize = 40,
-                                                initialLoadSize = 60,
-                                                prefetchDistance = 20,
-                                                enablePlaceholders = true,
-                                            ),
-                                        pagingSourceFactory = {
-                                            dao.pagingWorks(
-                                                hasOrphanOffline = hasOrphan,
-                                                orphanOfflineIds = orphanList,
-                                                favoriteOnly = filter.favoriteOnly,
-                                                offlineOnly = filter.offlineOnly,
-                                                series = filter.series,
-                                                sourceId = filter.sourceId,
-                                                artistFilter = artistLike,
-                                                tagFilter = tagLike,
-                                                hasSubtitlesOnly = filter.hasSubtitlesOnly,
-                                                listenFilter = filter.listenFilter,
-                                                ftsQuery = fts,
-                                                likePattern = like,
-                                                sort = sort,
-                                            )
-                                        },
-                                    )
-                                    .flow
+            val existing = pagedWorksCache[key]
+            if (existing != null && existing.cacheScope.isActive && !existing.evicted.get()) {
+                existing.idleJob?.cancel()
+                existing.idleJob = null
+                return@synchronized existing.flow
+            }
+            pagedWorksCache.remove(key)
+            val cacheScope =
+                CoroutineScope(
+                    scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]),
+                )
+            val activeCollectors = AtomicInteger(0)
+            val everCollected = AtomicBoolean(false)
+            val evicted = AtomicBoolean(false)
+            val needsProgressTable =
+                filter.listenFilter != ListenFilter.ALL || sort == LibrarySort.RECENT
+            val cached =
+                orphanOfflineWorkIds
+                    .flatMapLatest { orphanIds ->
+                        val (hasOrphan, orphanList) = prepareOrphanQueryArgs(orphanIds)
+                        val trimmed = filter.query.trim()
+                        val fts = if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
+                        val like =
+                            if (trimmed.isNotEmpty() && fts == null) {
+                                escapeLikePattern(trimmed)
+                            } else null
+                        val artistLike =
+                            filter.artist?.trim()?.takeIf(String::isNotEmpty)?.let {
+                                escapeLikePattern(it)
                             }
-                            .cachedIn(cacheScope)
-                    val trackedFlow: Flow<PagingData<WorkEntity>> =
-                        if (cached is SharedFlow<PagingData<WorkEntity>>) {
-                            TrackedSharedFlow(
-                                cached,
-                                activeCollectors,
-                                everCollected,
-                                evicted,
-                                cacheScope,
-                            )
-                        } else {
-                            cached
-                                .onStart {
-                                    everCollected.set(true)
-                                    activeCollectors.incrementAndGet()
-                                }
-                                .onCompletion {
-                                    if (activeCollectors.decrementAndGet() == 0 && evicted.get()) {
-                                        cacheScope.cancel()
+                        val tagLike =
+                            filter.tag?.trim()?.takeIf(String::isNotEmpty)?.let {
+                                escapeLikePattern(it)
+                            }
+                        Pager(
+                                config =
+                                    PagingConfig(
+                                        pageSize = 40,
+                                        initialLoadSize = 60,
+                                        prefetchDistance = 20,
+                                        enablePlaceholders = true,
+                                    ),
+                                pagingSourceFactory = {
+                                    if (needsProgressTable) {
+                                        dao.pagingWorks(
+                                            hasOrphanOffline = hasOrphan,
+                                            orphanOfflineIds = orphanList,
+                                            favoriteOnly = filter.favoriteOnly,
+                                            offlineOnly = filter.offlineOnly,
+                                            series = filter.series,
+                                            sourceId = filter.sourceId,
+                                            artistFilter = artistLike,
+                                            tagFilter = tagLike,
+                                            hasSubtitlesOnly = filter.hasSubtitlesOnly,
+                                            listenFilter = filter.listenFilter,
+                                            ftsQuery = fts,
+                                            likePattern = like,
+                                            sort = sort,
+                                        )
+                                    } else {
+                                        dao.pagingWorksWithoutProgress(
+                                            hasOrphanOffline = hasOrphan,
+                                            orphanOfflineIds = orphanList,
+                                            favoriteOnly = filter.favoriteOnly,
+                                            offlineOnly = filter.offlineOnly,
+                                            series = filter.series,
+                                            sourceId = filter.sourceId,
+                                            artistFilter = artistLike,
+                                            tagFilter = tagLike,
+                                            hasSubtitlesOnly = filter.hasSubtitlesOnly,
+                                            ftsQuery = fts,
+                                            likePattern = like,
+                                            sort = sort,
+                                        )
                                     }
-                                }
-                        }
-                    CachedPagedWorks(
-                        cacheScope,
-                        activeCollectors,
-                        everCollected,
-                        evicted,
-                        trackedFlow,
-                    )
+                                },
+                            )
+                            .flow
+                    }
+                    .cachedIn(cacheScope)
+            lateinit var entry: CachedPagedWorks
+            val onSubscribe = {
+                everCollected.set(true)
+                activeCollectors.incrementAndGet()
+                synchronized(pagedWorksCache) {
+                    entry.idleJob?.cancel()
+                    entry.idleJob = null
                 }
-                .flow
+            }
+            val onUnsubscribe = {
+                if (activeCollectors.decrementAndGet() == 0) {
+                    if (evicted.get()) {
+                        cacheScope.cancel()
+                    } else {
+                        synchronized(pagedWorksCache) { scheduleIdleEviction(key, entry) }
+                    }
+                }
+            }
+            val trackedFlow: Flow<PagingData<WorkEntity>> =
+                if (cached is SharedFlow<PagingData<WorkEntity>>) {
+                    TrackedSharedFlow(cached, onSubscribe, onUnsubscribe)
+                } else {
+                    cached.onStart { onSubscribe() }.onCompletion { onUnsubscribe() }
+                }
+            entry =
+                CachedPagedWorks(
+                    cacheScope,
+                    activeCollectors,
+                    everCollected,
+                    evicted,
+                    trackedFlow,
+                )
+            pagedWorksCache[key] = entry
+            entry.flow
         }
     }
 
@@ -547,7 +592,10 @@ class LibraryStore(
         withContext(ioDispatcher) {
             val sourceOnline = work.sourceId != null && dao.source(work.sourceId) != null
             if (sourceOnline) tracks
-            else tracks.filter { offlineFile(it.id) != null || media.isCompleted(it.id) }
+            else {
+                val completed = media.snapshotCompletedDownloads()
+                tracks.filter { offlineFile(it.id) != null || it.id in completed }
+            }
         }
 
     suspend fun resolveTrackUri(track: TrackEntity, work: WorkEntity): String {

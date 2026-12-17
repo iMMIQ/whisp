@@ -19,7 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -221,7 +221,7 @@ internal fun PlayerPage(
         remember(detail.work.coverId) {
             mutableStateOf(cachedAmbientColor(coverImage?.diskKey) ?: RoseContainer)
         }
-    val ambient by
+    val ambientState =
         animateColorAsState(
             ambientSeed,
             tween(if (reduced) 0 else 420, easing = FastOutSlowInEasing),
@@ -243,15 +243,21 @@ internal fun PlayerPage(
     val coverFocusMode = !showVideo && !hasAnySubtitles && !(showScript && scripts.isNotEmpty())
 
     // Continuous finger-following pull-down dismiss across ALL player modes.
-    val dismissOffsetY = remember { Animatable(0f) }
+    var dismissDragY by remember { mutableFloatStateOf(0f) }
+    var dismissSettling by remember { mutableStateOf(false) }
+    val dismissAnimY = remember { Animatable(0f) }
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
     val dismissDragModifier =
         Modifier.pointerInput(back, dismissThresholdPx, reduced, haptics) {
             val velocityTracker = VelocityTracker()
             var crossed = false
             fun settleDismiss() {
+                val start = dismissDragY
+                dismissSettling = true
                 scope.launch {
-                    dismissOffsetY.animateTo(
+                    dismissAnimY.snapTo(start)
+                    dismissDragY = 0f
+                    dismissAnimY.animateTo(
                         0f,
                         if (reduced) snap()
                         else
@@ -260,28 +266,34 @@ internal fun PlayerPage(
                                 stiffness = Spring.StiffnessMedium,
                             ),
                     )
+                    dismissSettling = false
                 }
             }
             detectVerticalDragGestures(
                 onDragStart = {
                     velocityTracker.resetTracking()
                     crossed = false
+                    if (dismissSettling) {
+                        dismissDragY = dismissAnimY.value
+                        dismissSettling = false
+                    }
                 },
                 onDragEnd = {
                     if (
-                        dismissOffsetY.value >= dismissThresholdPx ||
+                        dismissDragY >= dismissThresholdPx ||
                             velocityTracker.calculateVelocity().y > 1100f
                     ) {
+                        dismissDragY = 0f
                         back()
                     } else settleDismiss()
                 },
                 onDragCancel = ::settleDismiss,
                 onVerticalDrag = { change, delta ->
-                    val next = (dismissOffsetY.value + delta).coerceAtLeast(0f)
-                    if (next > 0f || dismissOffsetY.value > 0f) {
+                    val next = (dismissDragY + delta).coerceAtLeast(0f)
+                    if (next > 0f || dismissDragY > 0f) {
                         change.consume()
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        scope.launch { dismissOffsetY.snapTo(next) }
+                        dismissDragY = next
                         val nowCrossed = next >= dismissThresholdPx
                         if (nowCrossed && !crossed) {
                             crossed = true
@@ -356,7 +368,7 @@ internal fun PlayerPage(
         BoxWithConstraints(
             Modifier.fillMaxSize()
                 .graphicsLayer {
-                    val offsetY = dismissOffsetY.value
+                    val offsetY = if (dismissSettling) dismissAnimY.value else dismissDragY
                     val dragFraction = (offsetY / dismissRangePx).coerceIn(0f, 1f)
                     val dismissScale = 1f - dragFraction * 0.06f
                     translationY = offsetY
@@ -369,18 +381,19 @@ internal fun PlayerPage(
                     }
                 }
                 .background(bg)
-                .drawWithCache {
+                .drawBehind {
+                    val ambientColor = ambientState.value
                     val brush =
                         Brush.radialGradient(
                             colors =
                                 listOf(
-                                    ambient.copy(alpha = if (amoled) 0.18f else 0.34f),
+                                    ambientColor.copy(alpha = if (amoled) 0.18f else 0.34f),
                                     Color.Transparent,
                                 ),
                             center = Offset(size.width * 0.5f, size.height * 0.18f),
                             radius = maxOf(size.width, size.height) * 0.72f,
                         )
-                    onDrawBehind { drawRect(brush = brush) }
+                    drawRect(brush = brush)
                 }
                 .navigationBarsPadding(),
         ) {

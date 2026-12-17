@@ -39,9 +39,20 @@ class BaselineProfileGenerator {
             assertNotNull("Settings tab should be reachable", settingsTab)
             settingsTab.click()
             device.waitForIdle()
+            device.findObject(By.scrollable(true))?.apply {
+                setGestureMargin(device.displayWidth / 5)
+                fling(Direction.DOWN)
+                device.waitForIdle()
+                fling(Direction.UP)
+                device.waitForIdle()
+            }
             val libraryTab = device.wait(Until.findObject(By.desc("作品")), 3_000L)
             assertNotNull("Library tab should be reachable", libraryTab)
             libraryTab.click()
+            device.waitForIdle()
+            device.findObject(By.text("收藏"))?.click()
+            device.waitForIdle()
+            device.findObject(By.text("全部"))?.click()
             device.waitForIdle()
             device.findObject(By.scrollable(true))?.apply {
                 setGestureMargin(device.displayWidth / 5)

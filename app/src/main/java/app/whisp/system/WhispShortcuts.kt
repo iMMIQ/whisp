@@ -34,11 +34,12 @@ object WhispShortcuts {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
         val settings = graph.settings.settingsUpdates.first()
         val latestTitle =
-            if (settings.hideArtwork || settings.appLockEnabled) null
+            if (settings.isPrivateExternalMetadata) null
             else
                 withContext(Dispatchers.IO) {
-                    val progress = graph.library.dao.latestProgress() ?: return@withContext null
-                    val work = graph.library.dao.work(progress.workId) ?: return@withContext null
+                    val dao = graph.database.library()
+                    val progress = dao.latestProgress() ?: return@withContext null
+                    val work = dao.work(progress.workId) ?: return@withContext null
                     shortTitle(work.title).ifBlank { work.title }.take(24)
                 }
 

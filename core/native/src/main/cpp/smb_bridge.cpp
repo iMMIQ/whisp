@@ -115,6 +115,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_whisp_data_SmbNative_connect(
         smb2_set_password(smb2, pass_val.data);
     const int status = smb2_connect_share(smb2, server.data, share_name.data,
                                           user_name.len > 0 ? user_name.data : "");
+    // Clear libsmb2's strdup'd password immediately after NTLMSSP connect completes.
+    smb2_set_password(smb2, nullptr);
     if (status < 0) {
         SmbOps::fail(env, status, smb2);
         smb2_destroy_context(smb2);
