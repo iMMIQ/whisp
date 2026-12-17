@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,10 +127,11 @@ internal fun SkipSecondsIcon(
                     tint = tint,
                     modifier = Modifier.size(24.dp).graphicsLayer { if (forward) scaleX = -1f },
                 )
+                val badgeFontSize = with(LocalDensity.current) { 8.5.dp.toSp() }
                 Text(
                     seconds.toString(),
                     color = tint,
-                    fontSize = 8.5.sp,
+                    fontSize = badgeFontSize,
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelSmall.tnum,
                     modifier = Modifier.offset(y = 1.dp),

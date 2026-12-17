@@ -18,6 +18,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 
 /** Abstraction over ExoPlayer-only hooks so [PlaybackRuntime] runs natively on JVM tests. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -159,6 +160,7 @@ internal class PlaybackRuntime(
     private var lastAppliedDeviceKey: String? = null
     private var lastAppliedGain: Float = 1f
     private var softFadeInterrupted: Boolean = false
+    private var suppressNextSoftFade: Boolean = false
     private var pausedAtElapsedMs: Long = 0L
     private var lastRememberedTrackId: String? = null
     private var lastRememberedPosMs: Long = -1L
@@ -194,7 +196,9 @@ internal class PlaybackRuntime(
                 } else {
                     cancelSoftFade(restoreSteadyVolume = false)
                     if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                        suppressNextSoftFade = true
                         if (loop.onEndOfMediaItem()) return
+                        suppressNextSoftFade = false
                         if (timer.consumeStopAfterTrack()) {
                             saveProgress(immediate = true)
                             return
@@ -404,7 +408,7 @@ internal class PlaybackRuntime(
         val wasRunning = softFadeJob?.isActive == true
         softFadeJob?.cancel()
         softFadeJob = null
-        if (wasRunning) {
+        if (wasRunning || (restoreSteadyVolume && softFadeInterrupted)) {
             if (restoreSteadyVolume && player.volume > 0.01f) {
                 softFadeInterrupted = false
                 player.volume = lastAppliedGain
@@ -416,10 +420,17 @@ internal class PlaybackRuntime(
 
     private fun startSoftResumeFadeIfEligible() {
         val wasInterrupted = softFadeInterrupted || softFadeJob?.isActive == true
+        val suppress = suppressNextSoftFade
+        suppressNextSoftFade = false
         cancelSoftFade(restoreSteadyVolume = false)
         softFadeInterrupted = false
         timer.restorePendingVolumeIfNeeded()
-        if (!currentSettings.softFadePause || timer.fading) return
+        if (suppress || !currentSettings.softFadePause || timer.fading) {
+            if (wasInterrupted && !timer.fading && player.volume > 0.01f) {
+                player.volume = lastAppliedGain
+            }
+            return
+        }
         val target = if (wasInterrupted) lastAppliedGain else player.volume
         // Respect external mute (e.g. integration tests or intentional 0 volume).
         if (target <= 0.01f) return
@@ -519,7 +530,7 @@ internal class PlaybackRuntime(
                     }
                 }
                 val autoProfileEnabledNow =
-                    old?.autoDeviceAudioProfile == false && s.autoDeviceAudioProfile
+                    (old == null || !old.autoDeviceAudioProfile) && s.autoDeviceAudioProfile
                 val dspOrProfileChanged =
                     old == null ||
                         old.swapChannels != s.swapChannels ||
@@ -540,7 +551,7 @@ internal class PlaybackRuntime(
                 if (autoProfileEnabledNow) {
                     lastAppliedDeviceKey = null
                     applyOrPersistDeviceProfile(audioDevices.output.value, s)
-                } else if (dspOrProfileChanged || gainChanged) {
+                } else if (old != null && (dspOrProfileChanged || gainChanged)) {
                     val expectedApplied = pendingAppliedProfile
                     if (
                         expectedApplied != null &&
@@ -592,6 +603,7 @@ internal class PlaybackRuntime(
     private fun observeAudioOutputProfiles() {
         audioProfileJob?.cancel()
         audioProfileJob = scope.launch {
+            settingsStore.settingsUpdates.first()
             audioDevices.output.collect { output ->
                 applyOrPersistDeviceProfile(output, currentSettings)
             }
@@ -615,8 +627,10 @@ internal class PlaybackRuntime(
         // Reset previous work's gain immediately so the opening frames of the next work never
         // inherit an old +12 dB boost while Room resolves the new offset.
         audioProcessor.workGainLinear = 1f
-        reconcileSessionPolicies()
-        if (workId.isNullOrBlank()) return
+        if (workId.isNullOrBlank()) {
+            reconcileSessionPolicies()
+            return
+        }
         workVolumeJob = scope.launch {
             observeWorkVolumeDb(workId).distinctUntilChanged().collect { db ->
                 audioProcessor.workGainLinear = WhispAudioProcessor.dbToLinear(db)

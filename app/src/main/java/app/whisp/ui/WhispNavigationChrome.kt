@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +27,8 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,7 +112,10 @@ internal fun WhispBottomNav(activeTabIndex: Int, onSelect: (Int) -> Unit) {
     val haptics = rememberWhispHaptics()
     val tabs = rememberNavTabs()
     Row(
-        Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        Modifier.widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .selectableGroup()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -129,10 +136,15 @@ internal fun WhispBottomNav(activeTabIndex: Int, onSelect: (Int) -> Unit) {
             Column(
                 Modifier.weight(1f)
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        haptics.tick()
-                        onSelect(index)
-                    }
+                    .selectable(
+                        selected = selected,
+                        role = androidx.compose.ui.semantics.Role.Tab,
+                        onClick = {
+                            haptics.tick()
+                            onSelect(index)
+                        },
+                    )
+                    .semantics { contentDescription = tab.label }
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -144,7 +156,7 @@ internal fun WhispBottomNav(activeTabIndex: Int, onSelect: (Int) -> Unit) {
                 ) {
                     Icon(
                         if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        tab.label,
+                        contentDescription = null,
                         tint = tint,
                         modifier = Modifier.size(22.dp),
                     )
@@ -319,25 +331,33 @@ internal fun MiniPlayer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                val swipeFraction =
-                    (offsetX.value / swipeTrackThresholdPx.coerceAtLeast(1f)).coerceIn(-1f, 1f)
-                if (swipeFraction > 0.15f) {
-                    Icon(
-                        WhispIcons.Outlined.SkipPrevious,
-                        null,
-                        tint = Rose.copy(alpha = swipeFraction.coerceIn(0f, 1f)),
-                        modifier =
-                            Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(20.dp),
-                    )
-                } else if (swipeFraction < -0.15f) {
-                    Icon(
-                        WhispIcons.Outlined.SkipNext,
-                        null,
-                        tint = Rose.copy(alpha = (-swipeFraction).coerceIn(0f, 1f)),
-                        modifier =
-                            Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(20.dp),
-                    )
-                }
+                val threshold = swipeTrackThresholdPx.coerceAtLeast(1f)
+                Icon(
+                    WhispIcons.Outlined.SkipPrevious,
+                    null,
+                    tint = Rose,
+                    modifier =
+                        Modifier.align(Alignment.CenterStart)
+                            .padding(start = 8.dp)
+                            .size(20.dp)
+                            .graphicsLayer {
+                                val f = (offsetX.value / threshold).coerceIn(-1f, 1f)
+                                alpha = if (f > 0.15f) f else 0f
+                            },
+                )
+                Icon(
+                    WhispIcons.Outlined.SkipNext,
+                    null,
+                    tint = Rose,
+                    modifier =
+                        Modifier.align(Alignment.CenterEnd)
+                            .padding(end = 8.dp)
+                            .size(20.dp)
+                            .graphicsLayer {
+                                val f = (offsetX.value / threshold).coerceIn(-1f, 1f)
+                                alpha = if (f < -0.15f) -f else 0f
+                            },
+                )
                 Row(
                     Modifier.fillMaxWidth().graphicsLayer { translationX = offsetX.value * 0.45f },
                     verticalAlignment = Alignment.CenterVertically,

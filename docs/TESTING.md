@@ -40,7 +40,7 @@ JVM 单元测试默认覆盖：
 - 功能组合与状态机守护（`app.whisp.combinatorial.*`）：
   - **跨特性回归**（`CombinationRegressionTest`）：守护睡眠定时淡出 × 音量增益/微淡入、外放防社死 × 书签循环/队列切曲/重试、删源后部分离线歌单、多声道低切、字幕卸载清理、备份跨源保留字幕、耳机 Profile 异步切换不污染
   - **Pairwise 成对组合矩阵**（`PlaybackPolicyMatrixTest`、`DspCombinatorialMatrixTest`、`WindowExperiencePolicyMatrixTest`）：由 `PairwiseGenerator` 数学保证 100% 两两参数覆盖，含 Robolectric Compose UI 应用锁状态保活测试
-  - **SQL 差分 Oracle 与真实 Schema 迁移矩阵**（`LibraryQueryOracleTest`、`LibrarySchemaMigrationMatrixTest`）：对比 Room `pagingWorks` 与内存参考实现覆盖 10 维筛选排序组合，并直接读取 `app/schemas/` 真实 JSON 验证 v1→v2 迁移与备份恢复
+  - **SQL 差分 Oracle 与真实 Schema 迁移矩阵**（`LibraryQueryOracleTest`、`LibrarySchemaMigrationMatrixTest`、`AuditImprovementsRegressionTest`）：对比 Room `pagingWorks` 与内存参考实现覆盖 10 维筛选排序组合，并直接读取 `app/schemas/` 真实 JSON 验证 v1→v2→v3 迁移与备份恢复
   - **模型驱动状态机随机游走**（`PlaybackStatefulModelTest`、`LibraryLifecycleStatefulModelTest`）：依托 `FakeClock`、`FakePlayer`、`TestWhispEnv` 在虚拟时间下高频交错执行播放与作品库生命周期动作，每步校验系统不变量（支持 `-Dwhisp.stressSeeds=500` 压力扩展）
 
 ---
@@ -108,7 +108,7 @@ adb shell am instrument -w \
 | `DlsiteLibraryIntegrationTest` | 已购作品检索、详情与删除、退出账号清理购买库、诊断报告导出字段与容量上限 |
 | `DlsiteLoginLifecycleIntegrationTest` | 官方登录页配置变更与生命周期重建 |
 | `DlsiteScanLifecycleIntegrationTest` | 重新登录与扫描并发交错时的会话归属、提交一致性与忙碌状态 |
-| `LibraryMigrationIntegrationTest` | 验证 v2 数据库 FTS4、进度聚合与单曲状态级联删除 |
+| `LibraryMigrationIntegrationTest` | 使用 `MigrationTestHelper` 验证真机 SQLite v1→v2→v3 升级、FTS4、进度聚合与单曲状态级联删除 |
 | `RepositoryMutationIntegrationTest` | 扫描刷新、作品编辑、离线删除、共享封面与下载清理之间的并发安全性 |
 | `PlaybackRegressionIntegrationTest` | 续播恢复、曲末 A–B 循环与部分离线队列 |
 | `PlaybackSubtitleRetryIntegrationTest` / `PlayerStateUiIntegrationTest` | 字幕加载重试恢复与播放器真实队列状态同步 |

@@ -58,6 +58,7 @@ class LocalDirectory(private val context: Context) {
                 cursor.use {
                     while (it.moveToNext()) {
                         currentCoroutineContext().ensureActive()
+                        check(files.size < 100_000) { "目录过大" }
                         val docId = it.getString(0)?.takeIf(String::isNotBlank) ?: continue
                         val name = it.getString(1)?.takeIf(String::isNotBlank) ?: continue
                         val path = if (prefix.isBlank()) name else "$prefix/$name"

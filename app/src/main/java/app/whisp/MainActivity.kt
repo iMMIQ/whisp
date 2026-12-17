@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
@@ -156,19 +155,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val sameProcess =
+            savedInstanceState != null &&
+                savedInstanceState.getString("process-session") == WhispApp.processSessionId
         launchCounter = savedInstanceState?.getInt("launch-counter") ?: 0
         pendingLaunchAction =
             ExternalIntentParser.restoreFromBundle(savedInstanceState, "pending-launch")
         notificationRequested = savedInstanceState?.getBoolean("notification-requested") ?: false
-        appLocked = savedInstanceState?.getBoolean("app-locked") ?: false
-        lockStateResolved = savedInstanceState != null
+        backgroundedAtElapsedMs =
+            if (sameProcess) savedInstanceState.getLong("backgrounded-at-elapsed", 0L) else 0L
+        appLocked = if (sameProcess) savedInstanceState.getBoolean("app-locked") else false
+        lockStateResolved = sameProcess
         if (savedInstanceState == null) enqueueLaunchIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         val graph = (application as WhispApp).graph
-        var initialLockChecked = savedInstanceState != null
+        var initialLockChecked = sameProcess
         lifecycleScope.launch {
             graph.settings.settingsUpdates
                 .map { Triple(it.hideRecents, it.hideArtwork, it.appLockEnabled) }
@@ -202,8 +206,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) {
             // Keep cold-start previews private until the persisted preference is available.
             setRecentsScreenshotEnabled(false)
-            updateBackgroundProtection()
         }
+        updateBackgroundProtection()
         if (Build.VERSION.SDK_INT >= 31) {
             lifecycleScope.launch {
                 combine(
@@ -219,7 +223,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            var hasUnlockedOnce by rememberSaveable { mutableStateOf(false) }
+            var hasUnlockedOnce by
+                remember(sameProcess) { mutableStateOf(sameProcess && !appLocked) }
             if (lockStateResolved && !appLocked) hasUnlockedOnce = true
             val amoled by
                 remember(graph) {
@@ -250,8 +255,10 @@ class MainActivity : ComponentActivity() {
                             appLocked = appLocked,
                             requestNotifications = ::requestNotificationsIfNeeded,
                             onVideoBoundsChanged = { rect ->
-                                videoBounds = rect
-                                syncAutoPip(graph)
+                                if (videoBounds != rect) {
+                                    videoBounds = rect
+                                    syncAutoPip(graph)
+                                }
                             },
                             onLaunchActionConsumed = { consumed ->
                                 if (launchCounter == consumed) pendingLaunchAction = null
@@ -359,7 +366,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         activityResumed = false
-        if (appLockEnabled && !appLocked) {
+        if (appLockEnabled && !appLocked && !isInPictureInPictureMode) {
             backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
         }
         updateBackgroundProtection()
@@ -368,6 +375,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         if (!isChangingConfigurations) {
+            if (appLockEnabled && !appLocked && backgroundedAtElapsedMs == 0L) {
+                backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+            }
             authSignal?.cancel()
             authSignal = null
         }
@@ -381,9 +391,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("process-session", WhispApp.processSessionId)
         outState.putInt("launch-counter", launchCounter)
         ExternalIntentParser.saveToBundle(pendingLaunchAction, outState, "pending-launch")
         outState.putBoolean("notification-requested", notificationRequested)
+        outState.putLong("backgrounded-at-elapsed", backgroundedAtElapsedMs)
         outState.putBoolean("app-locked", appLocked)
         super.onSaveInstanceState(outState)
     }

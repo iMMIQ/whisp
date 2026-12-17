@@ -103,11 +103,13 @@ internal class PlaybackQueueLauncher(
         restart: Boolean = false,
         startPosition: Long? = null,
         loopAfterStart: LoopState? = null,
+        bypassSpeakerGuard: Boolean = false,
     ) {
         if (
-            coordinator.guardSpeakerPlayback {
-                playWork(detail, trackId, shuffle, restart, startPosition, loopAfterStart)
-            }
+            !bypassSpeakerGuard &&
+                coordinator.guardSpeakerPlayback {
+                    playWork(detail, trackId, shuffle, restart, startPosition, loopAfterStart)
+                }
         ) {
             return
         }
@@ -193,7 +195,10 @@ internal class PlaybackQueueLauncher(
             return
         }
         val resumePosition =
-            if (continuingSame) player.currentPosition.coerceAtLeast(0L) else resume.positionMs
+            if (continuingSame) {
+                if (player.playbackState == Player.STATE_ENDED) 0L
+                else player.currentPosition.coerceAtLeast(0L)
+            } else resume.positionMs
         applyQueueAndStart(
             player = player,
             tracks = ordered,
@@ -350,6 +355,10 @@ internal class PlaybackQueueLauncher(
     }
 
     fun playExternalUri(uri: Uri, mimeType: String? = null) {
+        if (isDisallowedPrivateFileUri(uri)) {
+            coordinator.reportError("拒绝访问应用私有目录文件")
+            return
+        }
         if (coordinator.guardSpeakerPlayback { playExternalUri(uri, mimeType) }) return
         launchOpen("无法打开外部媒体文件") {
             val displayName =
@@ -358,12 +367,14 @@ internal class PlaybackQueueLauncher(
                     ?: "外部媒体"
             val player = coordinator.ensurePlayer()
             val hide = settings.settingsUpdates.first().hideArtwork
+            val extras = Bundle().apply { putString("externalTitle", displayName) }
             val metadata =
                 MediaMetadata.Builder()
                     .setTitle(if (hide) "正在收听" else displayName)
                     .setIsBrowsable(false)
                     .setIsPlayable(true)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .setExtras(extras)
                     .build()
             val item =
                 MediaItem.Builder()
@@ -374,6 +385,18 @@ internal class PlaybackQueueLauncher(
                     .build()
             applyQueueAndStart(player, emptyList(), listOf(item), 0, 0L)
         }
+    }
+
+    private fun isDisallowedPrivateFileUri(uri: Uri): Boolean {
+        if (!uri.scheme.equals("file", ignoreCase = true)) return false
+        val path = uri.path ?: return true
+        return runCatching {
+                val target = java.io.File(path).canonicalFile
+                val privateRoot = context.dataDir.canonicalFile
+                target == privateRoot ||
+                    target.path.startsWith(privateRoot.path + java.io.File.separator)
+            }
+            .getOrDefault(true)
     }
 
     private fun resolveDisplayName(uri: Uri): String? = runCatching {
@@ -389,6 +412,10 @@ internal class PlaybackQueueLauncher(
         if (ids.isEmpty()) return
         coordinator.subtitles.removeCached(ids)
         ids.forEach(coordinator.queueSnapshot::remove)
+        if (coordinator.openingTrackId.value in ids) {
+            openJob?.cancel()
+            coordinator.openingTrackId.value = null
+        }
         val player = coordinator.activePlayer ?: return
         val currentId = player.currentMediaItem?.mediaId
         if (currentId != null && currentId in ids) {

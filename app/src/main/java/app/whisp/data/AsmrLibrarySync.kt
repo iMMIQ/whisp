@@ -22,6 +22,7 @@ internal class AsmrLibrarySync(
     private val sources: SourceRegistry,
     private val messages: MutableSharedFlow<String>,
     private val merger: LibraryWorkMerger,
+    private val detachTracks: (Set<String>) -> Unit = {},
 ) {
     var officialMirrorCandidates: List<String> = AsmrOneClient.MIRROR_PRESETS
     private val mirrorFailoverLock = Mutex()
@@ -250,6 +251,9 @@ internal class AsmrLibrarySync(
                     metadata = preview.metadata,
                 )
             library.dao.putSource(latestSource.copy(lastScan = generation, error = null))
+        }
+        if (obsoleteTracks.isNotEmpty()) {
+            withContext(Dispatchers.Main.immediate) { detachTracks(obsoleteTracks.toSet()) }
         }
         merger.removeObsoleteDownloads(obsoleteTracks)
         library.storageChanged()

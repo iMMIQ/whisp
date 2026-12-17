@@ -107,9 +107,11 @@ fun asmrWorkNumber(input: String): Long? {
     if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
     val host = url.host
     if (host == "asmr.one" || host.endsWith(".asmr.one")) {
-        val segments = url.pathSegments
-        if (segments.size == 2 && segments[0] == "work")
-            return segments[1].removePrefix("RJ").toLongOrNull()?.takeIf { it > 0 }
+        val segments = url.pathSegments.filter(String::isNotEmpty)
+        if (segments.size == 2 && segments[0].equals("work", ignoreCase = true)) {
+            val cleaned = segments[1].replaceFirst(Regex("(?i)^RJ"), "")
+            return cleaned.toLongOrNull()?.takeIf { it > 0 }
+        }
     }
     if (host == "dlsite.com" || host.endsWith(".dlsite.com")) {
         val match = Regex("(?i)/product_id/(RJ[0-9]{6,8})\\.html/?$").find(url.encodedPath)

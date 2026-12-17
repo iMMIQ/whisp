@@ -60,6 +60,7 @@ class OfflineStore(
      * never fail with ForegroundServiceStartNotAllowedException on API 26–36.
      */
     fun removeTrackDownload(id: String) {
+        pendingRemovedDownloads.retainAll(media.downloads.value.keys)
         pendingRemovedDownloads.add(id)
         onMain { media.downloadManager.removeDownload(id) }
     }
@@ -165,21 +166,24 @@ class OfflineStore(
         withWork(id) { detail ->
             detail.attachments.forEach { attachment ->
                 currentCoroutineContext().ensureActive()
-                if (library.offlineFile(attachment.id) == null)
-                    atomicFile(
-                        File(library.offlineDir, attachment.id),
-                        library.readAsset(attachment.id, 64 * 1024 * 1024),
-                    )
+                if (library.offlineFile(attachment.id) == null) {
+                    atomicStream(File(library.offlineDir, attachment.id)) { sink ->
+                        library.streamAssetToSink(attachment.id, sink, 64 * 1024 * 1024)
+                    }
+                }
             }
             currentCoroutineContext().ensureActive()
             detail.work.coverId?.let { cover ->
                 val target = File(library.offlineDir, cover)
                 if (!target.isFile) {
                     val custom = File(library.customArtworkDir, cover).takeIf { it.isFile }
-                    atomicFile(
-                        target,
-                        custom?.readBytes() ?: library.readAsset(cover, 16 * 1024 * 1024),
-                    )
+                    if (custom != null) {
+                        atomicFile(target, custom.readBytes())
+                    } else {
+                        atomicStream(target) { sink ->
+                            library.streamAssetToSink(cover, sink, 16 * 1024 * 1024)
+                        }
+                    }
                 }
             }
             library.dao.attachmentsReady(id, true)
@@ -256,32 +260,41 @@ class OfflineStore(
             val sourceDetail = library.dao.details(sourceWorkId) ?: throw IOException("来源作品不存在")
             val subtitles = sourceDetail.attachments.filter { it.kind == "subtitle" }
             if (subtitles.isEmpty()) return@withContext 0
-            val downloaded = subtitles.mapNotNull { sub ->
+            val staged = mutableListOf<AttachmentEntity>()
+            for (sub in subtitles) {
                 currentCoroutineContext().ensureActive()
-                runCatching { sub to library.readAsset(sub.id, 16 * 1024 * 1024) }.getOrNull()
+                val relative = "_linked/${sub.relativePath}"
+                val newId = stableId("$targetWorkId|$relative")
+                val file = File(library.offlineDir, newId)
+                val written =
+                    runCatching {
+                        atomicStream(file) { sink ->
+                            library.streamAssetToSink(sub.id, sink, 16 * 1024 * 1024)
+                        }
+                    }
+                        .getOrNull() ?: continue
+                staged +=
+                    AttachmentEntity(
+                        id = newId,
+                        workId = targetWorkId,
+                        title = sub.title,
+                        fileName = sub.fileName,
+                        relativePath = relative,
+                        kind = "subtitle",
+                        uri = Uri.fromFile(file).toString(),
+                        size = written,
+                    )
             }
-            if (downloaded.isEmpty()) return@withContext 0
+            if (staged.isEmpty()) return@withContext 0
             library.withWorkLock(targetWorkId) {
-                val targetDetail = library.dao.details(targetWorkId) ?: throw IOException("目标作品已删除")
-                val newAttachments = mutableListOf<AttachmentEntity>()
-                for ((sub, bytes) in downloaded) {
-                    val relative = "_linked/${sub.relativePath}"
-                    val newId = stableId("$targetWorkId|$relative")
-                    val file = File(library.offlineDir, newId)
-                    atomicFile(file, bytes)
-                    newAttachments +=
-                        AttachmentEntity(
-                            id = newId,
-                            workId = targetWorkId,
-                            title = sub.title,
-                            fileName = sub.fileName,
-                            relativePath = relative,
-                            kind = "subtitle",
-                            uri = Uri.fromFile(file).toString(),
-                            size = bytes.size.toLong(),
-                        )
-                }
-                val mergedAttachments = targetDetail.attachments + newAttachments
+                val targetDetail =
+                    library.dao.details(targetWorkId)
+                        ?: run {
+                            staged.forEach { File(library.offlineDir, it.id).delete() }
+                            throw IOException("目标作品已删除")
+                        }
+                val newAttachmentIds = staged.mapTo(HashSet()) { it.id }
+                val mergedAttachments = targetDetail.attachments + staged
                 val updatedTracks =
                     targetDetail.tracks.map { track ->
                         if (track.subtitleId != null) track
@@ -289,7 +302,7 @@ class OfflineStore(
                             val best =
                                 LibraryIndexer.subtitleCandidates(track, mergedAttachments)
                                     .firstOrNull { candidate ->
-                                        candidate.id in newAttachments.mapTo(HashSet()) { it.id } &&
+                                        candidate.id in newAttachmentIds &&
                                             (LibraryIndexer.subtitleBaseStem(candidate.fileName)
                                                 .equals(
                                                     LibraryIndexer.subtitleBaseStem(track.fileName),
@@ -303,11 +316,11 @@ class OfflineStore(
                         }
                     }
                 library.database.withTransaction {
-                    library.dao.putAttachments(newAttachments)
+                    library.dao.putAttachments(staged)
                     library.dao.putTracks(updatedTracks)
                 }
                 library.storageChanged()
-                newAttachments.size
+                staged.size
             }
         }
 
@@ -344,7 +357,10 @@ class OfflineStore(
     suspend fun removeOffline(id: String) {
         WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
         withWork(id) { detail ->
-            detail.tracks.forEach { removeTrackDownload(it.id) }
+            detail.tracks.forEach {
+                removeTrackDownload(it.id)
+                File(library.offlineDir, it.id).delete()
+            }
             detail.attachments
                 .filterNot {
                     it.relativePath.startsWith("_external/") ||

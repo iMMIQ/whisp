@@ -112,8 +112,8 @@ data class DeviceAudioProfile(
     fun normalized(): DeviceAudioProfile =
         copy(
             nightDynamicsStrength = nightDynamicsStrength.coerceIn(1, 3),
-            stereoBalance = stereoBalance.coerceIn(-1f, 1f),
-            volumeGain = volumeGain.coerceIn(0.15f, 1f),
+            stereoBalance = if (stereoBalance.isFinite()) stereoBalance.coerceIn(-1f, 1f) else 0f,
+            volumeGain = if (volumeGain.isFinite()) volumeGain.coerceIn(0.15f, 1f) else 1f,
         )
 }
 
@@ -194,15 +194,16 @@ data class Settings(
             streamingCacheMiB = streamingCacheMiB.takeIf { it in listOf(64, 128, 256, 512) } ?: 128,
             textEncoding =
                 textEncoding.takeIf { it in TextEncoding.supported } ?: TextEncoding.AUTO,
-            playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
+            playbackSpeed =
+                if (playbackSpeed.isFinite()) playbackSpeed.coerceIn(0.5f, 2.0f) else 1f,
             skipSeconds = skipSeconds.takeIf { it in SupportedSkipSeconds } ?: 10,
             librarySort =
                 librarySort.takeIf { it in LibrarySort.supported } ?: LibrarySort.ADDED_DESC,
             libraryLayout =
                 libraryLayout.takeIf { it in LibraryLayout.supported } ?: LibraryLayout.GRID,
             nightDynamicsStrength = nightDynamicsStrength.coerceIn(1, 3),
-            stereoBalance = stereoBalance.coerceIn(-1f, 1f),
-            volumeGain = volumeGain.coerceIn(0.15f, 1f),
+            stereoBalance = if (stereoBalance.isFinite()) stereoBalance.coerceIn(-1f, 1f) else 0f,
+            volumeGain = if (volumeGain.isFinite()) volumeGain.coerceIn(0.15f, 1f) else 1f,
             sleepFadeSeconds = sleepFadeSeconds.takeIf { it in SupportedSleepFadeSeconds } ?: 15,
             editionPreference =
                 editionPreference.takeIf { it in EditionPreference.supported }

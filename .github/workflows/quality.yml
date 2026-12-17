@@ -39,8 +39,8 @@ jobs:
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: native-${{ runner.os }}-ndk30.0.16248370-cmake3.31.6-v2-${{ hashFiles('core/native/src/main/cpp/**') }}
-          restore-keys: native-${{ runner.os }}-ndk30.0.16248370-cmake3.31.6-v2-
+          key: native-${{ runner.os }}-ndk30.0.16248370-cmake3.31.6-v3-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts') }}
+          restore-keys: native-${{ runner.os }}-ndk30.0.16248370-cmake3.31.6-v3-
       - name: Set up tools
         run: |
           python3 -m pip install black==26.10.1
@@ -49,8 +49,9 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;30.0.16248370" "cmake;3.31.6"
       - name: Check and build
         run: |
-          ./gradlew -Pccache -Pabis=x86_64 qualityCheck :app:assembleDebugAndroidTest
-          ./gradlew -Pccache -Pabis=arm64-v8a,x86_64 -PsplitApks :app:assembleRelease
+          ./gradlew -Pccache -Pabis=x86_64 qualityCheck :app:assembleDebugAndroidTest :benchmark:assembleBenchmark
+          ./gradlew -Pccache -Pabis=x86_64 -PsmokeTest :app:assembleSmoke :app:assembleSmokeAndroidTest
+          ./gradlew -Pccache -PsplitApks :app:assembleRelease
       - name: Native cache statistics
         if: always()
         run: ccache --show-stats

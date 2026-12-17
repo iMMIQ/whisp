@@ -46,7 +46,9 @@ object WindowExperiencePolicy {
 
     fun resolveActivity(input: ActivityInput): ActivityDecision {
         val flagSecure =
-            input.appLocked || (input.sdkInt >= 33 && input.hideRecents && !input.activityResumed)
+            input.appLocked ||
+                (input.sdkInt >= 33 && input.hideRecents && !input.activityResumed) ||
+                (input.sdkInt < 33 && (input.hideRecents || input.appLockEnabled))
         val recentsScreenshotEnabled = !input.hideRecents && !input.appLockEnabled
         val autoPipEligible =
             !input.appLocked &&

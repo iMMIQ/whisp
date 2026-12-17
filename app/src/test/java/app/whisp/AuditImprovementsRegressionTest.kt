@@ -486,4 +486,176 @@ class AuditImprovementsRegressionTest {
                 env.close()
             }
         }
+
+    @Test
+    fun trackStatePartialUpsertMergesFieldsWithoutUpsertSyntaxAndSkipsMissingTracks() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val dao = env.library.dao
+                dao.putSource(SourceEntity("s1", "Local", "local", "content://root"))
+                dao.putWorks(
+                    listOf(WorkEntity("w1", "RJ000888", "W", "W", "VA", "VA", sourceId = "s1")),
+                )
+                dao.putTracks(
+                    listOf(
+                        TrackEntity("t1", "w1", "T1", "01.mp3", "01.mp3", 1, 60_000L),
+                    ),
+                )
+                dao.upsertTrackPosition("missing-track", 5_000L, 100L)
+                assertNull(dao.trackState("missing-track"))
+
+                dao.upsertTrackPosition("t1", 12_000L, 100L)
+                dao.upsertTrackSubtitleOffset("t1", -350L, 200L)
+                dao.upsertTrackSubtitleSelection("t1", "sub-a", "sub-b", 300L)
+                val merged = dao.trackState("t1")!!
+                assertEquals(12_000L, merged.positionMs)
+                assertEquals(-350L, merged.subtitleOffsetMs)
+                assertEquals("sub-a", merged.primarySubtitleId)
+                assertEquals("sub-b", merged.secondarySubtitleId)
+                assertEquals(300L, merged.updatedAt)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun backupRestoreIsFavoriteIdempotentAndRemapsSleepAnchor() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val dao = env.library.dao
+                dao.putSource(SourceEntity("s1", "Local", "local", "content://root"))
+                dao.putWorks(
+                    listOf(
+                        WorkEntity("w-local", "RJ000999", "W", "W", "VA", "VA", sourceId = "s1"),
+                    ),
+                )
+                dao.putTracks(
+                    listOf(
+                        TrackEntity("t-local", "w-local", "T1", "01.mp3", "01.mp3", 1, 60_000L),
+                    ),
+                )
+                val snapshot =
+                    WhispBackupSnapshot(
+                        version = 2,
+                        exportedAt = 5000L,
+                        settings =
+                            Settings(
+                                playbackSpeed = Float.NaN,
+                                volumeGain = Float.POSITIVE_INFINITY,
+                            ),
+                        sleepStartAnchor =
+                            PersistedSleepAnchor("w-local", "t-local", 9_000L, 5000L),
+                        works =
+                            listOf(
+                                BackupWorkCustomization(
+                                    workId = "w-local",
+                                    rj = "RJ000999",
+                                    title = "W",
+                                    originalTitle = "W",
+                                    artist = "VA",
+                                    originalArtist = "VA",
+                                    favorite = true,
+                                ),
+                                BackupWorkCustomization(
+                                    workId = "other-device-id",
+                                    rj = "RJ000999",
+                                    title = "W",
+                                    originalTitle = "W",
+                                    artist = "VA",
+                                    originalArtist = "VA",
+                                    favorite = true,
+                                ),
+                            ),
+                    )
+                LibraryBackup.importSnapshot(snapshot, env.library, env.settings)
+                assertTrue(
+                    "Duplicate backup entries for the same work must never toggle favorite off",
+                    dao.work("w-local")!!.favorite,
+                )
+                assertEquals("w-local", env.settings.currentSleepStartAnchor()?.workId)
+                val normalized = env.settings.settings.value.normalized()
+                assertEquals(1f, normalized.playbackSpeed, 0.001f)
+                assertEquals(1f, normalized.volumeGain, 0.001f)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun securityHardeningBlocksScoBypassLegacyHideRecentsNonFiniteAndRedirectedLogin() =
+        runBlocking {
+            // 1. Bluetooth SCO (smartwatch HFP) must not disable built-in speaker guard.
+            val scoOnly =
+                app.whisp.system.AudioDeviceMonitor.resolveSnapshot(
+                    listOf(
+                        app.whisp.system.AudioDeviceDescriptor(
+                            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                            "SmartWatch",
+                        ),
+                    ),
+                )
+            assertTrue(scoOnly.isBuiltInSpeakerOnly)
+
+            // 2. API 28-32 hideRecents enforces FLAG_SECURE.
+            val legacyPrivacy =
+                app.whisp.ui.WindowExperiencePolicy.resolveActivity(
+                    app.whisp.ui.WindowExperiencePolicy.ActivityInput(
+                        sdkInt = 31,
+                        activityResumed = true,
+                        appLockEnabled = false,
+                        appLocked = false,
+                        hideRecents = true,
+                        hideArtwork = false,
+                        hasVideo = false,
+                        videoPlaying = false,
+                        audioOnly = false,
+                        videoOutputActive = false,
+                    ),
+                )
+            assertTrue(legacyPrivacy.flagSecure)
+
+            // 3. WhispAudioProcessor rejects invalid zero channel/sampleRate formats.
+            val dsp = WhispAudioProcessor()
+            assertEquals(
+                AudioProcessor.AudioFormat.NOT_SET,
+                dsp.configure(AudioProcessor.AudioFormat(44_100, 0, C.ENCODING_PCM_16BIT)),
+            )
+            assertEquals(
+                AudioProcessor.AudioFormat.NOT_SET,
+                dsp.configure(AudioProcessor.AudioFormat(0, 2, C.ENCODING_PCM_16BIT)),
+            )
+
+            // 4. ExternalIntentParser handles trailing slash and non-ASCII numeral locales.
+            val originalLocale = java.util.Locale.getDefault()
+            try {
+                java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-EG"))
+                val action =
+                    ExternalIntentParser.parseTextPayload("https://asmr.one/work/123456/")
+                        as ExternalLaunchAction.OpenWorkCode
+                assertEquals("RJ123456", action.code)
+                assertEquals(123456L, action.asmrId)
+            } finally {
+                java.util.Locale.setDefault(originalLocale)
+            }
+
+            // 5. SubtitleTimeline rejects NaN/Infinity timestamps.
+            assertTrue(SubtitleTimeline.lrc("[00:NaN]bad\n[00:Infinity]bad").isEmpty())
+
+            // 6. AsmrOneClient.login refuses 307 redirects so credentials cannot be forwarded.
+            mockwebserver3.MockWebServer().use { server ->
+                server.start()
+                server.enqueue(
+                    mockwebserver3.MockResponse.Builder()
+                        .code(307)
+                        .addHeader("Location", "https://attacker.example/steal")
+                        .build(),
+                )
+                try {
+                    AsmrOneClient(okhttp3.OkHttpClient(), server.url("/")).login("user", "secret")
+                    fail("Login must refuse HTTP 307 redirects")
+                } catch (_: java.io.IOException) {}
+            }
+        }
 }

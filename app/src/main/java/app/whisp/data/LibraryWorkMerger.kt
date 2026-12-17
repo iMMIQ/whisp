@@ -75,7 +75,9 @@ internal class LibraryWorkMerger(
             } ?: freshWork
         val offlinePresent =
             attachments.all { it.id in offlineFiles } &&
-                (mergedWork.coverId == null || mergedWork.coverId in offlineFiles)
+                (mergedWork.coverId == null ||
+                    mergedWork.coverId in offlineFiles ||
+                    mergedWork.coverId in customArtworkFiles)
         val retainedWork =
             mergedWork.copy(
                 offlineAttachments = mergedWork.offlineAttachments && offlinePresent,

@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,24 +81,33 @@ private class PdfSession(
     val pageCount: Int = renderer.pageCount
     private val lock = Mutex()
     @Volatile private var closed = false
-    // Keep GC-managed bitmaps without recycling so Compose never draws a recycled bitmap.
-    private val cache = LruCache<Int, Bitmap>(6)
+    // Keep GC-managed bitmaps bounded by byte budget (32 MiB) and keyed by (page, width) so
+    // orientation changes re-render sharply without excessive native RAM.
+    private val cache =
+        object : LruCache<Long, Bitmap>(32 * 1024 * 1024) {
+            override fun sizeOf(key: Long, value: Bitmap): Int =
+                value.allocationByteCount.coerceAtLeast(1)
+        }
+
+    private fun cacheKey(index: Int, width: Int): Long =
+        (index.toLong() shl 32) or (width.toLong() and 0xffffffffL)
 
     suspend fun renderPage(index: Int, targetWidthPx: Int): ImageBitmap? {
         if (closed) return null
-        cache.get(index)?.let {
+        val width = targetWidthPx.coerceIn(480, 2048)
+        val key = cacheKey(index, width)
+        cache.get(key)?.let {
             return it.asImageBitmap()
         }
         return withContext(Dispatchers.IO) {
             lock.withLock {
                 if (closed) return@withLock null
-                cache.get(index)?.let {
+                cache.get(key)?.let {
                     return@withLock it.asImageBitmap()
                 }
                 if (index !in 0 until pageCount) return@withLock null
                 runCatching {
                     renderer.openPage(index).use { page ->
-                        val width = targetWidthPx.coerceIn(480, 2048)
                         val aspect =
                             if (page.width > 0) page.height.toFloat() / page.width.toFloat()
                             else 1.414f
@@ -110,7 +120,7 @@ private class PdfSession(
                             null,
                             PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
                         )
-                        cache.put(index, bitmap)
+                        cache.put(key, bitmap)
                         bitmap.asImageBitmap()
                     }
                 }
@@ -150,7 +160,7 @@ internal fun PdfViewerDialog(
     var session by remember(attachment.id) { mutableStateOf<PdfSession?>(null) }
     var loading by remember(attachment.id) { mutableStateOf(true) }
     var error by remember(attachment.id) { mutableStateOf<String?>(null) }
-    var nightInvert by remember { mutableStateOf(true) }
+    var nightInvert by rememberSaveable { mutableStateOf(true) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(attachment.id) {
@@ -158,24 +168,27 @@ internal fun PdfViewerDialog(
         error = null
         var loaded: PdfSession? = null
         try {
-            loaded =
-                withContext(Dispatchers.IO) {
-                    val dir = File(context.cacheDir, "pdf-preview").apply { mkdirs() }
-                    val temp = File(dir, "${UUID.randomUUID()}.pdf")
-                    var pfd: ParcelFileDescriptor? = null
-                    try {
-                        temp.sink().buffer().use { sink ->
-                            graph.library.streamAssetToSink(attachment.id, sink, 64 * 1024 * 1024)
-                        }
-                        pfd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
-                        val renderer = PdfRenderer(pfd)
-                        PdfSession(temp, pfd, renderer)
-                    } catch (t: Throwable) {
-                        runCatching { pfd?.close() }
-                        temp.delete()
-                        throw t
-                    }
+            withContext(Dispatchers.IO) {
+                val dir = File(context.cacheDir, "pdf-preview").apply { mkdirs() }
+                val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+                dir.listFiles()?.forEach { stale ->
+                    if (stale.isFile && stale.lastModified() < cutoff) stale.delete()
                 }
+                val temp = File(dir, "${UUID.randomUUID()}.pdf")
+                var pfd: ParcelFileDescriptor? = null
+                try {
+                    temp.sink().buffer().use { sink ->
+                        graph.library.streamAssetToSink(attachment.id, sink, 64 * 1024 * 1024)
+                    }
+                    pfd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val renderer = PdfRenderer(pfd)
+                    loaded = PdfSession(temp, pfd, renderer)
+                } catch (t: Throwable) {
+                    runCatching { pfd?.close() }
+                    temp.delete()
+                    throw t
+                }
+            }
             session = loaded
             loaded = null
         } catch (e: CancellationException) {

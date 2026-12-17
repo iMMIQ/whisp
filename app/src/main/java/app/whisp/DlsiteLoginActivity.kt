@@ -215,12 +215,12 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                     request: WebResourceRequest,
                                                 ): Boolean {
                                                     val uri = request.url
+                                                    val scheme = uri.scheme?.lowercase()
+                                                    val host = uri.host?.lowercase().orEmpty()
                                                     if (
-                                                        uri.scheme == "https" &&
-                                                            (uri.host == "dlsite.com" ||
-                                                                uri.host
-                                                                    .orEmpty()
-                                                                    .endsWith(".dlsite.com"))
+                                                        scheme == "https" &&
+                                                            (host == "dlsite.com" ||
+                                                                host.endsWith(".dlsite.com"))
                                                     )
                                                         return false
                                                     if (request.isForMainFrame) socialLogin = true
@@ -243,7 +243,11 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                     val parsed = url.toUri()
                                                     val path = parsed.path.orEmpty()
                                                     if (
-                                                        parsed.host == "play.dlsite.com" &&
+                                                        parsed.scheme.equals("https", true) &&
+                                                            parsed.host.equals(
+                                                                "play.dlsite.com",
+                                                                true,
+                                                            ) &&
                                                             !path.startsWith("/login")
                                                     ) {
                                                         verify()

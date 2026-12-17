@@ -259,8 +259,8 @@ class AsmrOneIntegrationTest {
             ui.waitUntil(10000) {
                 ui.onAllNodes(
                         SemanticsMatcher.expectValue(
-                            androidx.compose.ui.semantics.SemanticsProperties.StateDescription,
-                            "封面已加载",
+                            app.whisp.ui.ArtworkLoadStateKey,
+                            "loaded",
                         ),
                     )
                     .fetchSemanticsNodes()

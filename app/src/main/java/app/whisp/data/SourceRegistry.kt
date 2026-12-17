@@ -284,9 +284,7 @@ class SourceRegistry(
             SourceKind.ASMRONE -> asmrClient(source).copyToSink(rawUri, sink, limit)
             SourceKind.DLSITE -> {
                 val res = dlsiteResource(source.id, assetId)
-                val bytes = res.client.resourceBytes(res.workno, res.path, limit)
-                sink.write(bytes)
-                bytes.size.toLong()
+                res.client.resourceToSink(res.workno, res.path, sink, limit)
             }
             SourceKind.SMB ->
                 smb.open(source, secrets.decryptCached(source), rawUri).use {
@@ -391,20 +389,7 @@ class SourceRegistry(
                     }
                 }
             else -> {
-                val safeFallbackHttp =
-                    http
-                        .newBuilder()
-                        .addNetworkInterceptor { chain ->
-                            val req = chain.request()
-                            if (
-                                req.header("Authorization") != null &&
-                                    headersProvider(req.url.toString())["Authorization"] == null
-                            ) {
-                                throw IOException("文件重定向超出来源根目录")
-                            }
-                            chain.proceed(req)
-                        }
-                        .build()
+                val safeFallbackHttp = fallbackMediaHttp(headersProvider)
                 ResolvingDataSource.Factory(
                         DefaultDataSource.Factory(
                             context,
@@ -418,6 +403,38 @@ class SourceRegistry(
                     .createDataSource()
             }
         }
+
+    @Volatile private var cachedFallbackHeadersProvider: ((String) -> Map<String, String>)? = null
+    @Volatile private var cachedFallbackHttp: OkHttpClient? = null
+
+    private fun fallbackMediaHttp(headersProvider: (String) -> Map<String, String>): OkHttpClient {
+        cachedFallbackHttp?.let { existing ->
+            if (cachedFallbackHeadersProvider === headersProvider) return existing
+        }
+        return synchronized(this) {
+            cachedFallbackHttp?.let { existing ->
+                if (cachedFallbackHeadersProvider === headersProvider) return existing
+            }
+            val built =
+                http
+                    .newBuilder()
+                    .addNetworkInterceptor { chain ->
+                        val req = chain.request()
+                        val sentAuth = req.header("Authorization")
+                        if (
+                            sentAuth != null &&
+                                headersProvider(req.url.toString())["Authorization"] != sentAuth
+                        ) {
+                            throw IOException("文件重定向超出来源根目录")
+                        }
+                        chain.proceed(req)
+                    }
+                    .build()
+            cachedFallbackHeadersProvider = headersProvider
+            cachedFallbackHttp = built
+            built
+        }
+    }
 
     private fun resolveAssetSpec(
         spec: androidx.media3.datasource.DataSpec,

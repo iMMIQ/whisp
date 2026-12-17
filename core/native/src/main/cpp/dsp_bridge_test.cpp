@@ -47,6 +47,7 @@ void jni_set_float_region(JNIEnv *, jfloatArray arr, jsize start, jsize len, con
         return;
     std::memcpy(a->values.data() + start, buf, static_cast<size_t>(len) * sizeof(float));
 }
+jboolean jni_exception_check(JNIEnv *) { return JNI_FALSE; }
 } // namespace
 
 int main() {
@@ -56,6 +57,7 @@ int main() {
     table.GetArrayLength = jni_array_len;
     table.GetFloatArrayRegion = jni_get_float_region;
     table.SetFloatArrayRegion = jni_set_float_region;
+    table.ExceptionCheck = jni_exception_check;
     JNIEnv env{&table};
 
     FakeFloatArray state{std::vector<float>(5, 0.0f)};
@@ -196,6 +198,27 @@ int main() {
                &env, nullptr, reinterpret_cast<jobject>(&in16), 0,
                reinterpret_cast<jobject>(&out16), 0, 999, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f,
                0.05f, 0.002f, state_ref) == JNI_FALSE);
+
+    // 10. Unaligned offsets and overlapping ranges return JNI_FALSE safely.
+    assert(Java_app_whisp_playback_DspNative_processPcm16Stereo(
+               &env, nullptr, reinterpret_cast<jobject>(&in16), 1,
+               reinterpret_cast<jobject>(&out16), 0, 4, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f,
+               0.05f, 0.002f, state_ref) == JNI_FALSE);
+    assert(Java_app_whisp_playback_DspNative_processPcm16Stereo(
+               &env, nullptr, reinterpret_cast<jobject>(&in16), 0, reinterpret_cast<jobject>(&in16),
+               4, 4, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_FALSE);
+
+    // 11. Non-finite parameters are sanitized rather than poisoning DSP state.
+    state.values.assign(5, 0.0f);
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 4, JNI_FALSE, JNI_FALSE, 2, NAN, INFINITY, INFINITY, NAN, -INFINITY,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 8; ++i)
+        assert(std::isfinite(out_f[i]));
+    for (float s : state.values)
+        assert(std::isfinite(s));
 
     std::puts("dsp_bridge_test passed");
     return 0;

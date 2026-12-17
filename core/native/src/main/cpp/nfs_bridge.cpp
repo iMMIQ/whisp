@@ -125,8 +125,8 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_app_whisp_data_NfsNative_entries(
         return nullptr;
     nfsdir *dir = nullptr;
     const int status = nfs_opendir(conn->ctx, relative.data, &dir);
-    if (status < 0) {
-        NfsOps::fail(env, status, nullptr);
+    if (status < 0 || !dir) {
+        NfsOps::fail(env, status < 0 ? status : -EIO, nullptr);
         return nullptr;
     }
     whisp_fs::DirEntryList<uint32_t> entries;

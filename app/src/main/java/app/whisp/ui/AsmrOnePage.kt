@@ -99,10 +99,13 @@ internal fun AsmrOnePage(
         }
     }
     LaunchedEffect(sourceId, initialFacet, catalog) {
-        if (initialFacet != null && catalog.query.value == null) {
+        val saved = decodeAsmrQuery(displayedQuery)?.takeIf { it.sourceId == sourceId }
+        if (catalog.query.value == null && saved != null && saved != AsmrQuery(sourceId)) {
+            catalog.submit(saved)
+        } else if (initialFacet != null && catalog.query.value == null) {
             catalog.submit(AsmrQuery(sourceId, facets = listOf(initialFacet)))
         } else if (catalog.query.value?.sourceId != sourceId) {
-            catalog.submit(AsmrQuery(sourceId))
+            catalog.submit(saved ?: AsmrQuery(sourceId))
         }
     }
 

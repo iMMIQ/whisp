@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okio.Buffer
 import okio.BufferedSink
 
@@ -80,23 +82,36 @@ class LibraryStore(
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptySet())
     }
 
-    private val orphanOverflowActive = AtomicBoolean(false)
+    private val orphanSyncMutex = Mutex()
+    private var syncedOrphanOverflow: Set<String> = emptySet()
 
     private suspend fun prepareOrphanQueryArgs(
         orphanIds: Set<String>,
     ): Pair<Boolean, List<String>> {
         val inline = orphanIds.take(800)
-        if (orphanIds.size > 800) {
-            val overflow = orphanIds.drop(800).map { OrphanOfflineCacheEntity(it) }
-            database.withTransaction {
-                dao.clearOrphanOfflineCache()
-                overflow.chunked(500).forEach { dao.putOrphanOfflineCache(it) }
+        val overflowSet = if (orphanIds.size > 800) orphanIds.drop(800).toSet() else emptySet()
+        orphanSyncMutex.withLock {
+            if (overflowSet != syncedOrphanOverflow) {
+                if (overflowSet.isNotEmpty()) {
+                    val rows = overflowSet.map { OrphanOfflineCacheEntity(it) }
+                    database.withTransaction {
+                        dao.clearOrphanOfflineCache()
+                        rows.chunked(500).forEach { dao.putOrphanOfflineCache(it) }
+                    }
+                } else {
+                    dao.clearOrphanOfflineCache()
+                }
+                syncedOrphanOverflow = overflowSet
             }
-            orphanOverflowActive.set(true)
-        } else if (orphanOverflowActive.compareAndSet(true, false)) {
-            dao.clearOrphanOfflineCache()
         }
         return inline.isNotEmpty() to inline.ifEmpty { listOf("") }
+    }
+
+    val workCountsBySource: StateFlow<Map<String, Int>> by lazy {
+        dao.observeWorkCountsBySource()
+            .map { rows -> rows.associate { it.sourceId to it.count } }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -133,10 +148,12 @@ class LibraryStore(
     private class TrackedSharedFlow<T>(
         private val delegate: SharedFlow<T>,
         private val activeCollectors: AtomicInteger,
+        private val everCollected: AtomicBoolean,
         private val evicted: AtomicBoolean,
         private val cacheScope: CoroutineScope,
     ) : SharedFlow<T> by delegate {
         override suspend fun collect(collector: FlowCollector<T>): Nothing {
+            everCollected.set(true)
             activeCollectors.incrementAndGet()
             try {
                 delegate.collect(collector)
@@ -151,6 +168,7 @@ class LibraryStore(
     private class CachedPagedWorks(
         val cacheScope: CoroutineScope,
         val activeCollectors: AtomicInteger,
+        val everCollected: AtomicBoolean,
         val evicted: AtomicBoolean,
         val flow: Flow<PagingData<WorkEntity>>,
     )
@@ -165,7 +183,18 @@ class LibraryStore(
                     if (entry != null) {
                         entry.evicted.set(true)
                         if (entry.activeCollectors.get() == 0) {
-                            entry.cacheScope.cancel()
+                            if (entry.everCollected.get()) {
+                                entry.cacheScope.cancel()
+                            } else {
+                                // Grace window so a caller that just received this flow can still
+                                // start collecting before the evicted scope is torn down.
+                                scope.launch {
+                                    delay(5_000L)
+                                    if (entry.activeCollectors.get() == 0 && entry.evicted.get()) {
+                                        entry.cacheScope.cancel()
+                                    }
+                                }
+                            }
                         }
                     }
                     return true
@@ -209,6 +238,7 @@ class LibraryStore(
                             scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]),
                         )
                     val activeCollectors = AtomicInteger(0)
+                    val everCollected = AtomicBoolean(false)
                     val evicted = AtomicBoolean(false)
                     val cached =
                         orphanOfflineWorkIds
@@ -260,17 +290,32 @@ class LibraryStore(
                             .cachedIn(cacheScope)
                     val trackedFlow: Flow<PagingData<WorkEntity>> =
                         if (cached is SharedFlow<PagingData<WorkEntity>>) {
-                            TrackedSharedFlow(cached, activeCollectors, evicted, cacheScope)
+                            TrackedSharedFlow(
+                                cached,
+                                activeCollectors,
+                                everCollected,
+                                evicted,
+                                cacheScope,
+                            )
                         } else {
                             cached
-                                .onStart { activeCollectors.incrementAndGet() }
+                                .onStart {
+                                    everCollected.set(true)
+                                    activeCollectors.incrementAndGet()
+                                }
                                 .onCompletion {
                                     if (activeCollectors.decrementAndGet() == 0 && evicted.get()) {
                                         cacheScope.cancel()
                                     }
                                 }
                         }
-                    CachedPagedWorks(cacheScope, activeCollectors, evicted, trackedFlow)
+                    CachedPagedWorks(
+                        cacheScope,
+                        activeCollectors,
+                        everCollected,
+                        evicted,
+                        trackedFlow,
+                    )
                 }
                 .flow
         }
@@ -406,7 +451,8 @@ class LibraryStore(
     }
 
     suspend fun updateWorkVolumeOffset(id: String, db: Float) {
-        dao.updateWorkVolumeOffset(id, db.coerceIn(-12f, 12f))
+        val safeDb = if (db.isFinite()) db.coerceIn(-12f, 12f) else 0f
+        dao.updateWorkVolumeOffset(id, safeDb)
     }
 
     suspend fun saveBookmark(bookmark: BookmarkEntity) = dao.saveBookmark(bookmark)
@@ -468,26 +514,25 @@ class LibraryStore(
             }
         }
 
-    fun dlsitePurchases(sourceId: String): Flow<List<DlsiteOwnedWork>> {
+    fun dlsitePurchases(sourceId: String): Flow<List<DlsiteOwnedWork>> = flow {
         var previousDecoded = emptyMap<String, Pair<String, DlsiteOwnedWork>>()
-        return dao.observeDlsitePurchases(sourceId)
-            .map { rows ->
-                val nextDecoded = HashMap<String, Pair<String, DlsiteOwnedWork>>(rows.size)
-                val list = rows.mapNotNull { row ->
-                    val cached = previousDecoded[row.workno]
-                    val decoded =
-                        if (cached != null && cached.first == row.snapshot) cached.second
-                        else decodeOwnedWork(row.snapshot)
-                    if (decoded != null) {
-                        nextDecoded[row.workno] = row.snapshot to decoded
-                    }
-                    decoded
+        dao.observeDlsitePurchases(sourceId).collect { rows ->
+            val nextDecoded = HashMap<String, Pair<String, DlsiteOwnedWork>>(rows.size)
+            val list = rows.mapNotNull { row ->
+                val cached = previousDecoded[row.workno]
+                val decoded =
+                    if (cached != null && cached.first == row.snapshot) cached.second
+                    else decodeOwnedWork(row.snapshot)
+                if (decoded != null) {
+                    nextDecoded[row.workno] = row.snapshot to decoded
                 }
-                previousDecoded = nextDecoded
-                list
+                decoded
             }
-            .flowOn(Dispatchers.Default)
+            previousDecoded = nextDecoded
+            emit(list)
+        }
     }
+        .flowOn(Dispatchers.Default)
 
     fun dlsitePurchasesState(sourceId: String): StateFlow<List<DlsiteOwnedWork>?> =
         synchronized(dlsitePurchasesCache) {

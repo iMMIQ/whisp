@@ -42,14 +42,16 @@ export WHISP_BLACK="$PWD/.venv/bin/black"
 
 | 子任务 | 检查范围与作用 |
 | --- | --- |
-| `spotlessCheck` | 校验 `app/src/**/*.kt`、`*.gradle.kts` 以及 Markdown、属性文件、ProGuard 规则和版本目录的尾随空白与末尾换行 |
+| `spotlessCheck` | 校验 `app/src/**/*.kt`、`core/*/src/**/*.kt`、`benchmark/src/**/*.kt`、`*.gradle.kts` 以及 Markdown、属性文件、ProGuard 规则和版本目录的尾随空白与末尾换行 |
 | `pythonFormatCheck` | 使用 `black --required-version 26.10.1 --check tools` 校验 Python 工具脚本格式 |
 | `publicContentCheck` | 执行 `python3 tools/check-public-content.py`，拦截敏感信息与非公开文件 |
-| `cppFormatCheck` | 使用 `clang-format-19 --dry-run --Werror` 校验 `core/native/src/main/cpp/` 下 JNI 桥接与测试代码 |
+| `cppFormatCheck` | 使用 `clang-format-19 --dry-run --Werror` 校验 `core/native/src/main/cpp/` 下全部 C/C++ 源码与头文件 |
 | `nativeHostTest` | 在主机端以 `-DWHISP_BUILD_HOST_TESTS=ON` 编译并运行 C++ JNI 桥接测试（启用 ASan + UBSan） |
-| `:app:testDebugUnitTest` | 运行全部 JVM 单元测试（并行 fork，离线 Robolectric） |
-| `:app:lintDebug` | Debug 变体 Android Lint 检查 |
-| `:app:lintRelease` | Release 变体 Android Lint 检查 |
+| `:core:model:testDebugUnitTest` | 运行 `:core:model` 纯领域模型与工具类单元测试 |
+| `:app:testDebugUnitTest` | 运行全部应用层 JVM 单元测试（并行 fork，离线 Robolectric） |
+| `:app:lintDebug` / `:app:lintRelease` | 应用 Debug / Release 变体 Android Lint 检查（启用 `warningsAsErrors`） |
+| `:core:model:lintRelease` / `:core:native:lintRelease` | 核心模型与原生桥接模块 Release Lint 检查 |
+| `:benchmark:compileBenchmarkKotlin` | 校验 Macrobenchmark 与 Baseline Profile 采集代码编译 |
 
 ---
 

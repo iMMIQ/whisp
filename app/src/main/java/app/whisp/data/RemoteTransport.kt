@@ -38,6 +38,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import okio.Buffer
 import okio.BufferedSink
+import okio.buffer
+import okio.sink
 
 const val MIB = 1024L * 1024
 
@@ -364,25 +366,39 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
         val initialGeneration = borrowed.second
         val expectedLength = reader.length
         return object : RemoteReadHandle {
-            private var currentSession = initialSession
-            private var currentGeneration = initialGeneration
-            private var currentReader = reader
-            private var broken = false
-            private var closed = false
+            private val handleLock = Any()
+            @Volatile private var currentSession = initialSession
+            @Volatile private var currentGeneration = initialGeneration
+            @Volatile private var currentReader = reader
+            @Volatile private var broken = false
+            @Volatile private var closed = false
 
             override val length: Long
                 get() = expectedLength
 
             override fun read(buffer: ByteArray, offset: Long, bufferOffset: Int, count: Int): Int {
+                val activeReader =
+                    synchronized(handleLock) {
+                        if (closed) throw IOException("连接已关闭")
+                        currentReader
+                    }
                 try {
-                    return currentReader.read(buffer, offset, bufferOffset, count)
+                    return activeReader.read(buffer, offset, bufferOffset, count)
                 } catch (firstError: Exception) {
                     if (closed || Thread.currentThread().isInterrupted) {
                         broken = true
                         throw firstError
                     }
-                    runCatching { currentReader.close() }
-                    runCatching { currentSession.close() }
+                    val (oldSession, oldReader) =
+                        synchronized(handleLock) {
+                            if (closed) {
+                                broken = true
+                                throw firstError
+                            }
+                            currentSession to currentReader
+                        }
+                    runCatching { oldReader.close() }
+                    runCatching { oldSession.close() }
                     val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
                     val freshSession =
                         try {
@@ -391,6 +407,10 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             broken = true
                             throw firstError
                         }
+                    if (closed) {
+                        runCatching { freshSession.close() }
+                        throw firstError
+                    }
                     val freshReader =
                         try {
                             openFile(freshSession, relativePath)
@@ -399,9 +419,22 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             broken = true
                             throw openError
                         }
-                    currentSession = freshSession
-                    currentGeneration = freshGen
-                    currentReader = freshReader
+                    val installed =
+                        synchronized(handleLock) {
+                            if (closed) {
+                                false
+                            } else {
+                                currentSession = freshSession
+                                currentGeneration = freshGen
+                                currentReader = freshReader
+                                true
+                            }
+                        }
+                    if (!installed) {
+                        runCatching { freshReader.close() }
+                        runCatching { freshSession.close() }
+                        throw firstError
+                    }
                     if (freshReader.length != expectedLength) {
                         broken = true
                         throw IOException("$protocol：文件已改变，请重新扫描")
@@ -416,18 +449,25 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
             }
 
             override fun close() {
-                if (closed) return
-                closed = true
+                val (sessionToClose, readerToClose, genToRelease, isBroken) =
+                    synchronized(handleLock) {
+                        if (closed) return
+                        closed = true
+                        Quad(currentSession, currentReader, currentGeneration, broken)
+                    }
+                var failed = isBroken
                 try {
-                    currentReader.close()
+                    readerToClose.close()
                 } catch (_: Exception) {
-                    broken = true
+                    failed = true
                 } finally {
-                    release(key, currentSession, currentGeneration, broken)
+                    release(key, sessionToClose, genToRelease, failed)
                 }
             }
         }
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }
 
 fun RemoteReadHandle.readFull(limit: Int, errorMessage: String = "文件读取中断"): ByteArray =
@@ -629,6 +669,22 @@ internal fun atomicFile(file: File, bytes: ByteArray) {
     try {
         Files.write(temp, bytes)
         Files.move(temp, file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    } finally {
+        Files.deleteIfExists(temp)
+    }
+}
+
+internal suspend fun atomicStream(
+    file: File,
+    write: suspend (BufferedSink) -> Long,
+): Long {
+    val parent = file.absoluteFile.parentFile!!
+    Files.createDirectories(parent.toPath())
+    val temp = Files.createTempFile(parent.toPath(), file.name + ".", ".tmp")
+    return try {
+        val written = temp.toFile().sink().buffer().use { sink -> write(sink) }
+        Files.move(temp, file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        written
     } finally {
         Files.deleteIfExists(temp)
     }

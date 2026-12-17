@@ -296,9 +296,9 @@ class WhispImages(
                                 }
                             if (written <= 0L) throw IOException("图片不可读")
                             editor.commitAndOpenSnapshot()
-                        } catch (e: Exception) {
-                            editor.abort()
-                            throw e
+                        } catch (t: Throwable) {
+                            runCatching { editor.abort() }
+                            throw t
                         }
                     if (snapshot != null) {
                         storageChanged()

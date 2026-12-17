@@ -19,6 +19,8 @@ data class DisplayCue(
 
 @androidx.annotation.OptIn(UnstableApi::class)
 object SubtitleTimeline {
+    private val lrcTimestamp = Regex("\\[((?:\\d+:)?\\d+:\\d+(?:[.,]\\d+)?)\\]")
+    private val lrcOffset = Regex("\\[offset:([+-]?\\d+)\\]", RegexOption.IGNORE_CASE)
     private val enhancedLrcTag = Regex("<(?:\\d+:)?\\d+:\\d+(?:[.,]\\d+)?>")
     private val assOverrideTag = Regex("\\{\\\\[^}]*\\}")
     private val assDrawingTag = Regex("\\{[^}]*\\\\p[1-9][^}]*\\}")
@@ -31,8 +33,11 @@ object SubtitleTimeline {
         val parts = value.trim().replace(',', '.').split(':')
         require(parts.size in 2..3)
         val seconds = parts.last().toDouble()
+        require(seconds.isFinite() && seconds >= 0.0)
         val minutes = parts[parts.lastIndex - 1].toLong()
+        require(minutes >= 0L)
         val hours = if (parts.size == 3) parts[0].toLong() else 0L
+        require(hours >= 0L)
         return (hours * 3600000 + minutes * 60000 + seconds * 1000).toLong()
     }
 
@@ -117,28 +122,22 @@ object SubtitleTimeline {
     }
 
     fun lrc(content: String): List<Cue> {
-        val timestamp = Regex("\\[((?:\\d+:)?\\d+:\\d+(?:[.,]\\d+)?)\\]")
-        val offset =
-            Regex("\\[offset:([+-]?\\d+)\\]", RegexOption.IGNORE_CASE)
-                .find(content)
-                ?.groupValues
-                ?.get(1)
-                ?.toLongOrNull() ?: 0L
+        val offset = lrcOffset.find(content)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         // Keep empty-text timestamp markers so silence breaks terminate the previous cue cleanly.
         val rawEvents =
             content
-                .lines()
+                .lineSequence()
                 .flatMap { line ->
-                    val matches = timestamp.findAll(line).toList()
-                    if (matches.isEmpty()) emptyList()
+                    val matches = lrcTimestamp.findAll(line).toList()
+                    if (matches.isEmpty()) emptySequence()
                     else {
                         val cleaned =
                             line
-                                .replace(timestamp, "")
+                                .replace(lrcTimestamp, "")
                                 .replace(enhancedLrcTag, "")
                                 .let(::cleanTimedText)
                                 .trim()
-                        matches.mapNotNull { match ->
+                        matches.asSequence().mapNotNull { match ->
                             runCatching {
                                 (time(match.groupValues[1]) + offset).coerceAtLeast(0L) to cleaned
                             }
@@ -146,6 +145,7 @@ object SubtitleTimeline {
                         }
                     }
                 }
+                .toList()
                 .sortedBy { it.first }
                 .groupBy({ it.first }, { it.second })
                 .map { (start, texts) ->

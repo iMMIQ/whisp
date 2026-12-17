@@ -111,7 +111,7 @@ Debian / Ubuntu 上可安装基础工具：
 sudo apt-get install openjdk-21-jdk-headless adb cmake ninja-build clang-format-19
 ```
 
-> 构建原生 NFS 库时，CMake 默认按固定提交和 SHA-256 下载 `libnfs 8.0.0` 源码；离线重建方式见 [原生依赖说明](docs/NATIVE.md)。
+> 构建原生 NFS 与 SMB2 库时，CMake 默认按固定提交和 SHA-256 下载 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 源码；离线重建方式见 [原生依赖说明](docs/NATIVE.md)。
 
 ### 常用构建命令
 
@@ -125,7 +125,7 @@ sudo apt-get install openjdk-21-jdk-headless adb cmake ninja-build clang-format-
 # 3. 配合 ccache 加速原生重复编译
 ./gradlew -Pccache -Pabis=arm64-v8a :app:assembleDebug
 
-# 4. 构建发布版（启用 R8 与资源裁剪；默认构建 arm64-v8a，-PsplitApks -Pabis=arm64-v8a,x86_64 生成分架构 + 通用 APK）
+# 4. 构建发布版（启用 R8 与资源裁剪；默认构建 arm64-v8a，-PsplitApks 自动构建全部 64 位分架构 + 通用 APK）
 ./gradlew -PsplitApks :app:assembleRelease :app:lintRelease
 ```
 
@@ -170,5 +170,5 @@ Whisp 项目源码采用 [GNU Lesser General Public License v3.0 或更新版本
 
 - 版权与第三方声明见 [NOTICE](NOTICE)
 - LGPL v3 引用的 GPL v3 正文见 [COPYING](COPYING)
-- 原生 NFS 依赖 `libnfs 8.0.0` 的上游许可（LGPL-2.1-or-later / BSD）与配套源码重建说明见 [docs/NATIVE.md](docs/NATIVE.md)
+- 原生依赖 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 的上游许可（LGPL-2.1-or-later / BSD）与配套源码重建说明见 [docs/NATIVE.md](docs/NATIVE.md)
 - Gradle Wrapper 与其余第三方依赖各自保留其原有许可证

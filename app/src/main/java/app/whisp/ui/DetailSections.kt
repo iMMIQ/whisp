@@ -121,6 +121,14 @@ internal fun DetailLoadingState(
                         }
                     }
                 }
+            else ->
+                WhispEmptyState(
+                    icon = WhispIcons.Outlined.Headphones,
+                    title = "作品不存在或已移除",
+                    subtitle = "该作品可能已被删除或对应来源已移除",
+                ) {
+                    FilledTonalButton(onClick = back) { Text("返回") }
+                }
         }
     }
     if (showPreviewServerSheet && target is WorkDetailTarget.AsmrPreview) {

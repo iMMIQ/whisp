@@ -23,6 +23,7 @@ internal class DlsiteLibrarySync(
     private val sources: SourceRegistry,
     private val images: WhispImages,
     private val merger: LibraryWorkMerger,
+    private val detachTracks: (Set<String>) -> Unit = {},
 ) {
     companion object {
         private const val DLSITE_SYNC_OVERLAP_MS = 5 * 60_000L
@@ -254,6 +255,11 @@ internal class DlsiteLibrarySync(
                             ),
                         ),
                     )
+                }
+                if (obsoleteTracks.isNotEmpty()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        detachTracks(obsoleteTracks.toSet())
+                    }
                 }
                 merger.removeObsoleteDownloads(obsoleteTracks)
                 library.storageChanged()

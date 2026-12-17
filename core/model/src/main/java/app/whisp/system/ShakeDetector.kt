@@ -95,7 +95,12 @@ class SleepShakeDetector(
             stateMachine.reset()
             registered =
                 runCatching {
-                        manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+                        manager.registerListener(
+                            listener,
+                            sensor,
+                            SensorManager.SENSOR_DELAY_UI,
+                            200_000,
+                        )
                     }
                     .getOrDefault(false)
         } else {

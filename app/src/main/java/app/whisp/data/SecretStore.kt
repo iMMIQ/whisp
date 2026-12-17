@@ -17,7 +17,7 @@ class SecretStoreException(message: String, cause: Throwable? = null) : IOExcept
 
 open class SecretStore {
     private val alias = "whisp-source-credentials"
-    private var cachedKey: SecretKey? = null
+    @Volatile private var cachedKey: SecretKey? = null
     private val cache = lruMap<String, String>(32)
 
     @Synchronized

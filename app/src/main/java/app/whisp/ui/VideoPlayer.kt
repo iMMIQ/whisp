@@ -48,6 +48,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
@@ -76,22 +77,22 @@ internal fun VideoOutput(
     val reportBounds = LocalVideoBoundsReporter.current
     val suppressedByPip = LocalPipMode.current && !pipOverlay
     val effectiveActive = active && !suppressedByPip
-    var resumed by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
     val owner = remember { Any() }
     val attached = if (effectiveActive) player else null
-    LifecycleResumeEffect(playback, attached) {
-        resumed = true
+    LifecycleStartEffect(playback, attached) {
+        started = true
         playback.videoVisibility(owner, attached != null)
-        onPauseOrDispose {
-            resumed = false
+        onStopOrDispose {
+            started = false
             playback.videoVisibility(owner, false)
             if (!suppressedByPip) reportBounds(null)
         }
     }
     if (manageKeepScreenOn) {
-        DisposableEffect(view, resumed, effectiveActive, playing) {
+        DisposableEffect(view, started, effectiveActive, playing) {
             val previous = view.keepScreenOn
-            view.keepScreenOn = resumed && effectiveActive && playing
+            view.keepScreenOn = started && effectiveActive && playing
             onDispose { view.keepScreenOn = previous }
         }
     }
@@ -99,7 +100,7 @@ internal fun VideoOutput(
         modifier
             .background(Color.Black)
             .onGloballyPositioned { coords ->
-                if (resumed && effectiveActive && !pipOverlay) {
+                if (started && effectiveActive && !pipOverlay) {
                     val b = coords.boundsInWindow()
                     if (b.width > 1f && b.height > 1f) {
                         reportBounds(
@@ -125,6 +126,16 @@ internal fun VideoOutput(
         }
     }
 }
+
+@android.annotation.SuppressLint("DiscouragedApi")
+private fun readMaxSystemBrightness(): Float = runCatching {
+    val sysRes = android.content.res.Resources.getSystem()
+    val resId = sysRes.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    if (resId != 0) sysRes.getInteger(resId) else 255
+}
+    .getOrDefault(255)
+    .coerceAtLeast(255)
+    .toFloat()
 
 internal fun Window.setScreenBrightness(value: Float) {
     val lp = attributes
@@ -175,10 +186,11 @@ internal fun FullScreenVideo(
             if (state.videoAspectRatio >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
     }
-    DisposableEffect(activity, onBrightnessChange) {
+    val latestOnBrightnessChange by rememberUpdatedState(onBrightnessChange)
+    DisposableEffect(activity) {
         val window = activity?.window
         val originalBrightness =
-            if (onBrightnessChange == null) window?.attributes?.screenBrightness else null
+            if (latestOnBrightnessChange == null) window?.attributes?.screenBrightness else null
         val bars = activity?.let {
             WindowCompat.getInsetsController(it.window, it.window.decorView)
         }
@@ -187,8 +199,9 @@ internal fun FullScreenVideo(
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
-            if (onBrightnessChange != null) {
-                onBrightnessChange(null)
+            val callback = latestOnBrightnessChange
+            if (callback != null) {
+                callback(null)
             } else if (window != null && originalBrightness != null) {
                 window.setScreenBrightness(originalBrightness)
             }
@@ -301,11 +314,12 @@ internal fun FullScreenVideo(
                         },
                     )
                 }
-                .pointerInput(locked, active, state.durationMs) {
+                .pointerInput(locked, active) {
                     if (locked) return@pointerInput
                     val slopPx = viewConfiguration.touchSlop
                     val audioManager =
                         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val maxSystemBrightness = readMaxSystemBrightness()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var totalDx = 0f
@@ -322,10 +336,15 @@ internal fun FullScreenVideo(
                         var floatBrightness =
                             window?.attributes?.screenBrightness?.takeIf { it >= 0f }
                                 ?: runCatching {
-                                        Settings.System.getInt(
-                                            context.contentResolver,
-                                            Settings.System.SCREEN_BRIGHTNESS,
-                                        ) / 255f
+                                        val raw =
+                                            Settings.System.getInt(
+                                                context.contentResolver,
+                                                Settings.System.SCREEN_BRIGHTNESS,
+                                            )
+                                        val denom =
+                                            if (raw > maxSystemBrightness) raw.toFloat()
+                                            else maxSystemBrightness
+                                        (raw / denom).coerceIn(0.02f, 1f)
                                     }
                                     .getOrDefault(0.5f)
                         // Hold anywhere for 420 ms without dragging to engage temporary 2x
@@ -352,7 +371,10 @@ internal fun FullScreenVideo(
                                         ?: event.changes.firstOrNull()
                                         ?: break
                                 if (!change.pressed) {
-                                    if (mode == FullscreenDragMode.Seek && active) {
+                                    if (mode == FullscreenDragMode.Speed2x) {
+                                        change.consume()
+                                    } else if (mode == FullscreenDragMode.Seek && active) {
+                                        change.consume()
                                         playback.seek(seekTarget)
                                     }
                                     break
@@ -366,11 +388,12 @@ internal fun FullScreenVideo(
                                 ) {
                                     speedHoldJob?.cancel()
                                 }
+                                val durationMs = currentState.durationMs
                                 if (mode == FullscreenDragMode.None) {
                                     if (
                                         abs(totalDx) > slopPx && abs(totalDx) > abs(totalDy) * 1.2f
                                     ) {
-                                        if (active && state.durationMs > 0L) {
+                                        if (active && durationMs > 0L) {
                                             mode = FullscreenDragMode.Seek
                                             draggingHud = true
                                             haptics.tick()
@@ -389,13 +412,12 @@ internal fun FullScreenVideo(
                                     FullscreenDragMode.Seek -> {
                                         change.consume()
                                         val spanMs =
-                                            minOf(state.durationMs, 180_000L).coerceAtLeast(30_000L)
+                                            minOf(durationMs, 180_000L).coerceAtLeast(30_000L)
                                         val shift =
                                             ((totalDx / size.width.toFloat().coerceAtLeast(1f)) *
                                                     spanMs)
                                                 .toLong()
-                                        seekTarget =
-                                            (startPos + shift).coerceIn(0L, state.durationMs)
+                                        seekTarget = (startPos + shift).coerceIn(0L, durationMs)
                                         val diffSec = ((seekTarget - startPos) / 1000L).toInt()
                                         val sign = if (diffSec >= 0) "+" else "−"
                                         hudText = "${clock(seekTarget)} ($sign${abs(diffSec)}s)"
@@ -410,8 +432,9 @@ internal fun FullScreenVideo(
                                             -delta.y / (size.height * 0.65f).coerceAtLeast(1f)
                                         floatBrightness =
                                             (floatBrightness + step).coerceIn(0.02f, 1f)
-                                        if (onBrightnessChange != null) {
-                                            onBrightnessChange(floatBrightness)
+                                        val callback = latestOnBrightnessChange
+                                        if (callback != null) {
+                                            callback(floatBrightness)
                                         } else {
                                             window?.setScreenBrightness(floatBrightness)
                                         }

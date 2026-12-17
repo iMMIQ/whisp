@@ -3,7 +3,7 @@
 #include <math.h>
 #include <stdint.h>
 
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__)
 #include <arm_neon.h>
 #define WHISP_HAS_NEON 1
 #else
@@ -185,36 +185,19 @@ template <> struct SampleTraits<float> {
     }
 
     static inline int32_t fast_mono_neon(const float *in, float *out, int32_t frames) {
-        int32_t i = 0;
-#if WHISP_HAS_NEON
-        for (; i + 4 <= frames; i += 4) {
-            float32x4x2_t lr = vld2q_f32(in + i * 2);
-            float32x4_t m = vmulq_n_f32(vaddq_f32(lr.val[0], lr.val[1]), 0.5f);
-            float32x4x2_t out_lr = {{ m, m }};
-            vst2q_f32(out + i * 2, out_lr);
-        }
-#else
         (void)in;
         (void)out;
         (void)frames;
-#endif
-        return i;
+        // Float inputs may contain NaN/Inf from corrupted streams; sanitize in scalar loop.
+        return 0;
     }
 
     static inline int32_t fast_swap_neon(const float *in, float *out, int32_t frames) {
-        int32_t i = 0;
-#if WHISP_HAS_NEON
-        for (; i + 4 <= frames; i += 4) {
-            float32x4x2_t lr = vld2q_f32(in + i * 2);
-            float32x4x2_t rl = {{ lr.val[1], lr.val[0] }};
-            vst2q_f32(out + i * 2, rl);
-        }
-#else
         (void)in;
         (void)out;
         (void)frames;
-#endif
-        return i;
+        // Float inputs may contain NaN/Inf from corrupted streams; sanitize in scalar loop.
+        return 0;
     }
     static inline int32_t fast_gain_balance_neon(const float *in, float *out, int32_t frames,
                                                  bool swap, bool mono, float l_mul, float r_mul) {
@@ -374,6 +357,29 @@ void process_mono_impl(const Sample *in, Sample *out, int32_t frames, int32_t ni
     state[2] = flush_denormal(prev_out);
 }
 
+inline float clamp_finite(float v, float lo, float hi, float fallback) {
+    if (!isfinite(v))
+        return fallback;
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+template <typename Sample>
+inline bool valid_aligned_non_overlapping(const uint8_t *in_bytes, const uint8_t *out_bytes,
+                                          jlong byte_len) {
+    const uintptr_t in_u = reinterpret_cast<uintptr_t>(in_bytes);
+    const uintptr_t out_u = reinterpret_cast<uintptr_t>(out_bytes);
+    if ((in_u & (alignof(Sample) - 1)) != 0 || (out_u & (alignof(Sample) - 1)) != 0)
+        return false;
+    const uintptr_t len = static_cast<uintptr_t>(byte_len);
+    if (in_u != out_u && in_u < out_u + len && out_u < in_u + len)
+        return false;
+    return true;
+}
+
 template <typename Sample>
 jboolean jni_process_stereo(JNIEnv *env, jobject input_buf, jint in_pos, jobject output_buf,
                             jint out_pos, jint frames, jboolean swap, jboolean mono,
@@ -393,16 +399,26 @@ jboolean jni_process_stereo(JNIEnv *env, jobject input_buf, jint in_pos, jobject
         out_cap < static_cast<jlong>(out_pos) + byte_len) {
         return JNI_FALSE;
     }
+    const uint8_t *in_bytes = static_cast<const uint8_t *>(in_addr) + in_pos;
+    uint8_t *out_bytes = static_cast<uint8_t *>(out_addr) + out_pos;
+    if (!valid_aligned_non_overlapping<Sample>(in_bytes, out_bytes, byte_len))
+        return JNI_FALSE;
     float state[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     env->GetFloatArrayRegion(state_arr, 0, 5, state);
-    const auto *in_ptr =
-        reinterpret_cast<const Sample *>(static_cast<const uint8_t *>(in_addr) + in_pos);
-    auto *out_ptr = reinterpret_cast<Sample *>(static_cast<uint8_t *>(out_addr) + out_pos);
+    if (env->ExceptionCheck())
+        return JNI_FALSE;
+    const float safe_balance = clamp_finite(balance, -1.0f, 1.0f, 0.0f);
+    const float safe_gain = clamp_finite(gain_linear, 0.25f, 4.0f, 1.0f);
+    const float safe_hp = clamp_finite(hp_coeff, 0.0f, 0.9999f, 0.0f);
+    const float safe_attack = clamp_finite(attack_coeff, 0.0f, 1.0f, 0.0f);
+    const float safe_release = clamp_finite(release_coeff, 0.0f, 1.0f, 0.0f);
+    const auto *in_ptr = reinterpret_cast<const Sample *>(in_bytes);
+    auto *out_ptr = reinterpret_cast<Sample *>(out_bytes);
     process_stereo_impl<Sample>(in_ptr, out_ptr, frames, swap == JNI_TRUE, mono == JNI_TRUE,
-                                night_strength, balance, gain_linear, hp_coeff, attack_coeff,
-                                release_coeff, state);
+                                night_strength, safe_balance, safe_gain, safe_hp, safe_attack,
+                                safe_release, state);
     env->SetFloatArrayRegion(state_arr, 0, 5, state);
-    return JNI_TRUE;
+    return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
 }
 
 template <typename Sample>
@@ -423,15 +439,24 @@ jboolean jni_process_mono(JNIEnv *env, jobject input_buf, jint in_pos, jobject o
         out_cap < static_cast<jlong>(out_pos) + byte_len) {
         return JNI_FALSE;
     }
+    const uint8_t *in_bytes = static_cast<const uint8_t *>(in_addr) + in_pos;
+    uint8_t *out_bytes = static_cast<uint8_t *>(out_addr) + out_pos;
+    if (!valid_aligned_non_overlapping<Sample>(in_bytes, out_bytes, byte_len))
+        return JNI_FALSE;
     float state[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     env->GetFloatArrayRegion(state_arr, 0, 5, state);
-    const auto *in_ptr =
-        reinterpret_cast<const Sample *>(static_cast<const uint8_t *>(in_addr) + in_pos);
-    auto *out_ptr = reinterpret_cast<Sample *>(static_cast<uint8_t *>(out_addr) + out_pos);
-    process_mono_impl<Sample>(in_ptr, out_ptr, frames, night_strength, gain_linear, hp_coeff,
-                              attack_coeff, release_coeff, state);
+    if (env->ExceptionCheck())
+        return JNI_FALSE;
+    const float safe_gain = clamp_finite(gain_linear, 0.25f, 4.0f, 1.0f);
+    const float safe_hp = clamp_finite(hp_coeff, 0.0f, 0.9999f, 0.0f);
+    const float safe_attack = clamp_finite(attack_coeff, 0.0f, 1.0f, 0.0f);
+    const float safe_release = clamp_finite(release_coeff, 0.0f, 1.0f, 0.0f);
+    const auto *in_ptr = reinterpret_cast<const Sample *>(in_bytes);
+    auto *out_ptr = reinterpret_cast<Sample *>(out_bytes);
+    process_mono_impl<Sample>(in_ptr, out_ptr, frames, night_strength, safe_gain, safe_hp,
+                              safe_attack, safe_release, state);
     env->SetFloatArrayRegion(state_arr, 0, 5, state);
-    return JNI_TRUE;
+    return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
 }
 } // namespace
 

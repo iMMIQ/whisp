@@ -308,11 +308,23 @@ interface LibraryDao {
 
     @Query("SELECT * FROM works") suspend fun allWorks(): List<WorkEntity>
 
-    @Query("SELECT * FROM works WHERE rj = UPPER(:rj) LIMIT 1")
+    @Query(
+        "SELECT * FROM works WHERE rj = UPPER(:rj) AND (sourceId IS NOT NULL OR offlineAttachments = 1 OR EXISTS(SELECT 1 FROM tracks WHERE workId = works.id)) LIMIT 1",
+    )
     suspend fun workByRj(rj: String): WorkEntity?
 
-    @Query("SELECT * FROM works WHERE favorite = 1 ORDER BY addedAt DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM works WHERE favorite = 1 AND (sourceId IS NOT NULL OR offlineAttachments = 1 OR EXISTS(SELECT 1 FROM tracks WHERE workId = works.id)) ORDER BY addedAt DESC LIMIT :limit",
+    )
     suspend fun favoriteWorks(limit: Int): List<WorkEntity>
+
+    @Query(
+        "SELECT sourceId, COUNT(*) AS count FROM works WHERE sourceId IS NOT NULL GROUP BY sourceId",
+    )
+    fun observeWorkCountsBySource(): Flow<List<SourceWorkCount>>
+
+    @Query("UPDATE works SET favorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean)
 
     @Query("SELECT * FROM works WHERE offlineAttachments = 1 ORDER BY addedAt DESC LIMIT :limit")
     suspend fun offlineWorks(limit: Int): List<WorkEntity>
@@ -367,6 +379,9 @@ interface LibraryDao {
     @Query("SELECT * FROM tracks WHERE id IN (:ids)")
     suspend fun tracksByIds(ids: List<String>): List<TrackEntity>
 
+    @Query("SELECT * FROM attachments WHERE id IN (:ids)")
+    suspend fun attachmentsByIds(ids: List<String>): List<AttachmentEntity>
+
     @Query("SELECT * FROM works WHERE id IN (:ids)")
     suspend fun worksByIds(ids: List<String>): List<WorkEntity>
 
@@ -413,19 +428,9 @@ interface LibraryDao {
     @Query("SELECT * FROM track_state WHERE trackId = :trackId")
     suspend fun trackState(trackId: String): TrackStateEntity?
 
-    @Query(
-        """
-        INSERT INTO track_state (trackId, positionMs, subtitleOffsetMs, primarySubtitleId, secondarySubtitleId, updatedAt)
-        SELECT :trackId, :positionMs, :offsetMs, :primaryId, :secondaryId, :updatedAt
-        WHERE EXISTS (SELECT 1 FROM tracks WHERE id = :trackId)
-        ON CONFLICT(trackId) DO UPDATE SET
-            positionMs = CASE WHEN :updatePos THEN excluded.positionMs ELSE positionMs END,
-            subtitleOffsetMs = CASE WHEN :updateOffset THEN excluded.subtitleOffsetMs ELSE subtitleOffsetMs END,
-            primarySubtitleId = CASE WHEN :updateSubs THEN excluded.primarySubtitleId ELSE primarySubtitleId END,
-            secondarySubtitleId = CASE WHEN :updateSubs THEN excluded.secondarySubtitleId ELSE secondarySubtitleId END,
-            updatedAt = excluded.updatedAt
-        """,
-    )
+    @Upsert suspend fun putTrackState(state: TrackStateEntity)
+
+    @Transaction
     suspend fun upsertTrackStatePartial(
         trackId: String,
         positionMs: Long,
@@ -436,7 +441,21 @@ interface LibraryDao {
         updatePos: Boolean,
         updateOffset: Boolean,
         updateSubs: Boolean,
-    )
+    ) {
+        if (track(trackId) == null) return
+        val existing = trackState(trackId)
+        val merged =
+            TrackStateEntity(
+                trackId = trackId,
+                positionMs = if (updatePos) positionMs else existing?.positionMs ?: 0L,
+                subtitleOffsetMs = if (updateOffset) offsetMs else existing?.subtitleOffsetMs ?: 0L,
+                primarySubtitleId = if (updateSubs) primaryId else existing?.primarySubtitleId,
+                secondarySubtitleId =
+                    if (updateSubs) secondaryId else existing?.secondarySubtitleId,
+                updatedAt = updatedAt,
+            )
+        putTrackState(merged)
+    }
 
     suspend fun upsertTrackPosition(trackId: String, positionMs: Long, updatedAt: Long) =
         upsertTrackStatePartial(trackId, positionMs, 0, null, null, updatedAt, true, false, false)

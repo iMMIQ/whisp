@@ -31,7 +31,6 @@ import app.whisp.data.*
 import kotlinx.coroutines.*
 
 internal data class DecodedAssetText(
-    val rawBytes: ByteArray? = null,
     val chunks: List<String>? = null,
     val loading: Boolean = true,
     val error: String? = null,
@@ -72,7 +71,7 @@ internal fun rememberDecodedAssetText(
         chunks =
             withContext(Dispatchers.Default) { chunkLongText(TextEncoding.decode(bytes, encoding)) }
     }
-    return DecodedAssetText(rawBytes, chunks, loading, error)
+    return DecodedAssetText(chunks, loading, error)
 }
 
 @Composable
@@ -154,7 +153,7 @@ internal fun AttachmentDialog(
             color = Cream,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
         )
-        if (decoded.rawBytes != null) {
+        if (decoded.chunks != null) {
             EncodingChips(
                 selected = encoding,
                 onSelect = { encoding = it },
@@ -325,6 +324,9 @@ internal fun InfoDialog(
                             graph.library.updateWorkTags(detail.work.id, nextTags)
                             graph.library.updateWorkVolumeOffset(detail.work.id, nextDb)
                         }
+                            .onFailure {
+                                graph.messages.tryEmit(it.message ?: "保存作品信息失败")
+                            }
                     }
                     close()
                 },

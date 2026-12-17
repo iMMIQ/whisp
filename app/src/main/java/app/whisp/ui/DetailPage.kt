@@ -23,6 +23,7 @@ import androidx.media3.exoplayer.offline.Download
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -61,9 +62,13 @@ internal fun WorkDetailScreen(
             is WorkDetailTarget.DlsiteOwned ->
                 stableId("dlsite|${target.sourceId}|${target.workno}")
         }
-    val storedDetail by
-        remember(libraryWorkId) { graph.library.observeDetails(libraryWorkId) }
-            .collectAsStateWithLifecycle(initialValue = null)
+    val storedDetailState by
+        remember(libraryWorkId) {
+                graph.library.observeDetails(libraryWorkId).map { true to it }
+            }
+            .collectAsStateWithLifecycle(initialValue = false to null)
+    val storedLoaded = storedDetailState.first
+    val storedDetail = storedDetailState.second
     val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
 
     var preview by remember(target) { mutableStateOf<AsmrPreview?>(null) }
@@ -128,7 +133,8 @@ internal fun WorkDetailScreen(
             target = target,
             sourceList = sourceList,
             officialPlayerWorkno = officialPlayerWorkno,
-            previewLoading = previewLoading,
+            previewLoading =
+                previewLoading || (target is WorkDetailTarget.Library && !storedLoaded),
             previewError = previewError,
             previewAuthRequired = previewAuthRequired,
             showPreviewServerSheet = showPreviewServerSheet,
@@ -142,12 +148,16 @@ internal fun WorkDetailScreen(
 
     val detail = effectiveDetail
     val inLibrary = storedDetail != null
-    var tab by rememberSaveable(detail.work.id) { mutableStateOf("曲目") }
+    var tab by rememberSaveable(detail.work.id) { mutableStateOf(WorkDetailTab.TRACKS) }
     var information by rememberSaveable(detail.work.id) { mutableStateOf(false) }
     var downloadManage by rememberSaveable(detail.work.id) { mutableStateOf(false) }
     var downloadSectionPicker by rememberSaveable(detail.work.id) { mutableStateOf(false) }
     var confirmRemoveOffline by rememberSaveable(detail.work.id) { mutableStateOf(false) }
-    var attachment by remember { mutableStateOf<AttachmentEntity?>(null) }
+    var selectedAttachmentId by rememberSaveable(detail.work.id) { mutableStateOf<String?>(null) }
+    val attachment =
+        remember(detail.attachments, selectedAttachmentId) {
+            selectedAttachmentId?.let { id -> detail.attachments.firstOrNull { it.id == id } }
+        }
     var trackMenuTarget by remember { mutableStateOf<TrackEntity?>(null) }
     var playlistAddTarget by remember { mutableStateOf<PlaylistAddRequest?>(null) }
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
@@ -201,11 +211,17 @@ internal fun WorkDetailScreen(
             }
             .collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val dlsiteStates by graph.dlsiteLoader.states.collectAsStateWithLifecycle()
+    val seedDetails = preview?.metadata
+    val official by
+        remember(detail.work.id, seedDetails) {
+                graph.dlsiteLoader.states
+                    .map { it[detail.work.id] ?: DlsiteUiState(seedDetails) }
+                    .distinctUntilChanged()
+            }
+            .collectAsStateWithLifecycle(initialValue = DlsiteUiState(seedDetails))
     val storedDlsite by
         remember(detail.work.id) { graph.library.dlsiteDetails(detail.work.id) }
             .collectAsStateWithLifecycle(initialValue = null)
-    val seedDetails = preview?.metadata
     LaunchedEffect(detail.work.id, storedDlsite) {
         storedDlsite?.let { graph.dlsiteLoader.accept(detail.work.id, it) }
     }
@@ -216,12 +232,21 @@ internal fun WorkDetailScreen(
     }
     LaunchedEffect(detail.work.id, detail.work.rj, tab, seedDetails) {
         val rj = detail.work.rj ?: return@LaunchedEffect
-        if (tab == "介绍") graph.dlsiteLoader.load(detail.work.id, rj, "description", seedDetails)
-        if (tab == "资料") graph.dlsiteLoader.load(detail.work.id, rj, "statistics", seedDetails)
+        if (tab == WorkDetailTab.DESCRIPTION) {
+            graph.dlsiteLoader.load(detail.work.id, rj, "description", seedDetails)
+        }
+        if (tab == WorkDetailTab.INFO) {
+            graph.dlsiteLoader.load(detail.work.id, rj, "statistics", seedDetails)
+        }
     }
-    val official = dlsiteStates[detail.work.id] ?: DlsiteUiState(seedDetails)
 
-    val playback by graph.playback.state.collectAsStateWithLifecycle()
+    val playbackPair by
+        remember(graph) {
+                graph.playback.state.map { it.trackId to it.ended }.distinctUntilChanged()
+            }
+            .collectAsStateWithLifecycle(initialValue = null to false)
+    val activeTrackId = playbackPair.first
+    val activeEnded = playbackPair.second
     val remembered by
         remember(detail.work.id) { graph.library.observeProgress(detail.work.id) }
             .collectAsStateWithLifecycle(initialValue = null)
@@ -253,12 +278,24 @@ internal fun WorkDetailScreen(
         remember(detail.tracks) { detail.tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
     val resume = inLibrary && remembered != null
     val finished =
-        if (detail.tracks.any { it.id == playback.trackId }) playback.ended
-        else
-            PlaybackQueue.finished(
-                TrackSections.queue(detail.tracks, remembered?.trackId, settings.editionPreference),
-                remembered,
-            )
+        remember(
+            detail.tracks,
+            activeTrackId,
+            activeEnded,
+            remembered,
+            settings.editionPreference,
+        ) {
+            if (detail.tracks.any { it.id == activeTrackId }) activeEnded
+            else
+                PlaybackQueue.finished(
+                    TrackSections.queue(
+                        detail.tracks,
+                        remembered?.trackId,
+                        settings.editionPreference,
+                    ),
+                    remembered,
+                )
+        }
     val scripts =
         remember(detail.attachments) {
             detail.attachments.filter { it.kind == "script" }.sortedBy { it.relativePath }
@@ -408,10 +445,12 @@ internal fun WorkDetailScreen(
                             tab = it
                         },
                         onRefresh =
-                            if (tab != "曲目" && detail.work.rj != null) {
+                            if (tab != WorkDetailTab.TRACKS && detail.work.rj != null) {
                                 {
                                     val rj = detail.work.rj
-                                    val part = if (tab == "介绍") "description" else "statistics"
+                                    val part =
+                                        if (tab == WorkDetailTab.DESCRIPTION) "description"
+                                        else "statistics"
                                     graph.dlsiteLoader.load(
                                         detail.work.id,
                                         rj,
@@ -436,11 +475,11 @@ internal fun WorkDetailScreen(
                 }
             }
             when (tab) {
-                "曲目" ->
+                WorkDetailTab.TRACKS ->
                     detailTracksSection(
                         sections = sections,
                         inLibrary = inLibrary,
-                        activeTrackId = playback.trackId,
+                        activeTrackId = activeTrackId,
                         onAddSectionToPlaylist = { section ->
                             playlistAddTarget =
                                 PlaylistAddRequest(
@@ -492,11 +531,11 @@ internal fun WorkDetailScreen(
                         seed = seedDetails,
                         filter = filter,
                     )
-                    if (tab == "资料" && inLibrary) {
+                    if (tab == WorkDetailTab.INFO && inLibrary) {
                         detailAttachmentsSection(
                             scripts = scripts,
                             extras = extras,
-                            onOpenAttachment = { attachment = it },
+                            onOpenAttachment = { selectedAttachmentId = it.id },
                         )
                     }
                 }
@@ -551,7 +590,7 @@ internal fun WorkDetailScreen(
         asmrReviewState = asmrReviewState,
         onAsmrReviewUpdated = { asmrReviewState = it },
         attachment = attachment,
-        onDismissAttachment = { attachment = null },
+        onDismissAttachment = { selectedAttachmentId = null },
         onRunMessageAction = ::runMessageAction,
         back = back,
     )

@@ -2,6 +2,7 @@
 package app.whisp.system
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -73,9 +74,14 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
 
     private fun readCurrentSnapshot(): AudioOutputSnapshot {
         val devices = runCatching {
-            audioManager
-                ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                ?.map { AudioDeviceDescriptor(it.type, it.productName?.toString().orEmpty()) }
+            val routed =
+                if (Build.VERSION.SDK_INT >= 33) {
+                    audioManager?.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES)?.takeIf {
+                        it.isNotEmpty()
+                    }
+                } else null
+            val raw = routed ?: audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList()
+            raw?.map { AudioDeviceDescriptor(it.type, it.productName?.toString().orEmpty()) }
                 .orEmpty()
         }
             .getOrDefault(emptyList())
@@ -83,12 +89,18 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
     }
 
     companion object {
+        private val MEDIA_ATTRIBUTES: AudioAttributes by lazy {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        }
+
         fun classifyExternalKind(type: Int): AudioOutputKind? =
             when (type) {
                 AudioDeviceInfo.TYPE_WIRED_HEADSET,
                 AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> AudioOutputKind.WIRED_HEADSET
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
                 AudioDeviceInfo.TYPE_HEARING_AID -> AudioOutputKind.BLUETOOTH
                 AudioDeviceInfo.TYPE_USB_HEADSET,
                 AudioDeviceInfo.TYPE_USB_DEVICE,

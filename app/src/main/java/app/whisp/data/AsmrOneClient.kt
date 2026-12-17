@@ -130,6 +130,11 @@ class AsmrOneClient(
             }
             .build()
 
+    // API & auth requests never follow cross-origin redirects so credentials/tokens cannot be
+    // replayed to third-party hosts via HTTP 307/308.
+    private val apiHttp: OkHttpClient =
+        http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
     companion object {
         const val API_ROOT = "https://api.asmr.one/"
         val MIRROR_PRESETS =
@@ -567,7 +572,8 @@ class AsmrOneClient(
             if ((e.cause as? OnlineHttpException)?.code != 404) throw e
             if (page > 1) return AsmrPage(emptyList(), false, 0)
             val full = decode<AsmrCatalogDto>(apiUrl("api/playlists", playlistId))
-            val works = full.works.orEmpty().map(::toWork).distinctBy { it.id }
+            val works =
+                full.works.orEmpty().map { toWork(it, strictCover = false) }.distinctBy { it.id }
             AsmrPage(works, hasMore = false, totalCount = works.size)
         }
     }
@@ -611,8 +617,10 @@ class AsmrOneClient(
                 }
                 val raw = node.mediaStreamUrl.ifBlank { node.mediaDownloadUrl }
                 if (raw.isBlank()) continue
-                val resource = resourceUrl(raw)
                 val media = node.type in setOf("audio", "video")
+                val resource =
+                    if (media) resourceUrl(raw)
+                    else runCatching { resourceUrl(raw) }.getOrNull() ?: continue
                 val extensions =
                     if (node.type == "video") MediaFormats.video else MediaFormats.audio
                 val filePath =
@@ -678,7 +686,7 @@ class AsmrOneClient(
 
     private fun parseCatalogPage(body: AsmrCatalogDto, page: Int, pageSize: Int): AsmrPage {
         val works = body.works ?: throw IOException("作品列表格式错误")
-        val items = works.map(::toWork).distinctBy { it.id }
+        val items = works.map { toWork(it, strictCover = false) }.distinctBy { it.id }
         val total = body.pagination?.totalCount
         return AsmrPage(
             works = items,
@@ -737,8 +745,9 @@ class AsmrOneClient(
                 .header("Accept", "application/json")
                 .method(method, body)
                 .build()
-        return http.executeCancellable(req) { res ->
+        return apiHttp.executeCancellable(req) { res ->
             val raw = boundedRead(res.body.byteStream(), 1024 * 1024).toString(Charsets.UTF_8)
+            if (res.isRedirect) throw IOException("服务器返回了不受支持的重定向（HTTP ${res.code}）")
             if (!res.isSuccessful) throw AsmrApiHttpException(res.code, extractServerError(raw))
             raw
         }
@@ -804,7 +813,7 @@ class AsmrOneClient(
         )
     }
 
-    private fun toWork(dto: AsmrWorkDto): AsmrWork {
+    private fun toWork(dto: AsmrWorkDto, strictCover: Boolean = true): AsmrWork {
         val id = dto.id ?: throw IOException("作品编号无效")
         require(id > 0) { "作品编号无效" }
         val rawSourceId = dto.sourceId.uppercase()
@@ -818,7 +827,10 @@ class AsmrOneClient(
             dto.mainCoverUrl
                 .ifBlank { dto.samCoverUrl }
                 .takeIf(String::isNotBlank)
-                ?.let { resourceUrl(it).toString() }
+                ?.let {
+                    if (strictCover) resourceUrl(it).toString()
+                    else runCatching { resourceUrl(it).toString() }.getOrNull()
+                }
         val facets = mutableListOf<AsmrFacet>()
         fun add(kind: String, name: String) {
             if (name.isNotBlank() && name.length <= 160 && '$' !in name)

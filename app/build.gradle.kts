@@ -13,24 +13,25 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val releaseSecretsFile = rootProject.file(".signing/signing.properties")
+val releaseSecretsProvider =
+    providers.fileContents(rootProject.layout.projectDirectory.file(".signing/signing.properties"))
 val supportedAbis = listOf("arm64-v8a", "x86_64")
 val defaultAbis = listOf("arm64-v8a")
+val splitApks = providers.gradleProperty("splitApks").isPresent
 val buildAbis =
     providers
         .gradleProperty("abis")
         .map { it.split(',').map(String::trim).distinct() }
-        .getOrElse(defaultAbis)
+        .getOrElse(if (splitApks) supportedAbis else defaultAbis)
 
 require(buildAbis.isNotEmpty() && buildAbis.all { it in supportedAbis }) {
     "abis must contain supported architectures: ${supportedAbis.joinToString()}"
 }
 
-val splitApks = providers.gradleProperty("splitApks").isPresent
-val releaseSecrets =
-    Properties().apply {
-        if (releaseSecretsFile.isFile) releaseSecretsFile.inputStream().use { load(it) }
-    }
+val releaseSecretsText = releaseSecretsProvider.asText.orNull
+val releaseSecrets = releaseSecretsText?.let { raw ->
+    Properties().apply { raw.reader().use { load(it) } }
+}
 
 android {
     namespace = "app.whisp"
@@ -53,24 +54,37 @@ android {
             isUniversalApk = true
         }
     }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     signingConfigs {
-        if (releaseSecretsFile.isFile)
+        if (releaseSecrets != null) {
+            fun requiredSecret(key: String): String =
+                releaseSecrets.getProperty(key)?.trim()?.takeIf(String::isNotEmpty)
+                    ?: error(
+                        "Missing required signing property '$key' in .signing/signing.properties",
+                    )
+            val keystore = rootProject.file(".signing/${requiredSecret("storeFile")}")
+            require(keystore.isFile) { "Signing keystore not found: ${keystore.path}" }
             create("localRelease") {
-                storeFile = rootProject.file(".signing/${releaseSecrets.getProperty("storeFile")}")
-                storePassword = releaseSecrets.getProperty("storePassword")
-                keyAlias = releaseSecrets.getProperty("keyAlias")
-                keyPassword = releaseSecrets.getProperty("keyPassword")
+                storeFile = keystore
+                storePassword = requiredSecret("storePassword")
+                keyAlias = requiredSecret("keyAlias")
+                keyPassword = requiredSecret("keyPassword")
             }
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo { include = false }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            if (releaseSecretsFile.isFile) signingConfig = signingConfigs.getByName("localRelease")
+            if (releaseSecrets != null) signingConfig = signingConfigs.getByName("localRelease")
         }
         create("benchmark") {
             initWith(buildTypes.getByName("release"))
@@ -100,11 +114,24 @@ android {
     testOptions { unitTests.isIncludeAndroidResources = true }
     sourceSets.named("test") { resources.directories.add("$projectDir/schemas") }
     sourceSets.named("androidTest") { assets.directories.add("$projectDir/schemas") }
+    lint {
+        disable +=
+            setOf(
+                "NewerVersionAvailable",
+                "AndroidGradlePluginVersion",
+                "OldTargetApi",
+                "ChromeOsAbiSupport",
+            )
+        warningsAsErrors = true
+    }
     packaging {
         jniLibs.excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**")
         resources.excludes +=
             setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/*.version",
+                "DebugProbesKt.bin",
+                "kotlin/*.kotlin_builtins",
                 "kotlin/**/*.kotlin_builtins",
             )
     }
@@ -136,11 +163,13 @@ class RobolectricOfflineSdkArgumentProvider(
 // Unit test classes are independent (no fixed ports or shared dirs),
 // so spread them across forks instead of Gradle's single-fork default.
 val liveSmbTests = providers.environmentVariable("WHISP_SMB_TEST_CONFIG").isPresent
+val stressSeeds = providers.systemProperty("whisp.stressSeeds")
 
 tasks.withType<Test>().configureEach {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 8)
     maxHeapSize = "2g"
     jvmArgumentProviders.add(RobolectricOfflineSdkArgumentProvider(robolectricSdk))
+    stressSeeds.orNull?.let { systemProperty("whisp.stressSeeds", it) }
     if (liveSmbTests) {
         outputs.upToDateWhen { false }
         outputs.doNotCacheIf("Live SMB tests depend on the current server state") { true }

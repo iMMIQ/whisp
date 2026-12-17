@@ -301,23 +301,21 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
     @android.annotation.SuppressLint("MissingPermission")
     override fun scheduleWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
+        val canExact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
+        if (!canExact) {
+            // Inexact alarms can be deferred by 9-15 min in Doze, breaking bedtime fade-out.
+            // Fall back to coroutine scheduling and keep AP wakeable during the sleep timer.
+            expectedDeadlineMs = 0L
+            return false
+        }
         expectedDeadlineMs = deadlineMs
         val pi = pendingIntent(deadlineMs)
-        val canExact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
         return runCatching {
-            if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtElapsedMs,
-                    pi,
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    triggerAtElapsedMs,
-                    pi,
-                )
-            }
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAtElapsedMs,
+                pi,
+            )
         }
             .isSuccess
     }

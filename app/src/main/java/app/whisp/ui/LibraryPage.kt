@@ -33,6 +33,14 @@ import app.whisp.data.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal enum class LibraryTab(val label: String) {
+    ALL("全部"),
+    FAVORITES("收藏"),
+    SERIES("系列"),
+    PLAYLISTS("歌单"),
+    OFFLINE("离线"),
+}
+
 @Composable
 internal fun LibraryPage(
     graph: AppGraph,
@@ -50,7 +58,7 @@ internal fun LibraryPage(
     val progressList by graph.library.progress.collectAsStateWithLifecycle()
     val progressSummaries by graph.library.workProgressSummaries.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableStateOf("全部") }
+    var tab by rememberSaveable { mutableStateOf(LibraryTab.ALL) }
     var series by rememberSaveable { mutableStateOf<String?>(null) }
     var lastSeries by rememberSaveable { mutableStateOf<String?>(series) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -80,15 +88,15 @@ internal fun LibraryPage(
     val activeWorksGrid =
         when {
             series != null -> seriesWorksGridState
-            tab == "收藏" -> favGridState
-            tab == "离线" -> offlineGridState
+            tab == LibraryTab.FAVORITES -> favGridState
+            tab == LibraryTab.OFFLINE -> offlineGridState
             else -> allGridState
         }
     val activeWorksList =
         when {
             series != null -> seriesWorksListState
-            tab == "收藏" -> favListState
-            tab == "离线" -> offlineListState
+            tab == LibraryTab.FAVORITES -> favListState
+            tab == LibraryTab.OFFLINE -> offlineListState
             else -> allListState
         }
     val searchFocus = remember { FocusRequester() }
@@ -131,8 +139,8 @@ internal fun LibraryPage(
         if (reselectTick > 0) {
             series = null
             when {
-                tab == "歌单" -> playlistListState.animateScrollToItem(0)
-                tab == "系列" -> seriesListState.animateScrollToItem(0)
+                tab == LibraryTab.PLAYLISTS -> playlistListState.animateScrollToItem(0)
+                tab == LibraryTab.SERIES -> seriesListState.animateScrollToItem(0)
                 settings.libraryLayout == LibraryLayout.LIST ->
                     activeWorksList.animateScrollToItem(0)
                 else -> activeWorksGrid.animateScrollToItem(0)
@@ -168,8 +176,8 @@ internal fun LibraryPage(
             debouncedQuery,
         ) {
             LibraryQueryFilter(
-                favoriteOnly = tab == "收藏",
-                offlineOnly = tab == "离线",
+                favoriteOnly = tab == LibraryTab.FAVORITES,
+                offlineOnly = tab == LibraryTab.OFFLINE,
                 series = series,
                 sourceId = filterSourceId,
                 artist = filterArtist.takeIf(String::isNotBlank),
@@ -195,7 +203,12 @@ internal fun LibraryPage(
     // Resolve only the single continue-listening banner work instead of loading all works in RAM.
     val latestResumeCandidate =
         remember(progressList, tab, series, debouncedQuery, hasAdvancedFilter, activeMiniWorkId) {
-            if (tab != "全部" || series != null || debouncedQuery.isNotBlank() || hasAdvancedFilter)
+            if (
+                tab != LibraryTab.ALL ||
+                    series != null ||
+                    debouncedQuery.isNotBlank() ||
+                    hasAdvancedFilter
+            )
                 null
             else
                 progressList.firstOrNull { it.workId != activeMiniWorkId }
@@ -278,14 +291,7 @@ internal fun LibraryPage(
             )
         }
         WhispTabBar(
-            options =
-                listOf(
-                    "全部" to "全部",
-                    "收藏" to "收藏",
-                    "系列" to "系列",
-                    "歌单" to "歌单",
-                    "离线" to "离线",
-                ),
+            options = LibraryTab.entries.map { it to it.label },
             selected = tab,
             onSelect = { item ->
                 haptics.tick()
@@ -307,7 +313,7 @@ internal fun LibraryPage(
                     }
                 } else null,
         )
-        AnimatedVisibility(visible = hasAdvancedFilter && tab != "歌单") {
+        AnimatedVisibility(visible = hasAdvancedFilter && tab != LibraryTab.PLAYLISTS) {
             val activeChips = buildList {
                 filterSourceId?.let { srcId ->
                     val label = sourceList.firstOrNull { it.id == srcId }?.name ?: "指定来源"
@@ -337,7 +343,7 @@ internal fun LibraryPage(
             }
         }
         when {
-            tab == "歌单" ->
+            tab == LibraryTab.PLAYLISTS ->
                 PlaylistTabContent(
                     playlists = playlists,
                     state = playlistListState,
@@ -367,7 +373,7 @@ internal fun LibraryPage(
                         }
                     }
                 }
-            tab == "系列" && series == null ->
+            tab == LibraryTab.SERIES && series == null ->
                 if (filteredSeries.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         WhispEmptyState(
@@ -409,13 +415,13 @@ internal fun LibraryPage(
                                     FilledTonalButton(onClick = ::clearFilters) { Text("清除筛选") }
                                 }
                             }
-                        tab == "收藏" ->
+                        tab == LibraryTab.FAVORITES ->
                             WhispEmptyState(
                                 icon = WhispIcons.Outlined.FavoriteBorder,
                                 title = "暂无收藏作品",
                                 subtitle = "在作品页或播放器点击爱心即可收藏",
                             )
-                        tab == "离线" ->
+                        tab == LibraryTab.OFFLINE ->
                             WhispEmptyState(
                                 icon = WhispIcons.Outlined.DownloadDone,
                                 title = "暂无已离线作品",

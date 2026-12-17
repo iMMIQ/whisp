@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -152,6 +151,9 @@ private fun WhispImage.withEpoch(epoch: Int): WhispImage =
         is WhispImage.Official -> copy(epoch = epoch)
     }
 
+internal val ArtworkLoadStateKey =
+    androidx.compose.ui.semantics.SemanticsPropertyKey<String>("ArtworkLoadState")
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun Artwork(
@@ -205,11 +207,11 @@ internal fun Artwork(
             .then(
                 if (requestData != null)
                     Modifier.semantics {
-                        stateDescription =
+                        this[ArtworkLoadStateKey] =
                             when {
-                                loaded -> "封面已加载"
-                                failed -> "封面加载失败"
-                                else -> "封面加载中"
+                                loaded -> "loaded"
+                                failed -> "failed"
+                                else -> "loading"
                             }
                     }
                 else Modifier,

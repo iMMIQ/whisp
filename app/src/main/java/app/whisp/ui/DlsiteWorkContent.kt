@@ -24,6 +24,13 @@ import androidx.compose.ui.unit.sp
 import app.whisp.data.*
 import java.text.NumberFormat
 import java.util.Locale
+import kotlinx.coroutines.launch
+
+internal enum class WorkDetailTab(val label: String) {
+    TRACKS("曲目"),
+    DESCRIPTION("介绍"),
+    INFO("资料"),
+}
 
 private fun facetAction(
     filter: ((AsmrFacet) -> Unit)?,
@@ -67,12 +74,12 @@ internal fun OfficialCircle(details: DlsiteDetails?, filter: ((AsmrFacet) -> Uni
 
 @Composable
 internal fun WorkContentTabs(
-    tab: String,
-    select: (String) -> Unit,
+    tab: WorkDetailTab,
+    select: (WorkDetailTab) -> Unit,
     onRefresh: (() -> Unit)? = null,
 ) {
     WhispTabBar(
-        options = listOf("曲目" to "曲目", "介绍" to "介绍", "资料" to "资料"),
+        options = WorkDetailTab.entries.map { it to it.label },
         selected = tab,
         onSelect = select,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -81,7 +88,7 @@ internal fun WorkContentTabs(
                 {
                     IconAction(
                         WhispIcons.Outlined.Refresh,
-                        if (tab == "介绍") "刷新作品介绍" else "刷新作品资料",
+                        if (tab == WorkDetailTab.DESCRIPTION) "刷新作品介绍" else "刷新作品资料",
                         Muted,
                         action = refresh,
                     )
@@ -92,7 +99,7 @@ internal fun WorkContentTabs(
 
 @OptIn(ExperimentalLayoutApi::class)
 internal fun LazyListScope.dlsiteContent(
-    tab: String,
+    tab: WorkDetailTab,
     state: DlsiteUiState,
     rj: String?,
     onLoad: (part: String, force: Boolean) -> Unit,
@@ -100,13 +107,13 @@ internal fun LazyListScope.dlsiteContent(
     filter: ((AsmrFacet) -> Unit)? = null,
 ) {
     val details = state.details ?: seed
-    val part = if (tab == "介绍") "description" else "statistics"
+    val part = if (tab == WorkDetailTab.DESCRIPTION) "description" else "statistics"
     val hasStatus =
         listOf("product", part).any { section ->
             section in state.loading || state.errors[section] != null
         }
     if (hasStatus) {
-        item(key = "dlsite-status:$tab") {
+        item(key = "dlsite-status:${tab.name}") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 for (section in listOf("product", part)) {
                     if (section in state.loading) {
@@ -132,7 +139,7 @@ internal fun LazyListScope.dlsiteContent(
             }
         }
     }
-    if (tab == "介绍") {
+    if (tab == WorkDetailTab.DESCRIPTION) {
         if (details?.description?.isNotEmpty() == true) {
             items(details.description.size, key = { "description:$it" }) { index ->
                 val block = details.description[index]
@@ -243,8 +250,15 @@ internal fun LazyListScope.dlsiteContent(
                 details.translationLanguage?.let { MetadataField("译本语言", dlsiteLanguage(it)) }
                 MetadataField("作品编号", details.rj)
                 val uri = LocalUriHandler.current
+                val snackbar = LocalSnackbarHost.current
+                val scope = rememberCoroutineScope()
                 TextButton(
-                    onClick = { runCatching { uri.openUri(dlsiteWorkUrl(details.rj)) } },
+                    onClick = {
+                        runCatching { uri.openUri(dlsiteWorkUrl(details.rj)) }
+                            .onFailure {
+                                scope.launch { snackbar?.showSnackbar("未找到可打开链接的应用") }
+                            }
+                    },
                     Modifier.align(Alignment.End),
                 ) {
                     Text("DLsite")
@@ -409,8 +423,8 @@ private fun OfficialImage(url: String, label: String) {
         modifier =
             Modifier.fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
-                .aspectRatio(ratio.coerceIn(0.68f, 2.4f))
                 .heightIn(max = 420.dp)
+                .aspectRatio(ratio.coerceIn(0.68f, 2.4f))
                 .clip(shape)
                 .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
                 .clickable { enlarged = true },
@@ -451,9 +465,14 @@ private fun RelatedWorks(label: String, works: List<DlsiteRelatedWork>) {
 @Composable
 private fun RelatedLink(label: String?, work: DlsiteRelatedWork) {
     val uri = LocalUriHandler.current
+    val snackbar = LocalSnackbarHost.current
+    val scope = rememberCoroutineScope()
     Row(
         Modifier.fillMaxWidth()
-            .clickable { runCatching { uri.openUri(dlsiteWorkUrl(work.rj)) } }
+            .clickable {
+                runCatching { uri.openUri(dlsiteWorkUrl(work.rj)) }
+                    .onFailure { scope.launch { snackbar?.showSnackbar("未找到可打开链接的应用") } }
+            }
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

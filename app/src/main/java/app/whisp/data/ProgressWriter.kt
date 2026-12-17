@@ -13,11 +13,16 @@ internal class ProgressWriter(
     private val failed: (Exception) -> Unit = {},
 ) {
     private val pending = LinkedHashMap<String, ProgressEntity>()
+    private val failures = HashMap<String, Int>()
     private val signal = Channel<Boolean>(Channel.CONFLATED)
     private val writes = Mutex()
     private var latest: ProgressEntity? = null
     private var immediateRequested = false
     private var wakeNow = CompletableDeferred<Unit>()
+
+    companion object {
+        private const val MAX_CONSECUTIVE_FAILURES = 5
+    }
 
     init {
         scope.launch {
@@ -39,12 +44,15 @@ internal class ProgressWriter(
                     throw e
                 } catch (e: Exception) {
                     failed(e)
-                    val retryWake =
-                        synchronized(pending) {
-                            CompletableDeferred<Unit>().also { wakeNow = it }
-                        }
-                    withTimeoutOrNull(5000) { retryWake.await() }
-                    signal.trySend(false)
+                    val hasMore = synchronized(pending) { pending.isNotEmpty() }
+                    if (hasMore) {
+                        val retryWake =
+                            synchronized(pending) {
+                                CompletableDeferred<Unit>().also { wakeNow = it }
+                            }
+                        withTimeoutOrNull(5000) { retryWake.await() }
+                        signal.trySend(false)
+                    }
                 }
             }
         }
@@ -71,6 +79,7 @@ internal class ProgressWriter(
                 return@synchronized
             }
             latest = progress
+            failures.remove(progress.workId)
             pending.remove(progress.workId)
             pending[progress.workId] = progress
             if (immediate) {
@@ -82,17 +91,37 @@ internal class ProgressWriter(
         }
 
     suspend fun flush() = writes.withLock {
+        val failedThisPass = HashSet<String>()
+        var lastError: Exception? = null
         while (true) {
             val progress =
                 synchronized(pending) {
-                    pending.entries.firstOrNull()?.value?.also { pending.remove(it.workId) }
+                    val next =
+                        pending.entries.firstOrNull { it.key !in failedThisPass }?.value
+                            ?: return@synchronized null
+                    pending.remove(next.workId)
+                    next
                 } ?: break
             try {
                 write(progress)
-            } catch (e: Exception) {
+                synchronized(pending) { failures.remove(progress.workId) }
+            } catch (e: CancellationException) {
                 synchronized(pending) { pending.putIfAbsent(progress.workId, progress) }
                 throw e
+            } catch (e: Exception) {
+                failedThisPass.add(progress.workId)
+                lastError = e
+                synchronized(pending) {
+                    val count = (failures[progress.workId] ?: 0) + 1
+                    if (count < MAX_CONSECUTIVE_FAILURES) {
+                        failures[progress.workId] = count
+                        pending.putIfAbsent(progress.workId, progress)
+                    } else {
+                        failures.remove(progress.workId)
+                    }
+                }
             }
         }
+        lastError?.let { throw it }
     }
 }

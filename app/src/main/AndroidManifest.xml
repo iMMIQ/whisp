@@ -66,8 +66,10 @@
                 <data android:scheme="file" android:mimeType="video/*" />
             </intent-filter>
         </activity>
+        <!-- Exported for MediaSession/MediaBrowser integration; callers are validated in onConnect(). -->
         <service android:name=".playback.PlaybackService" android:exported="true"
-            android:foregroundServiceType="mediaPlayback">
+            android:foregroundServiceType="mediaPlayback"
+            tools:ignore="ExportedService">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
@@ -113,12 +115,18 @@
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="app.whisp.widget.TOGGLE_PLAY" />
-                <action android:name="app.whisp.widget.EXTEND_TIMER" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/whisp_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".system.WhispWidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="app.whisp.widget.TOGGLE_PLAY" />
+                <action android:name="app.whisp.widget.EXTEND_TIMER" />
+            </intent-filter>
         </receiver>
     </application>
 </manifest>

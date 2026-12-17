@@ -89,6 +89,11 @@ class PlaybackCoordinator(
             !speakerConfirmedForSession &&
             audioDevices.refresh().isBuiltInSpeakerOnly
 
+    suspend fun isBlockedBySpeakerGuardSuspended(): Boolean =
+        settings.settingsUpdates.first().speakerGuard &&
+            !speakerConfirmedForSession &&
+            audioDevices.refresh().isBuiltInSpeakerOnly
+
     internal fun guardSpeakerPlayback(action: () -> Unit): Boolean {
         if (!isBlockedBySpeakerGuard()) return false
         pendingSpeakerAction = action
@@ -119,6 +124,7 @@ class PlaybackCoordinator(
     private val subtitleOwners = mutableSetOf<Any>()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controllerWaiters = 0
     private var queueLoadJob: Job? = null
     internal val queueSnapshot = mutableMapOf<String, TrackEntity>()
 
@@ -252,30 +258,39 @@ class PlaybackCoordinator(
                     .buildAsync()
                     .also { controllerFuture = it }
         if (!future.isDone) {
-            withTimeout(10_000L) {
-                suspendCancellableCoroutine<Unit> { continuation ->
-                    continuation.invokeOnCancellation {
-                        if (activePlayer == null && controllerFuture === future) {
-                            MediaController.releaseFuture(future)
-                            controllerFuture = null
-                        }
-                    }
-                    future.addListener(
-                        {
-                            try {
-                                future.get()
-                                if (continuation.isActive) continuation.resume(Unit)
-                            } catch (e: Exception) {
-                                if (controllerFuture === future) {
-                                    MediaController.releaseFuture(future)
-                                    controllerFuture = null
-                                }
-                                if (continuation.isActive) continuation.resumeWithException(e)
+            controllerWaiters++
+            try {
+                withTimeout(10_000L) {
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        continuation.invokeOnCancellation {
+                            if (
+                                activePlayer == null &&
+                                    controllerFuture === future &&
+                                    controllerWaiters <= 1
+                            ) {
+                                MediaController.releaseFuture(future)
+                                controllerFuture = null
                             }
-                        },
-                        { runnable -> scope.launch { runnable.run() } },
-                    )
+                        }
+                        future.addListener(
+                            {
+                                try {
+                                    future.get()
+                                    if (continuation.isActive) continuation.resume(Unit)
+                                } catch (e: Exception) {
+                                    if (controllerFuture === future) {
+                                        MediaController.releaseFuture(future)
+                                        controllerFuture = null
+                                    }
+                                    if (continuation.isActive) continuation.resumeWithException(e)
+                                }
+                            },
+                            { runnable -> scope.launch { runnable.run() } },
+                        )
+                    }
                 }
+            } finally {
+                controllerWaiters = (controllerWaiters - 1).coerceAtLeast(0)
             }
         }
         return activePlayer ?: withTimeout(10_000L) { playerFlow.filterNotNull().first() }
@@ -389,17 +404,23 @@ class PlaybackCoordinator(
             player.pause()
             return
         }
-        if (isBlockedBySpeakerGuard()) {
-            messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
-            return
-        }
-        if (player == null || player.mediaItemCount == 0) {
-            scope.launch {
-                withContext(ioDispatcher) { library.latestDetails() }?.let(::playWork)
+        scope.launch {
+            if (isBlockedBySpeakerGuardSuspended()) {
+                messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
+                return@launch
             }
-            return
+            val current = activePlayer
+            if (current != null && current.playWhenReady) {
+                current.pause()
+                return@launch
+            }
+            if (current == null || current.mediaItemCount == 0) {
+                withContext(ioDispatcher) { library.latestDetails() }
+                    ?.let { queueLauncher.playWork(it, bypassSpeakerGuard = true) }
+                return@launch
+            }
+            resumeReadyPlayer(current)
         }
-        resumeReadyPlayer(player)
     }
 
     fun seek(position: Long) {

@@ -124,7 +124,7 @@ internal fun SettingsPage(
                 val raw =
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use {
-                            it.readBytes().toString(Charsets.UTF_8)
+                            boundedRead(it, LibraryBackup.MAX_BACKUP_BYTES).toString(Charsets.UTF_8)
                         } ?: error("无法读取备份文件")
                     }
                 val summary =

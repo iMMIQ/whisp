@@ -110,16 +110,18 @@ internal class ResumeCatalog(
             )
             .build()
 
-    suspend fun recentItem(snapshot: Snapshot): MediaItem =
-        browseMediaItem(
+    suspend fun recentItem(snapshot: Snapshot): MediaItem {
+        val currentSettings = settings.settingsUpdates.first()
+        return browseMediaItem(
             snapshot.tracks[snapshot.position.index],
             snapshot.work,
-            settings.settingsUpdates.first().hideArtwork,
+            currentSettings.hideArtwork || currentSettings.appLockEnabled,
         )
+    }
 
     suspend fun childrenFor(parentId: String): List<MediaItem> {
         val currentSettings = settings.settingsUpdates.first()
-        val hide = currentSettings.hideArtwork
+        val hide = currentSettings.hideArtwork || currentSettings.appLockEnabled
         val editionPref = currentSettings.editionPreference
         if (hide) {
             if (parentId != RECENT_ROOT && parentId != ROOT) return emptyList()
@@ -161,6 +163,11 @@ internal class ResumeCatalog(
         }
         val track = library.dao.track(mediaId) ?: return null
         val work = library.dao.work(track.workId) ?: return null
-        return browseMediaItem(track, work, settings.settingsUpdates.first().hideArtwork)
+        val currentSettings = settings.settingsUpdates.first()
+        return browseMediaItem(
+            track,
+            work,
+            currentSettings.hideArtwork || currentSettings.appLockEnabled,
+        )
     }
 }

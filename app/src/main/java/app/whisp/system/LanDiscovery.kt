@@ -11,6 +11,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -31,7 +32,8 @@ data class DiscoveredNasService(
         return when (kind) {
             SourceKind.SMB ->
                 if (port > 0 && port != 445) "smb://$safeHost:$port/" else "smb://$safeHost/"
-            SourceKind.NFS -> "nfs://$safeHost/"
+            SourceKind.NFS ->
+                if (port > 0 && port != 2049) "nfs://$safeHost:$port/" else "nfs://$safeHost/"
             SourceKind.WEBDAV ->
                 if (port > 0 && port != 443) "https://$safeHost:$port/" else "https://$safeHost/"
             else -> safeHost
@@ -71,9 +73,20 @@ object LanDiscovery {
             val executor =
                 if (Build.VERSION.SDK_INT >= 34) Executors.newSingleThreadExecutor() else null
             val infoCallbacks = ConcurrentHashMap<String, Any>()
+            val closed = AtomicBoolean(false)
+            val callbackLock = Any()
 
             fun emitSnapshot() {
-                trySend(found.values.sortedBy { it.name.lowercase() })
+                if (!closed.get()) trySend(found.values.sortedBy { it.name.lowercase() })
+            }
+
+            fun removeByName(rawName: String?) {
+                val name = rawName?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: return
+                val removed = found.keys.filter { it.startsWith("$name|") }
+                if (removed.isNotEmpty()) {
+                    removed.forEach(found::remove)
+                    emitSnapshot()
+                }
             }
 
             fun record(info: NsdServiceInfo, host: String?) {
@@ -109,21 +122,27 @@ object LanDiscovery {
                     override fun onDiscoveryStopped(serviceType: String?) = Unit
 
                     override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                        if (closed.get()) return
                         val name = serviceInfo.serviceName ?: return
                         if (Build.VERSION.SDK_INT >= 34 && executor != null) {
-                            resolveApi34(nsd, serviceInfo, executor, infoCallbacks, name, ::record)
+                            resolveApi34(
+                                nsd,
+                                serviceInfo,
+                                executor,
+                                infoCallbacks,
+                                callbackLock,
+                                closed,
+                                name,
+                                ::record,
+                                onLost = { removeByName(name) },
+                            )
                         } else {
                             legacyQueue?.trySend(serviceInfo)
                         }
                     }
 
                     override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                        val name = serviceInfo.serviceName?.lowercase() ?: return
-                        val removed = found.keys.filter { it.startsWith("$name|") }
-                        if (removed.isNotEmpty()) {
-                            removed.forEach(found::remove)
-                            emitSnapshot()
-                        }
+                        removeByName(serviceInfo.serviceName)
                     }
                 }
 
@@ -136,6 +155,9 @@ object LanDiscovery {
             }
                 .isSuccess
             if (!started) {
+                closed.set(true)
+                legacyQueue?.close()
+                legacyWorker?.cancel()
                 trySend(emptyList())
                 close()
                 executor?.shutdownNow()
@@ -143,12 +165,15 @@ object LanDiscovery {
             }
 
             awaitClose {
+                closed.set(true)
                 legacyQueue?.close()
                 legacyWorker?.cancel()
-                if (Build.VERSION.SDK_INT >= 34) {
-                    unregisterApi34Callbacks(nsd, infoCallbacks)
+                synchronized(callbackLock) {
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        unregisterApi34Callbacks(nsd, infoCallbacks)
+                    }
+                    infoCallbacks.clear()
                 }
-                infoCallbacks.clear()
                 runCatching { nsd.stopServiceDiscovery(discoveryListener) }
                 executor?.shutdownNow()
             }
@@ -160,32 +185,40 @@ object LanDiscovery {
         serviceInfo: NsdServiceInfo,
         executor: java.util.concurrent.Executor,
         callbacks: ConcurrentHashMap<String, Any>,
+        callbackLock: Any,
+        closed: AtomicBoolean,
         key: String,
         onResolved: (NsdServiceInfo, String?) -> Unit,
+        onLost: () -> Unit,
     ) {
-        if (callbacks.containsKey(key)) return
-        val cb =
-            object : NsdManager.ServiceInfoCallback {
-                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    callbacks.remove(key)
-                }
+        synchronized(callbackLock) {
+            if (closed.get() || callbacks.containsKey(key)) return
+            val cb =
+                object : NsdManager.ServiceInfoCallback {
+                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                        callbacks.remove(key, this)
+                    }
 
-                override fun onServiceUpdated(info: NsdServiceInfo) {
-                    val host = pickBestAddress(info.hostAddresses)
-                    onResolved(info, host)
-                }
+                    override fun onServiceUpdated(info: NsdServiceInfo) {
+                        if (closed.get()) return
+                        val host = pickBestAddress(info.hostAddresses)
+                        onResolved(info, host)
+                    }
 
-                override fun onServiceLost() {
-                    callbacks.remove(key)
-                }
+                    override fun onServiceLost() {
+                        callbacks.remove(key, this)
+                        runCatching { nsd.unregisterServiceInfoCallback(this) }
+                        onLost()
+                    }
 
-                override fun onServiceInfoCallbackUnregistered() {
-                    callbacks.remove(key)
+                    override fun onServiceInfoCallbackUnregistered() {
+                        callbacks.remove(key, this)
+                    }
                 }
-            }
-        callbacks[key] = cb
-        runCatching { nsd.registerServiceInfoCallback(serviceInfo, executor, cb) }
-            .onFailure { callbacks.remove(key) }
+            callbacks[key] = cb
+            runCatching { nsd.registerServiceInfoCallback(serviceInfo, executor, cb) }
+                .onFailure { callbacks.remove(key, cb) }
+        }
     }
 
     @RequiresApi(34)

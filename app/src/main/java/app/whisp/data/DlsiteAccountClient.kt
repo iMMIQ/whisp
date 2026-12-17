@@ -137,7 +137,7 @@ class DlsiteAccountClient(
                 .firstOrNull { it.name == "XSRF-TOKEN" }
                 ?.let {
                     val decoded = runCatching {
-                        java.net.URLDecoder.decode(it.value, "UTF-8")
+                        java.net.URLDecoder.decode(it.value.replace("+", "%2B"), "UTF-8")
                     }
                         .getOrDefault(it.value)
                     request.header("X-XSRF-TOKEN", decoded)
@@ -261,12 +261,21 @@ class DlsiteAccountClient(
         return url
     }
 
-    suspend fun resourceBytes(workno: String, path: String, limit: Int): ByteArray {
+    suspend fun resourceBytes(workno: String, path: String, limit: Int): ByteArray =
+        okio.Buffer().also { resourceToSink(workno, path, it, limit) }.readByteArray()
+
+    suspend fun resourceToSink(
+        workno: String,
+        path: String,
+        sink: okio.BufferedSink,
+        limit: Int,
+    ): Long {
         for (attempt in 0..1) {
             val url = signedUrl(workno, path, force = attempt > 0)
             try {
-                return http.onlineBytes(
+                return http.onlineCopyToSink(
                     Request.Builder().url(url).header("Referer", root.toString()).build(),
+                    sink,
                     limit,
                 )
             } catch (e: OnlineHttpException) {

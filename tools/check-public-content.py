@@ -22,6 +22,7 @@ RULES = {
         r"(?:storePassword|keyPassword)\s*[=:]\s*[\"'][^\"']+[\"']"
     ),
 }
+PROPERTIES_PASSWORD = re.compile(r"^\s*(?:storePassword|keyPassword)\s*[=:]\s*\S+")
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 ALLOWED_TEST_IPS = {"10.0.2.2", "127.0.0.1"}
 BLOCKED_SUFFIXES = {
@@ -62,9 +63,11 @@ SYNTHETIC_FIXTURES = {
 }
 
 BLOCKED_PARTS = {
+    ".cxx",
     ".signing",
     ".gradle",
     ".kotlin",
+    ".venv",
     "build",
     "fixtures",
     "screenshots",
@@ -96,7 +99,14 @@ def inspect(name, data, origin):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return findings + [(0, "unreviewed binary file")]
+    is_config_file = path.suffix.lower() in {
+        ".properties",
+        ".cfg",
+        ".ini",
+    } or path.name.startswith(".env")
     for number, line in enumerate(text.splitlines(), 1):
+        if is_config_file and PROPERTIES_PASSWORD.search(line):
+            findings.append((number, "literal signing password"))
         for label, rule in RULES.items():
             # A share named /media/ in an example URL is not a host mount path.
             candidate = (
@@ -115,10 +125,10 @@ def inspect(name, data, origin):
             first, second, _, _ = address.packed
             if (
                 first == 10
-                or first == 172
-                and 16 <= second <= 31
-                or first == 192
-                and second == 168
+                or (first == 100 and 64 <= second <= 127)
+                or (first == 169 and second == 254)
+                or (first == 172 and 16 <= second <= 31)
+                or (first == 192 and second == 168)
             ) and value not in ALLOWED_TEST_IPS:
                 findings.append((number, "private network address"))
     return [f"{origin}:{name}:{line}: {label}" for line, label in findings]

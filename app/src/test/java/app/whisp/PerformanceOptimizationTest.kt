@@ -70,6 +70,8 @@ class PerformanceOptimizationTest {
         )
         assertEquals(setOf("root", "a", "b", "c", "a1", "a2", "b1", "a1x"), visited)
 
+        val startedSiblings = AtomicInteger(0)
+        val bothRunning = kotlinx.coroutines.CompletableDeferred<Unit>()
         val cancelledSiblings = AtomicInteger(0)
         try {
             walkTreeConcurrent(
@@ -77,9 +79,13 @@ class PerformanceOptimizationTest {
                 concurrency = 3,
                 listOne = { _, node ->
                     when (node) {
-                        "root" -> listOf("fail", "slow1", "slow2")
-                        "fail" -> throw IOException("boom")
+                        "root" -> listOf("slow1", "slow2", "fail")
+                        "fail" -> {
+                            bothRunning.await()
+                            throw IOException("boom")
+                        }
                         else -> {
+                            if (startedSiblings.incrementAndGet() == 2) bothRunning.complete(Unit)
                             try {
                                 delay(5_000L)
                             } finally {
@@ -93,7 +99,7 @@ class PerformanceOptimizationTest {
             )
             fail("Expected IOException")
         } catch (_: IOException) {}
-        assertTrue(cancelledSiblings.get() >= 0)
+        assertEquals(2, cancelledSiblings.get())
     }
 
     @Test

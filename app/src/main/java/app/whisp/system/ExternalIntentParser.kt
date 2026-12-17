@@ -99,7 +99,8 @@ object ExternalIntentParser {
     }
 
     private fun formatRjCode(id: Long): String =
-        if (id >= 1_000_000L) "RJ%08d".format(id) else "RJ%06d".format(id)
+        if (id >= 1_000_000L) String.format(java.util.Locale.ROOT, "RJ%08d", id)
+        else String.format(java.util.Locale.ROOT, "RJ%06d", id)
 
     fun saveToBundle(action: ExternalLaunchAction?, outState: Bundle, prefix: String) {
         if (action == null) {

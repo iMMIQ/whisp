@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private class RouteRef(var value: WhispRoute)
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -71,13 +73,14 @@ fun WhispRoot(
         val route = navigator.route
         val isPlayerRoute = route is WhispRoute.Player
         val showBottomNav = route.isTopLevelTab
-        var previousRoute by remember { mutableStateOf(route) }
+        val previousRouteRef = remember { RouteRef(route) }
         val miniTransition =
             remember(route) {
-                (route is WhispRoute.Player && previousRoute.isTopLevelTab) ||
-                    (previousRoute is WhispRoute.Player && route.isTopLevelTab)
+                val prev = previousRouteRef.value
+                (route is WhispRoute.Player && prev.isTopLevelTab) ||
+                    (prev is WhispRoute.Player && route.isTopLevelTab)
             }
-        SideEffect { previousRoute = route }
+        SideEffect { previousRouteRef.value = route }
         val snackbar = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
 
@@ -115,7 +118,11 @@ fun WhispRoot(
             ) {
                 Box(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxSize().background(bg)) {
-                        if (useNavRail) {
+                        AnimatedVisibility(
+                            visible = useNavRail,
+                            enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+                            exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
+                        ) {
                             WhispNavRail(
                                 activeTabIndex = navigator.activeTabIndex,
                                 onSelect = navigator::selectTab,

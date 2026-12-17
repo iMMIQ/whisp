@@ -81,6 +81,7 @@ flowchart TD
 | `dlsite_metadata` | 按作品缓存的 DLsite 结构化介绍、创作者分工、标签与评分快照（外键级联删除） |
 | `dlsite_purchases` | 按 DLsite 账号 `sourceId` 隔离缓存的已购音声目录（外键级联删除） |
 | `playlists` / `playlist_items` | 跨作品自定义歌单及曲目/区间片段编排条目（外键级联删除） |
+| `orphan_offline_cache` | 当移除来源后保留的离线孤儿作品超过 800 部时，溢出 ID 写入该辅助表供分页与计数查询关联 |
 
 ### 稳定身份与状态持久化
 
@@ -115,7 +116,7 @@ flowchart TD
 
 ### 字幕与视频
 
-- **字幕解析**：WebVTT 复用 Media3 `WebvttParser`（完整支持样式、注释与重叠字幕），LRC 自研支持多时间标签与 `[offset:]` 偏移，SRT 规范解析时间戳与多行文本；时间轴查找使用 Kotlin 标准库 `binarySearch`，字幕内容由 `LruCache` 缓存。
+- **字幕解析**：WebVTT / SRT 复用 Media3 `WebvttParser` / `SubripParser`（完整支持样式、注释与重叠字幕），LRC 自研支持多时间标签、增强卡拉 OK 标签与 `[offset:]` 偏移，ASS/SSA 自研解析 `[Events]` 对话与样式标签剥离；时间轴查找使用 Kotlin 标准库 `binarySearch`，字幕内容由 `LruCache` 缓存。
 - **多编码解码（`TextEncoding`）**：按「显式 BOM（UTF-8 / UTF-16LE / UTF-16BE）→ 严格 UTF-8 校验 → 日文（Windows-31J）与中文（GB18030）字符分布打分」顺序自动判定，并支持手动强制指定编码。
 - **视频渲染**：通过 Media3 `PlayerSurface` 与 Compose `ContentScale` 渲染，进入后台或开启只听模式时禁用视频轨道；视频活跃播放期间自动配置画中画（PiP）宽高比与自动进入参数（Android 12+）。
 

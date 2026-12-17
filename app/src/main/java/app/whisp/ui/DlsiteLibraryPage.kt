@@ -264,7 +264,10 @@ internal fun DlsiteLibraryPage(
             confirmLabel = "确认退出",
             onConfirm = {
                 confirmingLogout = false
-                graph.scope.launch { graph.sync.removeSource(sourceId) }
+                graph.scope.launch {
+                    runCatching { graph.sync.removeSource(sourceId) }
+                        .onFailure { graph.messages.tryEmit(it.message ?: "退出 DLsite 账号失败") }
+                }
                 back()
             },
             onDismiss = { confirmingLogout = false },

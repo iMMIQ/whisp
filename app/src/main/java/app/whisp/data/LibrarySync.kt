@@ -35,8 +35,8 @@ class LibrarySync(
     private val detachTracks: (Set<String>) -> Unit,
 ) {
     private val merger = LibraryWorkMerger(library, media, offline)
-    private val dlsiteSync = DlsiteLibrarySync(library, sources, images, merger)
-    private val asmrSync = AsmrLibrarySync(library, sources, messages, merger)
+    private val dlsiteSync = DlsiteLibrarySync(library, sources, images, merger, detachTracks)
+    private val asmrSync = AsmrLibrarySync(library, sources, messages, merger, detachTracks)
 
     val busy = MutableStateFlow<Set<String>>(emptySet())
     internal val scanOwners = ConcurrentHashMap<String, Any>()
@@ -72,45 +72,50 @@ class LibrarySync(
             Log.i("WhispScan", "Started ${source.kind} scan")
             when (source.kindType) {
                 SourceKind.DLSITE -> {
-                    val client = sources.dlsiteAccount(source.id)
-                    dlsiteClient = client
-                    syncDlsitePurchases(source.id, false, client)
+                    sourceLocks.withLock(id) {
+                        val client = sources.dlsiteAccount(source.id)
+                        dlsiteClient = client
+                        syncDlsitePurchases(source.id, false, client)
+                    }
                     return
                 }
                 SourceKind.ASMRONE -> {
-                    val workIds = library.dao.sourceWorkIds(source.id)
-                    var failed = 0
-                    var lastFailure: Exception? = null
-                    for (workId in workIds) {
-                        currentCoroutineContext().ensureActive()
-                        val asmrId =
-                            library.dao.work(workId)?.rj?.removePrefix("RJ")?.toLongOrNull()
-                                ?: continue
-                        try {
-                            importAsmrWork(source.id, asmrId, existingOnly = true)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            failed++
-                            lastFailure = e
+                    sourceLocks.withLock(id) {
+                        val workIds = library.dao.sourceWorkIds(source.id)
+                        var failed = 0
+                        var lastFailure: Exception? = null
+                        for (workId in workIds) {
+                            currentCoroutineContext().ensureActive()
+                            val asmrId =
+                                library.dao.work(workId)?.rj?.removePrefix("RJ")?.toLongOrNull()
+                                    ?: continue
+                            try {
+                                importAsmrWork(source.id, asmrId, existingOnly = true)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                failed++
+                                lastFailure = e
+                            }
                         }
-                    }
-                    if (workIds.isNotEmpty() && failed == workIds.size && lastFailure != null) {
-                        throw lastFailure
-                    }
-                    library.database.withTransaction {
-                        library.dao.source(source.id)?.let {
-                            val partialError = if (failed > 0) "有 $failed 部作品刷新失败，其余已更新" else null
-                            library.dao.putSource(
-                                it.copy(
-                                    lastScan = System.currentTimeMillis(),
-                                    error = partialError,
-                                ),
-                            )
+                        if (workIds.isNotEmpty() && failed == workIds.size && lastFailure != null) {
+                            throw lastFailure
                         }
-                    }
-                    if (failed > 0) {
-                        messages.tryEmit("ASMR.ONE：有 $failed 部作品刷新失败，其余已更新")
+                        library.database.withTransaction {
+                            library.dao.source(source.id)?.let {
+                                val partialError =
+                                    if (failed > 0) "有 $failed 部作品刷新失败，其余已更新" else null
+                                library.dao.putSource(
+                                    it.copy(
+                                        lastScan = System.currentTimeMillis(),
+                                        error = partialError,
+                                    ),
+                                )
+                            }
+                        }
+                        if (failed > 0) {
+                            messages.tryEmit("ASMR.ONE：有 $failed 部作品刷新失败，其余已更新")
+                        }
                     }
                     return
                 }
@@ -131,6 +136,7 @@ class LibrarySync(
             }
             currentCoroutineContext().ensureActive()
             val obsoleteTracks = mutableListOf<String>()
+            val purgedMissingAssets = mutableListOf<Pair<String, Set<String>>>()
             val generation = System.currentTimeMillis()
             sourceLocks.withLock(id) {
                 library.database.withTransaction {
@@ -187,6 +193,7 @@ class LibrarySync(
                         attachmentsToDelete += plan.staleAttachments
                         obsoleteTracks += plan.obsoleteTracks
                     }
+                    val deletedWorkAssets = mutableListOf<Pair<String, Set<String>>>()
                     // Reclaim tracks/works removed from this source unless pinned offline.
                     for (missing in existingSourceWorks) {
                         if (missing.id in incomingIds) continue
@@ -206,12 +213,24 @@ class LibrarySync(
                             missing.offlineAttachments &&
                                 keepTracks.isNotEmpty() &&
                                 removedAttachments.isEmpty() &&
-                                (missing.coverId == null || missing.coverId in offlineFiles)
-                        worksToUpsert +=
-                            missing.copy(
-                                sourceId = null,
-                                offlineAttachments = keepOfflineAttachments,
-                            )
+                                (missing.coverId == null ||
+                                    missing.coverId in offlineFiles ||
+                                    missing.coverId in customArtworkFiles)
+                        if (keepTracks.isEmpty() && !keepOfflineAttachments) {
+                            val assets =
+                                (oldTracks.map { it.id } +
+                                        oldAttachments.map { it.id } +
+                                        listOfNotNull(missing.coverId))
+                                    .toSet()
+                            library.dao.deleteWork(missing.id)
+                            deletedWorkAssets += missing.id to assets
+                        } else {
+                            worksToUpsert +=
+                                missing.copy(
+                                    sourceId = null,
+                                    offlineAttachments = keepOfflineAttachments,
+                                )
+                        }
                     }
                     tracksToDelete.chunked(500).forEach { chunk ->
                         library.dao.deleteProgressForTracks(chunk)
@@ -223,12 +242,16 @@ class LibrarySync(
                     tracksToUpsert.chunked(500).forEach { library.dao.putTracks(it) }
                     attachmentsToUpsert.chunked(500).forEach { library.dao.putAttachments(it) }
                     library.dao.putSource(latestSource.copy(lastScan = generation, error = null))
+                    purgedMissingAssets.addAll(deletedWorkAssets)
                 }
             }
             if (obsoleteTracks.isNotEmpty()) {
                 withContext(Dispatchers.Main.immediate) { detachTracks(obsoleteTracks.toSet()) }
             }
             merger.removeObsoleteDownloads(obsoleteTracks)
+            if (purgedMissingAssets.isNotEmpty()) {
+                images.purgeBatch(purgedMissingAssets)
+            }
             library.storageChanged()
             Log.i("WhispScan", "Scan completed in ${SystemClock.elapsedRealtime() - startTime} ms")
         } catch (error: Exception) {

@@ -200,7 +200,15 @@ internal class LibrarySourceMutations(
             session.username.isNotBlank() &&
                 (existing.username != session.username || existing.error != null)
         ) {
-            dao.putSource(existing.copy(username = session.username, error = null))
+            val latest = dao.source(sourceId)
+            if (
+                latest != null &&
+                    latest.kindType == SourceKind.ASMRONE &&
+                    latest.secret == existing.secret &&
+                    latest.root == existing.root
+            ) {
+                dao.putSource(latest.copy(username = session.username, error = null))
+            }
         }
         return session
     }

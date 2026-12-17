@@ -44,7 +44,7 @@ internal fun SourcesPage(
     val sources by graph.library.sourceList.collectAsStateWithLifecycle()
     val busy by graph.sync.busy.collectAsStateWithLifecycle()
     val downloads by graph.media.downloads.collectAsStateWithLifecycle()
-    val works by graph.library.works.collectAsStateWithLifecycle()
+    val workCountsBySource by graph.library.workCountsBySource.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -92,29 +92,36 @@ internal fun SourcesPage(
             }
         }
 
-    val trackIdsByWork by
-        produceState(emptyMap<String, List<String>>(), graph, downloads.keys) {
-            val ids = downloads.keys.toList()
+    val downloadKeys = remember(downloads) { downloads.keys }
+    val offlineBundle by
+        produceState(
+            Pair(emptyMap<String, List<String>>(), emptyList<WorkEntity>()),
+            graph,
+            downloadKeys,
+        ) {
+            val ids = downloadKeys.toList()
             value =
-                if (ids.isEmpty()) emptyMap()
+                if (ids.isEmpty()) emptyMap<String, List<String>>() to emptyList()
                 else
                     withContext(Dispatchers.IO) {
                         val workIds =
                             chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }
                                 .mapTo(LinkedHashSet()) { it.workId }
                                 .toList()
-                        if (workIds.isEmpty()) emptyMap()
-                        else
-                            chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }
-                                .groupBy({ it.workId }, { it.id })
+                        if (workIds.isEmpty()) emptyMap<String, List<String>>() to emptyList()
+                        else {
+                            val tracksByWork =
+                                chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }
+                                    .groupBy({ it.workId }, { it.id })
+                            val resolvedWorks =
+                                chunkedQuery(workIds) { graph.library.dao.worksByIds(it) }
+                                    .sortedByDescending { it.addedAt }
+                            tracksByWork to resolvedWorks
+                        }
                     }
         }
-    val workCountsBySource =
-        remember(works) { works.mapNotNull { it.sourceId }.groupingBy { it }.eachCount() }
-    val offlineWorks =
-        remember(works, trackIdsByWork, downloads) {
-            works.filter { work -> trackIdsByWork[work.id].orEmpty().any { it in downloads } }
-        }
+    val trackIdsByWork = offlineBundle.first
+    val offlineWorks = offlineBundle.second
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(

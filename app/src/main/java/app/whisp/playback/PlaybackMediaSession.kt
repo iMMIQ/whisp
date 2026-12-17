@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
@@ -86,15 +87,38 @@ internal fun PlaybackService.buildPlaybackMediaSession(
 
             override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
                 if (playWhenReady) {
-                    if (graph.playback.isBlockedBySpeakerGuard()) {
-                        graph.messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
-                        return Futures.immediateVoidFuture()
-                    }
-                    if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
-                    if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0)
-                        player.prepare()
+                    val future = SettableFuture.create<Void>()
+                    val job =
+                        scope.launch(Dispatchers.Main.immediate) {
+                            try {
+                                if (graph.playback.isBlockedBySpeakerGuardSuspended()) {
+                                    graph.messages.tryEmit(
+                                        "已开启外放防社死，请连接耳机或打开应用确认",
+                                    )
+                                    future.set(null)
+                                    return@launch
+                                }
+                                if (player.playbackState == Player.STATE_ENDED) {
+                                    player.seekTo(0, 0)
+                                }
+                                if (
+                                    player.playbackState == Player.STATE_IDLE &&
+                                        player.mediaItemCount > 0
+                                ) {
+                                    player.prepare()
+                                }
+                                player.playWhenReady = true
+                                future.set(null)
+                            } catch (e: CancellationException) {
+                                future.cancel(false)
+                            } catch (e: Throwable) {
+                                future.setException(e)
+                            }
+                        }
+                    future.addListener({ if (future.isCancelled) job.cancel() }, Runnable::run)
+                    return future
                 }
-                return super.handleSetPlayWhenReady(playWhenReady)
+                return super.handleSetPlayWhenReady(false)
             }
 
             override fun handleSeek(
@@ -257,6 +281,10 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     controller: MediaSession.ControllerInfo,
                     isForPlayback: Boolean,
                 ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.ioResult {
+                    if (isForPlayback && graph.playback.isBlockedBySpeakerGuardSuspended()) {
+                        graph.messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
+                        error("已开启外放防社死")
+                    }
                     val snapshot = catalog.snapshot() ?: error("暂无播放记录")
                     if (isForPlayback) {
                         val items = graph.playback.mediaItems(snapshot.tracks, snapshot.work)
@@ -330,25 +358,43 @@ internal suspend fun refreshSessionArtworkVisibility(
                     }
                     .toMap()
             }
+        fun resolveUpdatedMetadata(current: MediaItem): MediaMetadata? {
+            metadataByTrack[current.mediaId]?.let {
+                return it
+            }
+            if (!current.mediaId.startsWith("external|")) return null
+            val originalTitle =
+                current.mediaMetadata.extras?.getString("externalTitle")?.takeIf(String::isNotBlank)
+                    ?: current.localConfiguration?.uri?.lastPathSegment
+                    ?: "外部媒体"
+            val extras = Bundle().apply { putString("externalTitle", originalTitle) }
+            return MediaMetadata.Builder()
+                .setTitle(if (hide) "正在收听" else originalTitle)
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setExtras(extras)
+                .build()
+        }
         if (
             player.mediaItemCount == items.size &&
                 items.indices.all { player.getMediaItemAt(it).mediaId == items[it].mediaId }
         ) {
-            val updated = items.mapIndexed { index, old ->
+            val updated = items.mapIndexed { index, _ ->
                 val current = player.getMediaItemAt(index)
-                val metadata = metadataByTrack[old.mediaId]
+                val metadata = resolveUpdatedMetadata(current)
                 if (metadata != null) current.buildUpon().setMediaMetadata(metadata).build()
                 else current
             }
             player.replaceMediaItems(0, items.size, updated)
         } else {
             for ((index, old) in items.withIndex()) {
-                val metadata = metadataByTrack[old.mediaId] ?: continue
                 if (
                     index < player.mediaItemCount &&
                         player.getMediaItemAt(index).mediaId == old.mediaId
                 ) {
                     val current = player.getMediaItemAt(index)
+                    val metadata = resolveUpdatedMetadata(current) ?: continue
                     player.replaceMediaItem(
                         index,
                         current.buildUpon().setMediaMetadata(metadata).build(),

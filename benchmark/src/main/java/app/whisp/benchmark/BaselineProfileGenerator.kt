@@ -6,14 +6,16 @@ import androidx.annotation.RequiresApi
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.Until
+import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Macrobenchmark Baseline Profile generator covering cold startup, library grid scrolling, and tab
- * navigation. Run on a rooted/userdebug API 28+ device or emulator with: `./gradlew
+ * Macrobenchmark Baseline Profile generator covering cold startup, library scrolling, and tab
+ * navigation. Run on a rooted/userdebug or profileable API 29+ device/emulator with: `./gradlew
  * :benchmark:connectedBenchmarkAndroidTest
  * -Pandroid.testInstrumentationRunnerArguments.class=app.whisp.benchmark.BaselineProfileGenerator`
  */
@@ -29,12 +31,25 @@ class BaselineProfileGenerator {
             startActivityAndWait()
             device.wait(Until.hasObject(By.pkg("app.whisp")), 5_000L)
             device.waitForIdle()
-            device.findObject(By.desc("来源"))?.click()
+            val sourcesTab = device.wait(Until.findObject(By.desc("来源")), 3_000L)
+            assertNotNull("Sources tab should be reachable", sourcesTab)
+            sourcesTab.click()
             device.waitForIdle()
-            device.findObject(By.desc("设置"))?.click()
+            val settingsTab = device.wait(Until.findObject(By.desc("设置")), 3_000L)
+            assertNotNull("Settings tab should be reachable", settingsTab)
+            settingsTab.click()
             device.waitForIdle()
-            device.findObject(By.desc("作品库"))?.click()
+            val libraryTab = device.wait(Until.findObject(By.desc("作品")), 3_000L)
+            assertNotNull("Library tab should be reachable", libraryTab)
+            libraryTab.click()
             device.waitForIdle()
+            device.findObject(By.scrollable(true))?.apply {
+                setGestureMargin(device.displayWidth / 5)
+                fling(Direction.DOWN)
+                device.waitForIdle()
+                fling(Direction.UP)
+                device.waitForIdle()
+            }
         }
     }
 }

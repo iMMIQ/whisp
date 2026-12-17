@@ -211,7 +211,7 @@ class MediaSourceRouting(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    val downloadManager: DownloadManager by lazy {
+    private val downloadManagerLazy: Lazy<DownloadManager> = lazy {
         val executor =
             ThreadPoolExecutor(
                     2,
@@ -272,6 +272,9 @@ class MediaSourceRouting(
         manager
     }
 
+    val downloadManager: DownloadManager
+        get() = downloadManagerLazy.value
+
     init {
         scope.launch {
             streamingCacheMiBUpdates.collect { streamingEvictor.resize(streamingCache, it * MIB) }
@@ -279,7 +282,9 @@ class MediaSourceRouting(
         scope.launch(Dispatchers.Main.immediate) {
             wifiOnlyDownloadsUpdates.distinctUntilChanged().collect { wifiOnly ->
                 currentWifiOnlyDownloads = wifiOnly
-                downloadManager.requirements = downloadRequirements(wifiOnly)
+                if (downloadManagerLazy.isInitialized()) {
+                    downloadManager.requirements = downloadRequirements(wifiOnly)
+                }
             }
         }
         scope.launch(Dispatchers.Main.immediate) {

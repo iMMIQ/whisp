@@ -9,7 +9,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -480,7 +482,10 @@ internal fun SleepTimerDialog(
     var submitted by remember { mutableStateOf(false) }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp).navigationBarsPadding(),
+            Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -711,56 +716,58 @@ internal fun PlayerMoreSheet(
                 dismiss()
             }
         }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                stringResource(R.string.label_playback_speed),
-                style = MaterialTheme.typography.labelLarge,
-                color = Muted,
-            )
-            PlaybackSpeedChips(currentSpeed, onSpeedChange)
-        }
-        Spacer(Modifier.height(4.dp))
-        actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", onOpenDetail)
-        if (hasSubtitles) {
-            actionRow(WhispIcons.Outlined.Search, "搜索台词", "按关键词定位当前曲目字幕", onSubtitleSearch)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    stringResource(R.string.label_playback_speed),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Muted,
+                )
+                PlaybackSpeedChips(currentSpeed, onSpeedChange)
+            }
+            Spacer(Modifier.height(4.dp))
+            actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", onOpenDetail)
+            if (hasSubtitles) {
+                actionRow(WhispIcons.Outlined.Search, "搜索台词", "按关键词定位当前曲目字幕", onSubtitleSearch)
+                actionRow(
+                    WhispIcons.Outlined.Subtitles,
+                    "字幕微调",
+                    "边看实时字幕边调本曲偏移、字号与编码",
+                    onSubtitleTune,
+                )
+            }
             actionRow(
-                WhispIcons.Outlined.Subtitles,
-                "字幕微调",
-                "边看实时字幕边调本曲偏移、字号与编码",
-                onSubtitleTune,
+                WhispIcons.Outlined.Translate,
+                "字幕轨与双语对照",
+                "切换字幕文件或叠加第二语言字幕",
+                onSubtitlePicker,
             )
+            actionRow(
+                WhispIcons.Outlined.Tune,
+                stringResource(R.string.label_playback_settings),
+                "音效增强、倍速、步长、字幕与隐私",
+                onPreferences,
+            )
+            actionRow(WhispIcons.Outlined.AvTimer, "精确跳转", "在当前位置前后 30 秒内按秒微调", onPreciseSeek)
+            actionRow(
+                WhispIcons.Outlined.Headphones,
+                "音频输出",
+                "当前：$audioOutputLabel · 点击切换输出设备",
+            ) {
+                openAudioOutput(context)
+            }
+            actionRow(
+                WhispIcons.Outlined.Bedtime,
+                if (bedsideDimMode) "退出床头微光模式" else "床头微光模式",
+                "压低屏幕亮度并保持字幕常亮，退出自动恢复",
+                onToggleBedsideDim,
+            )
+            actionRow(WhispIcons.Outlined.Replay, "从头播放", "回到作品首曲开头重新收听", onRestart)
+            Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
-        actionRow(
-            WhispIcons.Outlined.Translate,
-            "字幕轨与双语对照",
-            "切换字幕文件或叠加第二语言字幕",
-            onSubtitlePicker,
-        )
-        actionRow(
-            WhispIcons.Outlined.Tune,
-            stringResource(R.string.label_playback_settings),
-            "音效增强、倍速、步长、字幕与隐私",
-            onPreferences,
-        )
-        actionRow(WhispIcons.Outlined.AvTimer, "精确跳转", "在当前位置前后 30 秒内按秒微调", onPreciseSeek)
-        actionRow(
-            WhispIcons.Outlined.Headphones,
-            "音频输出",
-            "当前：$audioOutputLabel · 点击切换输出设备",
-        ) {
-            openAudioOutput(context)
-        }
-        actionRow(
-            WhispIcons.Outlined.Bedtime,
-            if (bedsideDimMode) "退出床头微光模式" else "床头微光模式",
-            "压低屏幕亮度并保持字幕常亮，退出自动恢复",
-            onToggleBedsideDim,
-        )
-        actionRow(WhispIcons.Outlined.Replay, "从头播放", "回到作品首曲开头重新收听", onRestart)
-        Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
 

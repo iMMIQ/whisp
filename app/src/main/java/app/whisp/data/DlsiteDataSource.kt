@@ -38,12 +38,27 @@ internal class DlsiteDataSource(
     private fun openAuthorized(spec: DataSpec): Long {
         val source = spec.uri.authority ?: throw IOException("来源未关联")
         val asset = spec.uri.lastPathSegment ?: throw IOException("文件标识无效")
-        val resource = runBlocking(Dispatchers.IO) { resolve(source, asset) }
+        val resource =
+            try {
+                runBlocking(Dispatchers.IO) { resolve(source, asset) }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("DLsite 音频连接已中断").apply { initCause(e) }
+            }
         account = resource.client
         for (attempt in 0..1) {
             val url =
-                runBlocking(Dispatchers.IO) {
-                    resource.client.signedUrl(resource.workno, resource.path, force = attempt > 0)
+                try {
+                    runBlocking(Dispatchers.IO) {
+                        resource.client.signedUrl(
+                            resource.workno,
+                            resource.path,
+                            force = attempt > 0,
+                        )
+                    }
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("DLsite 音频连接已中断").apply { initCause(e) }
                 }
             val upstream =
                 attachActive(
@@ -60,6 +75,10 @@ internal class DlsiteDataSource(
             } catch (e: CancellationException) {
                 super.close()
                 throw e
+            } catch (e: InterruptedException) {
+                super.close()
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("DLsite 音频连接已中断").apply { initCause(e) }
             } catch (e: InterruptedIOException) {
                 super.close()
                 throw e

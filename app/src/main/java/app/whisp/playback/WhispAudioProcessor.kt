@@ -59,8 +59,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
         if (
-            inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
-                inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+            (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+                inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) ||
+                inputAudioFormat.channelCount <= 0 ||
+                inputAudioFormat.sampleRate <= 0
         ) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
@@ -128,20 +130,35 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         }
         prevHpActive = hpActive
 
+        val encoding = inputAudioFormat.encoding
+        val isFloat = encoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (isFloat) 4 else 2
+        val totalFrames = remaining / (channels * bytesPerSample)
         val rampActive =
             hasProcessedFrames &&
+                totalFrames > 0 &&
                 (abs(gain - smoothedGainLinear) > 0.005f || abs(balance - smoothedBalance) > 0.005f)
         val startGain = if (rampActive) smoothedGainLinear else gain
         val startBalance = if (rampActive) smoothedBalance else balance
-        smoothedGainLinear = gain
-        smoothedBalance = balance
-        hasProcessedFrames = true
+        val endGain =
+            if (rampActive && totalFrames < RAMP_FRAMES) {
+                startGain + (gain - startGain) * (totalFrames.toFloat() / RAMP_FRAMES)
+            } else gain
+        val endBalance =
+            if (rampActive && totalFrames < RAMP_FRAMES) {
+                startBalance + (balance - startBalance) * (totalFrames.toFloat() / RAMP_FRAMES)
+            } else balance
+        if (totalFrames > 0) {
+            smoothedGainLinear = endGain
+            smoothedBalance = endBalance
+            hasProcessedFrames = true
+        }
 
         val out = replaceOutputBuffer(remaining)
         val hasFloatStage =
             nightStrength > 0 ||
-                abs(balance) > 0.005f ||
-                abs(gain - 1f) > 0.005f ||
+                abs(endBalance) > 0.005f ||
+                abs(endGain - 1f) > 0.005f ||
                 hp > 0f ||
                 rampActive
         if (!swap && !mono && !hasFloatStage) {
@@ -149,7 +166,6 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             out.flip()
             return
         }
-        val encoding = inputAudioFormat.encoding
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
             out.put(inputBuffer)
             out.flip()
@@ -158,14 +174,14 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         processPcm(
             input = inputBuffer,
             output = out,
-            isFloat = encoding == C.ENCODING_PCM_FLOAT,
+            isFloat = isFloat,
             channels = channels,
             swap = swap,
             mono = mono,
             nightStrength = nightStrength,
-            balance = balance,
+            balance = endBalance,
             startBalance = startBalance,
-            gainLinear = gain,
+            gainLinear = endGain,
             startGainLinear = startGain,
             rampActive = rampActive,
             hpCoeff = hp,
@@ -316,6 +332,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             multiFrameScratch = FloatArray(channels)
         }
         val hasHp = hpCoeff > 0f
+        if (channels == 1 && hasHp) {
+            multiHpPrevIn[0] = dspState[1]
+            multiHpPrevOut[0] = dspState[2]
+        }
         val totalFrames = input.remaining() / frameBytes
         val rampFrames = if (rampActive) minOf(totalFrames, RAMP_FRAMES) else 0
         var frameIdx = 0
@@ -366,6 +386,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             }
             input.position(startPos + frameBytes)
             frameIdx++
+        }
+        if (channels == 1 && hasHp) {
+            dspState[1] = multiHpPrevIn[0]
+            dspState[2] = multiHpPrevOut[0]
         }
         while (input.hasRemaining()) output.put(input.get())
     }

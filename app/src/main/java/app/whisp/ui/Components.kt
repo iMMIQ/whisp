@@ -10,9 +10,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -105,7 +109,8 @@ internal fun <T> WhispTabBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier =
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -130,10 +135,15 @@ internal fun <T> WhispTabBar(
                         label = "tab-border",
                     )
                 Box(
-                    Modifier.clip(RoundedCornerShape(999.dp))
+                    Modifier.heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(bg)
                         .border(0.5.dp, border, RoundedCornerShape(999.dp))
-                        .clickable { onSelect(value) }
+                        .selectable(
+                            selected = isSelected,
+                            role = androidx.compose.ui.semantics.Role.Tab,
+                            onClick = { onSelect(value) },
+                        )
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -142,6 +152,7 @@ internal fun <T> WhispTabBar(
                         color = fg,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
                     )
                 }
             }
@@ -236,10 +247,21 @@ internal fun SyncedSlider(
     steps: Int = 0,
     onValueChange: (Float) -> Unit,
 ) {
+    val coerced = value.coerceIn(range.start, range.endInclusive)
     key(range.start, range.endInclusive, steps) {
-        val sliderState = rememberSliderState(value = value, trackRange = range, steps = steps)
-        sliderState.value = value.coerceIn(range.start, range.endInclusive)
-        Slider(state = sliderState, onValueChange = onValueChange)
+        val sliderState = rememberSliderState(value = coerced, trackRange = range, steps = steps)
+        var dragging by remember { mutableStateOf(false) }
+        LaunchedEffect(coerced, dragging) {
+            if (!dragging) sliderState.value = coerced
+        }
+        Slider(
+            state = sliderState,
+            onValueChange = {
+                dragging = true
+                onValueChange(it)
+            },
+            onValueChangeFinished = { dragging = false },
+        )
     }
 }
 
@@ -346,7 +368,12 @@ internal fun <T> WhispSegmentedRow(
                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
                 modifier = tag?.invoke(option)?.let { Modifier.testTag(it) } ?: Modifier,
             ) {
-                Text(label(option), style = style, maxLines = 1)
+                Text(
+                    label(option),
+                    style = style,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

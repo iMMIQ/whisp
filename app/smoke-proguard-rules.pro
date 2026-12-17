@@ -1,6 +1,6 @@
-# Instrumentation lives in another APK and calls the application's shared runtime.
-# Keep that boundary stable; SMBJ, Bouncy Castle and MBassador are still shrunk
-# with exactly the release rules, which is the compatibility under test here.
+# Instrumentation tests run in a separate APK against the smoke APK's shared runtime.
+# Keep the app, AndroidX, Kotlin, and OkHttp/Okio boundary intact so androidTest can
+# exercise R8-processed builds alongside MockWebServer and native libnfs/libsmb2/DSP bridges.
 -keep class app.whisp.** { *; }
 -keep class androidx.** { *; }
 -keep class kotlin.** { *; }

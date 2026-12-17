@@ -37,40 +37,48 @@ internal fun SubtitleActionSheet(
     onDismiss: () -> Unit,
 ) {
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
-        WhispCard(
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            radius = 16.dp,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            padding = PaddingValues(16.dp),
-            spacing = 6.dp,
-        ) {
-            Text(
-                clock(cue.startMs),
-                style = MaterialTheme.typography.labelMedium.tnum,
-                color = Rose,
-            )
-            Text(
-                cue.text,
-                color = Cream,
-                fontSize = subtitleSize.sp,
-                lineHeight = (subtitleSize + 10).sp,
-                modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        @Composable
-        fun row(icon: ImageVector, title: String, enabled: Boolean = true, action: () -> Unit) {
-            WhispSheetRow(icon = icon, title = title, enabled = enabled) {
-                action()
-                dismiss()
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            WhispCard(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                radius = 16.dp,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                padding = PaddingValues(16.dp),
+                spacing = 6.dp,
+            ) {
+                Text(
+                    clock(cue.startMs),
+                    style = MaterialTheme.typography.labelMedium.tnum,
+                    color = Rose,
+                )
+                Text(
+                    cue.text,
+                    color = Cream,
+                    fontSize = subtitleSize.sp,
+                    lineHeight = (subtitleSize + 10).sp,
+                    modifier =
+                        Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                )
             }
+            Spacer(Modifier.height(6.dp))
+            @Composable
+            fun row(
+                icon: ImageVector,
+                title: String,
+                enabled: Boolean = true,
+                action: () -> Unit,
+            ) {
+                WhispSheetRow(icon = icon, title = title, enabled = enabled) {
+                    action()
+                    dismiss()
+                }
+            }
+            row(WhispIcons.Outlined.PlayArrow, "从这里播放", canSeek, onPlayFromHere)
+            row(WhispIcons.Outlined.BookmarkAdd, "保存这句", action = onSaveCue)
+            row(WhispIcons.Outlined.Flag, "设为 A–B 起点", canSeek, onMarkLoopStart)
+            onLoopCue?.let { row(WhispIcons.Outlined.RepeatOne, "单句循环", canSeek, it) }
+            row(WhispIcons.Outlined.ContentCopy, "复制台词", action = onCopyCue)
+            Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
-        row(WhispIcons.Outlined.PlayArrow, "从这里播放", canSeek, onPlayFromHere)
-        row(WhispIcons.Outlined.BookmarkAdd, "保存这句", action = onSaveCue)
-        row(WhispIcons.Outlined.Flag, "设为 A–B 起点", canSeek, onMarkLoopStart)
-        onLoopCue?.let { row(WhispIcons.Outlined.RepeatOne, "单句循环", canSeek, it) }
-        row(WhispIcons.Outlined.ContentCopy, "复制台词", action = onCopyCue)
-        Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
 
@@ -290,6 +298,7 @@ internal fun SubtitleSearchSheet(
     var query by remember { mutableStateOf("") }
     var searchAllTracks by remember { mutableStateOf(false) }
     var workMatches by remember { mutableStateOf<List<WorkSubtitleMatch>>(emptyList()) }
+    var workSearchError by remember { mutableStateOf<String?>(null) }
     var searchingWork by remember { mutableStateOf(false) }
     val haptics = rememberWhispHaptics()
     val matches =
@@ -306,12 +315,19 @@ internal fun SubtitleSearchSheet(
         val q = query.trim()
         if (!searchAllTracks || onSearchWork == null || q.isEmpty()) {
             workMatches = emptyList()
+            workSearchError = null
             searchingWork = false
             return@LaunchedEffect
         }
         searchingWork = true
+        workSearchError = null
         delay(220L)
-        workMatches = runCatching { onSearchWork(q) }.getOrDefault(emptyList())
+        val result = runCatching { onSearchWork(q) }
+        workMatches = result.getOrDefault(emptyList())
+        workSearchError =
+            result.exceptionOrNull()?.let {
+                it.message?.takeIf(String::isNotBlank) ?: "跨曲检索失败，请检查来源连接"
+            }
         searchingWork = false
     }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
@@ -363,6 +379,7 @@ internal fun SubtitleSearchSheet(
                                 strokeWidth = 2.dp,
                             )
                         }
+                    workSearchError != null -> EmptyMessage(workSearchError!!)
                     workMatches.isEmpty() -> EmptyMessage("整部作品中未找到匹配台词")
                     else ->
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {

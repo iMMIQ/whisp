@@ -5,11 +5,12 @@ plugins {
 
 val supportedAbis = listOf("arm64-v8a", "x86_64")
 val defaultAbis = listOf("arm64-v8a")
+val splitApks = providers.gradleProperty("splitApks").isPresent
 val buildAbis =
     providers
         .gradleProperty("abis")
         .map { it.split(',').map(String::trim).distinct() }
-        .getOrElse(defaultAbis)
+        .getOrElse(if (splitApks) supportedAbis else defaultAbis)
 
 require(buildAbis.isNotEmpty() && buildAbis.all { it in supportedAbis }) {
     "abis must contain supported architectures: ${supportedAbis.joinToString()}"

@@ -182,6 +182,10 @@ class AppGraph(val context: Context) {
 }
 
 class WhispApp : Application(), SingletonImageLoader.Factory {
+    companion object {
+        internal val processSessionId: String = java.util.UUID.randomUUID().toString()
+    }
+
     lateinit var graph: AppGraph
         private set
 

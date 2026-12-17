@@ -308,6 +308,8 @@ data class PlaylistItemEntity(
 @Entity(tableName = "orphan_offline_cache")
 data class OrphanOfflineCacheEntity(@PrimaryKey val workId: String)
 
+data class SourceWorkCount(val sourceId: String, val count: Int)
+
 data class PlaylistSummary(
     val id: String,
     val name: String,

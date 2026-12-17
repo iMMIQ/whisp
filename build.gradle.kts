@@ -61,18 +61,10 @@ tasks.register<Exec>("publicContentCheck") {
 val clangFormatExecutable =
     providers.environmentVariable("WHISP_CLANG_FORMAT").orElse("clang-format-19")
 val cppFiles =
-    listOf(
-        "core/native/src/main/cpp/native_fs_bridge.hpp",
-        "core/native/src/main/cpp/nfs_bridge.cpp",
-        "core/native/src/main/cpp/nfs_bridge_test.cpp",
-        "core/native/src/main/cpp/smb_bridge.cpp",
-        "core/native/src/main/cpp/smb_bridge_test.cpp",
-        "core/native/src/main/cpp/dsp_bridge.cpp",
-        "core/native/src/main/cpp/dsp_bridge_test.cpp",
-        "core/native/src/main/cpp/test_stubs/nfsc/libnfs.h",
-        "core/native/src/main/cpp/test_stubs/smb2/smb2.h",
-        "core/native/src/main/cpp/test_stubs/smb2/libsmb2.h",
-    )
+    fileTree("core/native/src/main/cpp") { include("**/*.cpp", "**/*.hpp", "**/*.h") }
+        .files
+        .map { it.relativeTo(projectDir).path.replace('\\', '/') }
+        .sorted()
 
 tasks.register<Exec>("cppFormat") {
     commandLine(listOf(clangFormatExecutable.get(), "-i") + cppFiles)
