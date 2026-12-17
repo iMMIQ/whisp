@@ -163,24 +163,49 @@ internal fun rememberActivePlaybackSession(
                                 ?: if (displayedId != null) {
                                     withContext(Dispatchers.IO) { graph.library.track(displayedId) }
                                 } else null
-                        val workId = resolvedTrack?.workId ?: fallback?.first
-                        if (workId == null) {
-                            emit(null)
+                        if (displayedId?.startsWith("external|") == true) {
+                            val track =
+                                resolvedTrack
+                                    ?: TrackEntity(
+                                        id = displayedId,
+                                        workId = "",
+                                        title = "外部媒体",
+                                        fileName = displayedId.substringAfterLast('/'),
+                                        relativePath = displayedId.substringAfter("external|"),
+                                        uri = displayedId.removePrefix("external|"),
+                                        order = 1,
+                                    )
+                            val ephemeralWork =
+                                WorkEntity(
+                                    id = displayedId,
+                                    rj = null,
+                                    title = track.title.ifBlank { "外部媒体" },
+                                    originalTitle = track.title.ifBlank { "外部媒体" },
+                                    artist = "外部文件",
+                                    origin = SourceKind.LOCAL.raw,
+                                )
+                            emit(WorkDetails(ephemeralWork, listOf(track), emptyList()) to track)
                         } else {
-                            emitAll(
-                                graph.library.observeDetails(workId).map { detail ->
-                                    if (detail == null) null
-                                    else {
-                                        val track =
-                                            resolvedTrack
-                                                ?: detail.tracks.firstOrNull {
-                                                    it.id == fallback?.second
-                                                }
-                                                ?: detail.tracks.firstOrNull()
-                                        if (track != null) detail to track else null
-                                    }
-                                },
-                            )
+                            val workId =
+                                resolvedTrack?.workId?.takeIf(String::isNotBlank) ?: fallback?.first
+                            if (workId == null) {
+                                emit(null)
+                            } else {
+                                emitAll(
+                                    graph.library.observeDetails(workId).map { detail ->
+                                        if (detail == null) null
+                                        else {
+                                            val track =
+                                                resolvedTrack
+                                                    ?: detail.tracks.firstOrNull {
+                                                        it.id == fallback?.second
+                                                    }
+                                                    ?: detail.tracks.firstOrNull()
+                                            if (track != null) detail to track else null
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -319,6 +344,7 @@ internal fun WhispRootSideEffects(
             is ExternalLaunchAction.PlayExternalMedia -> {
                 markConsumed()
                 graph.playback.playExternalUri(action.uri, action.mimeType)
+                navigator.push(WhispRoute.Player)
             }
         }
     }

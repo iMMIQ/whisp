@@ -30,45 +30,63 @@
         android:textColor="@color/whisp_muted"
         android:textSize="12sp" />
 
+    <Chronometer
+        android:id="@+id/widget_timer_chronometer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/whisp_muted"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <LinearLayout
+        style="?android:attr/buttonBarStyle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
         android:orientation="horizontal">
 
-        <TextView
+        <Button
             android:id="@+id/widget_play_btn"
+            style="?android:attr/buttonBarButtonStyle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:background="@drawable/widget_whisp_pill"
+            android:contentDescription="@string/widget_action_play"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
             android:minHeight="48dp"
             android:paddingHorizontal="10dp"
             android:paddingVertical="8dp"
-            android:contentDescription="@string/widget_action_play"
+            android:stateListAnimator="@null"
             android:text="@string/widget_action_play"
+            android:textAllCaps="false"
             android:textColor="@color/whisp_rose"
             android:textSize="13sp"
             android:textStyle="bold" />
 
-        <TextView
+        <Button
             android:id="@+id/widget_timer_btn"
+            style="?android:attr/buttonBarButtonStyle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:background="@drawable/widget_whisp_pill"
+            android:contentDescription="@string/widget_action_timer"
             android:ellipsize="end"
             android:gravity="center"
             android:maxLines="1"
             android:minHeight="48dp"
             android:paddingHorizontal="10dp"
             android:paddingVertical="8dp"
-            android:contentDescription="@string/widget_action_timer"
+            android:stateListAnimator="@null"
             android:text="@string/widget_action_timer"
+            android:textAllCaps="false"
             android:textColor="@color/whisp_cream"
             android:textSize="12sp" />
     </LinearLayout>

@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 
 /**
  * Macrobenchmark Baseline Profile generator covering cold startup, library scrolling, and tab
- * navigation. Run on a rooted/userdebug or profileable API 29+ device/emulator with: `./gradlew
+ * navigation. Run on a rooted/userdebug or profileable API 28+ device/emulator with: `./gradlew
  * :benchmark:connectedBenchmarkAndroidTest
  * -Pandroid.testInstrumentationRunnerArguments.class=app.whisp.benchmark.BaselineProfileGenerator`
  */

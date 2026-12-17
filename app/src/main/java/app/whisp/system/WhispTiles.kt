@@ -19,7 +19,11 @@ abstract class WhispTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         syncTile()
-        stateJob?.cancel()
+        ensureListening()
+    }
+
+    protected fun ensureListening() {
+        if (stateJob?.isActive == true) return
         val playback = graph.playbackOrNull() ?: return
         stateJob = graph.mainScope.launch { playback.state.collect { syncTile() } }
     }
@@ -55,6 +59,7 @@ class WhispSleepTimerTileService : WhispTileService() {
             SleepTimer.remainingMinutes(graph.playbackOrNull()?.state?.value?.timerEnd ?: 0L)
         val next = if (remaining <= 0) 30 else if (remaining <= 35) 60 else 0
         graph.playback.startSleepTimerFromSystem(next)
+        ensureListening()
         updateUi(next)
     }
 
@@ -75,10 +80,16 @@ class WhispResumeTileService : WhispTileService() {
         super.onClick()
         val perform = {
             graph.playback.togglePlayFromSystem()
+            ensureListening()
             syncTile()
         }
         val playing = graph.playbackOrNull()?.state?.value?.playWhenReady == true
-        if (!playing && isLocked && graph.settings.settings.value.appLockEnabled) {
+        // Fail closed on cold start from lock screen before DataStore settings have loaded.
+        val requireUnlock =
+            !playing &&
+                isLocked &&
+                (!graph.settings.hasLoadedSettings || graph.settings.settings.value.appLockEnabled)
+        if (requireUnlock) {
             unlockAndRun(perform)
         } else {
             perform()

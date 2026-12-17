@@ -60,9 +60,9 @@ export WHISP_BLACK="$PWD/.venv/bin/black"
 [tools/check-public-content.py](../tools/check-public-content.py) 同时扫描 Git 工作区候选文件与暂存区（staged blobs），在不打印敏感明文的前提下拦截以下内容：
 
 - **个人主机路径**：如本机用户目录、挂载目录路径（示例 `smb://`、`nfs://`、`https://`、`content://` URL 中的路径段除外）。
-- **私有内网 IPv4 地址**：RFC 1918 网段地址（仅放行本机回环 `127.0.0.1` 与模拟器宿主 `10.0.2.2`）。
+- **私有内网 IP 地址**：RFC 1918、RFC 6598（CGNAT）、RFC 3927（链路本地）IPv4 以及 RFC 4193（ULA）/ 链路本地 IPv6 地址（仅放行本机回环 `127.0.0.1` 与模拟器宿主 `10.0.2.2`）。
 - **凭据与密钥**：私钥 PEM 块、常见访问令牌格式、带引号的字面签名密码字段。
-- **禁止入库的目录与扩展名**：`.signing/`、`.gradle/`、`build/`、`fixtures/`、`screenshots/`、`artifacts/`、`local.properties`、`.env*`，以及密钥库、APK/AAB、音视频媒体、数据库和压缩包文件（仓库内两个已知 SHA-256 的合成测试视频样本除外）。
+- **禁止入库的目录与扩展名**：`.cxx/`、`.signing/`、`.gradle/`、`.kotlin/`、`.venv/`、`build/`、`fixtures/`、`screenshots/`、`artifacts/`、`local.properties`、`.env*`，以及密钥库、APK/AAB、音视频媒体、数据库和压缩包文件（仓库内两个已知 SHA-256 的合成测试视频样本除外）。
 
 提交前建议配合 Git 差异检查：
 
@@ -120,8 +120,8 @@ ccache --show-stats
 GitHub Actions 流水线定义在 [.github/workflows/quality.yml](../.github/workflows/quality.yml)，在 `main` 分支推送、Pull Request 及手动触发时运行：
 
 1. **环境与缓存恢复**：在 `ubuntu-24.04` 上安装 JDK 21、Python 3.12、`black==26.10.1`、`clang-format-19`、`ccache`、`cmake`、`g++` 及固定版本 Android SDK/NDK；通过 `setup-gradle` 复用依赖与 Gradle 任务输出缓存，并按 NDK/CMake 版本与 `core/native/src/main/cpp/**` 哈希恢复 200 MiB 上限的 `ccache` 目录。
-2. **质量检查与测试包构建**：以 `-Pccache -Pabis=x86_64` 执行 `qualityCheck` 与 `:app:assembleDebugAndroidTest`。
-3. **发布产物验证**：执行 `-Pccache -Pabis=arm64-v8a,x86_64 -PsplitApks :app:assembleRelease`，完整验证 2 种 64 位 ABI 拆包与通用 APK 的 R8 混淆和原生构建。
+2. **质量检查与测试包构建**：以 `-Pccache -Pabis=x86_64` 执行 `qualityCheck`、`:app:assembleDebugAndroidTest` 与 `:benchmark:assembleBenchmark`，随后以 `-Pccache -Pabis=x86_64 -PsmokeTest` 验证 `:app:assembleSmoke` 与 `:app:assembleSmokeAndroidTest`。
+3. **发布产物验证**：执行 `-Pccache -PsplitApks :app:assembleRelease`，完整验证 2 种 64 位 ABI 拆包与通用 APK 的 R8 混淆和原生构建；失败时自动上传测试与 Lint 报告。
 4. **缓存写回**：仅当 `main` 分支非 PR 构建成功且原缓存未命中时写回 `ccache`。
 
 ---

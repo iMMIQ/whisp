@@ -172,12 +172,15 @@ class PlaybackCoordinator(
 
     fun isVideoOutputActive(): Boolean = videoOutputActive.value
 
+    private var onUiInactiveCallback: (() -> Unit)? = null
+
     fun onUiStarted() {
         uiStartedCount++
     }
 
     fun onUiStopped() {
         uiStartedCount = (uiStartedCount - 1).coerceAtLeast(0)
+        if (uiStartedCount == 0) onUiInactiveCallback?.invoke()
     }
 
     fun hasActiveUi(): Boolean = uiStartedCount > 0
@@ -189,6 +192,7 @@ class PlaybackCoordinator(
         if (player != null && (player.isPlaying || player.playWhenReady)) return false
         val timerActive = activeTimer?.let { it.deadlineMs > 0L || it.stopAfterTrack } == true
         if (timerActive) return false
+        if (activeLoop?.active == true) return false
         val future = controllerFuture ?: return false
         controllerFuture = null
         MediaController.releaseFuture(future)
@@ -202,11 +206,13 @@ class PlaybackCoordinator(
         setVideoEnabled: (Boolean) -> Unit,
         setTextEnabled: (Boolean) -> Unit = {},
         setShuffleOrder: ((IntArray) -> Unit)? = null,
+        onUiInactive: (() -> Unit)? = null,
     ) {
         activePlayer?.removeListener(playerListener)
         activePlayer = player
         activeLoop = loop
         activeTimer = timer
+        onUiInactiveCallback = onUiInactive
         shuffleOrderSetter =
             setShuffleOrder
                 ?: { indices ->
@@ -226,8 +232,10 @@ class PlaybackCoordinator(
     internal fun detach(player: Player) {
         if (activePlayer !== player) return
         player.removeListener(playerListener)
+        queueLauncher.cancelPendingOpen()
         queueLoadJob?.cancel()
         queueLoadJob = null
+        onUiInactiveCallback = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         activePlayer = null
@@ -444,7 +452,7 @@ class PlaybackCoordinator(
             }
             if (current == null || current.mediaItemCount == 0) {
                 withContext(ioDispatcher) { library.latestDetails() }
-                    ?.let { queueLauncher.playWork(it, bypassSpeakerGuard = true) }
+                    ?.let { queueLauncher.playWorkJob(it, bypassSpeakerGuard = true)?.join() }
                 return@launch
             }
             resumeReadyPlayer(current)
@@ -516,6 +524,15 @@ class PlaybackCoordinator(
         val toIndex = (fromIndex + delta).coerceIn(0, player.mediaItemCount - 1)
         if (fromIndex == toIndex) return
         player.moveMediaItem(fromIndex, toIndex)
+        refreshFromPlayer(player, queueDirty = true)
+    }
+
+    fun removeQueuedTrack(trackId: String) {
+        val player = activePlayer ?: return
+        if (player.mediaItemCount <= 1) return
+        val idx = indexOfTrack(player, trackId) ?: return
+        player.removeMediaItem(idx)
+        queueSnapshot.remove(trackId)
         refreshFromPlayer(player, queueDirty = true)
     }
 

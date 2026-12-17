@@ -48,16 +48,22 @@ internal class PlaybackQueueLauncher(
         }
     }
 
+    internal fun cancelPendingOpen() {
+        openJob?.cancel()
+        openJob = null
+        coordinator.openingTrackId.value = null
+    }
+
     private fun launchOpen(
         fallbackError: String,
         initialTrackId: String? = null,
         block: suspend () -> Unit,
-    ) {
+    ): Job {
         coordinator.error.value = null
         openJob?.cancel()
         pendingStartPlaying = true
         coordinator.openingTrackId.value = initialTrackId
-        openJob = scope.launch {
+        val launched = scope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
@@ -70,6 +76,8 @@ internal class PlaybackQueueLauncher(
                 }
             }
         }
+        openJob = launched
+        return launched
     }
 
     private fun applyQueueAndStart(
@@ -80,6 +88,7 @@ internal class PlaybackQueueLauncher(
         startPositionMs: Long,
         shuffledIndices: IntArray? = null,
     ) {
+        if (coordinator.activePlayer !== player) return
         coordinator.queueSnapshot.clear()
         tracks.forEach { coordinator.queueSnapshot[it.id] = it }
         coordinator.clearActiveErrorInfo()
@@ -105,15 +114,35 @@ internal class PlaybackQueueLauncher(
         loopAfterStart: LoopState? = null,
         bypassSpeakerGuard: Boolean = false,
     ) {
+        playWorkJob(
+            detail,
+            trackId,
+            shuffle,
+            restart,
+            startPosition,
+            loopAfterStart,
+            bypassSpeakerGuard,
+        )
+    }
+
+    internal fun playWorkJob(
+        detail: WorkDetails,
+        trackId: String? = null,
+        shuffle: Boolean = false,
+        restart: Boolean = false,
+        startPosition: Long? = null,
+        loopAfterStart: LoopState? = null,
+        bypassSpeakerGuard: Boolean = false,
+    ): Job? {
         if (
             !bypassSpeakerGuard &&
                 coordinator.guardSpeakerPlayback {
                     playWork(detail, trackId, shuffle, restart, startPosition, loopAfterStart)
                 }
         ) {
-            return
+            return null
         }
-        launchOpen("无法播放该作品", trackId ?: detail.tracks.firstOrNull()?.id) {
+        return launchOpen("无法播放该作品", trackId ?: detail.tracks.firstOrNull()?.id) {
             openWork(detail, trackId, shuffle, restart, startPosition, loopAfterStart)
         }
     }
@@ -130,11 +159,12 @@ internal class PlaybackQueueLauncher(
             if (!restart && !shuffle && trackId == null && startPosition == null)
                 library.progress(detail.work.id)
             else null
+        val editionPreference = settings.settingsUpdates.first().editionPreference
         val rawQueue =
             TrackSections.queue(
                 detail.tracks,
                 trackId ?: savedProgress?.trackId,
-                settings.settings.value.editionPreference,
+                editionPreference,
             )
         val ordered = library.availableTracks(detail.work, rawQueue)
         if (ordered.isEmpty() || (trackId != null && ordered.none { it.id == trackId })) {
@@ -181,6 +211,7 @@ internal class PlaybackQueueLauncher(
                     Triple(resolvedPlayer, itemsDeferred.await(), same)
                 }
             }
+        if (coordinator.activePlayer !== player) return
         if (continuingSame) coordinator.subtitles.retry(selectedTrack.id)
         if (continuingSame && prebuiltItems == null) {
             coordinator.queueSnapshot.clear()

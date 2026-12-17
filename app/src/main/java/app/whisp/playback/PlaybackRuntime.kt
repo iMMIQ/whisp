@@ -103,6 +103,7 @@ internal class PlaybackRuntime(
     private val onControllerStateChanged: () -> Unit,
     private val onRefreshSystemSurfaces: () -> Unit,
     private val onCloseIdlePools: suspend () -> Unit,
+    private val onIdleServiceTimeout: () -> Unit = {},
     private val onMessage: (String) -> Unit,
     private val clock: WhispClock = SystemWhispClock,
     private val sdkInt: Int = Build.VERSION.SDK_INT,
@@ -111,6 +112,9 @@ internal class PlaybackRuntime(
 ) {
     companion object {
         internal const val IDLE_POOL_CLOSE_DELAY_MS = 30_000L
+        // Keep PlaybackService alive past the 5-minute Smart Resume Rewind threshold so pauses
+        // do not destroy rewind state, A-B loops, or custom queues after 30 seconds.
+        internal const val IDLE_SERVICE_STOP_DELAY_MS = 15 * 60_000L
         internal const val CHECKPOINT_INTERVAL_MS = 15_000L
 
         internal fun buildAudioAttributes(
@@ -147,6 +151,7 @@ internal class PlaybackRuntime(
     private var currentTrackId: String? = null
     private var checkpointJob: Job? = null
     private var idleCloseJob: Job? = null
+    private var idleServiceStopJob: Job? = null
     private var softFadeJob: Job? = null
     private var workVolumeJob: Job? = null
     private var settingsJob: Job? = null
@@ -174,6 +179,7 @@ internal class PlaybackRuntime(
         object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
+                    audioDevices.refresh()
                     timer.reconcileOnResume()
                     loop.onReady()
                     onClearPlaybackError()
@@ -387,6 +393,7 @@ internal class PlaybackRuntime(
         cancelSoftFade(restoreSteadyVolume = false)
         checkpointJob?.cancel()
         idleCloseJob?.cancel()
+        idleServiceStopJob?.cancel()
         workVolumeJob?.cancel()
         settingsJob?.cancel()
         audioProfileJob?.cancel()
@@ -481,16 +488,32 @@ internal class PlaybackRuntime(
         player.seekTo(target)
     }
 
+    fun onUiBecameInactive() {
+        reconcileIdleConnectionClose()
+    }
+
     private fun reconcileIdleConnectionClose() {
         val active = player.playWhenReady || player.isPlaying || player.isLoading
         if (active) {
             idleCloseJob?.cancel()
             idleCloseJob = null
-        } else if (idleCloseJob?.isActive != true) {
-            idleCloseJob = scope.launch {
-                delay(IDLE_POOL_CLOSE_DELAY_MS)
-                if (!player.playWhenReady && !player.isPlaying && !player.isLoading) {
-                    onCloseIdlePools()
+            idleServiceStopJob?.cancel()
+            idleServiceStopJob = null
+        } else {
+            if (idleCloseJob?.isActive != true) {
+                idleCloseJob = scope.launch {
+                    delay(IDLE_POOL_CLOSE_DELAY_MS)
+                    if (!player.playWhenReady && !player.isPlaying && !player.isLoading) {
+                        onCloseIdlePools()
+                    }
+                }
+            }
+            if (idleServiceStopJob?.isActive != true) {
+                idleServiceStopJob = scope.launch {
+                    delay(IDLE_SERVICE_STOP_DELAY_MS)
+                    if (!player.playWhenReady && !player.isPlaying && !player.isLoading) {
+                        onIdleServiceTimeout()
+                    }
                 }
             }
         }
@@ -550,7 +573,7 @@ internal class PlaybackRuntime(
                         old.autoDeviceAudioProfile != s.autoDeviceAudioProfile
                 if (dspOrPolicyChanged) {
                     syncAudioProcessor(s)
-                    timer.fadeDurationMs = s.sleepFadeSeconds * 1000L
+                    timer.updateFadeDurationMs(s.sleepFadeSeconds * 1000L)
                     reconcileSessionPolicies()
                 }
                 if (autoProfileEnabledNow) {

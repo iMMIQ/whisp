@@ -73,6 +73,7 @@ inline float32x4_t sanitize_float_neon(float32x4_t v) {
 }
 
 inline float32x4_t soft_clip_neon(float32x4_t x) {
+    x = sanitize_float_neon(x);
     const float32x4_t zero = vdupq_n_f32(0.0f);
     const float32x4_t knee = vdupq_n_f32(0.85f);
     const float32x4_t span = vdupq_n_f32(0.14f);
@@ -103,8 +104,11 @@ template <> struct SampleTraits<int16_t> {
         return static_cast<int16_t>(v);
     }
 
+    static inline int16_t passthrough(int16_t s) { return s; }
+
     static inline int16_t avg(int16_t a, int16_t b) {
-        return static_cast<int16_t>((static_cast<int32_t>(a) + static_cast<int32_t>(b)) / 2);
+        const int32_t sum = static_cast<int32_t>(a) + static_cast<int32_t>(b);
+        return static_cast<int16_t>((sum < 0 && (sum & 1)) ? (sum / 2 - 1) : (sum / 2));
     }
 
     static inline int32_t fast_mono_neon(const int16_t *in, int16_t *out, int32_t frames) {
@@ -183,6 +187,7 @@ template <> struct SampleTraits<int16_t> {
 };
 
 template <> struct SampleTraits<float> {
+    static inline float passthrough(float s) { return sanitize_float(s); }
     static inline float to_float(float s) { return sanitize_float(s); }
     static inline float from_float(float s) { return sanitize_float(s); }
     static inline float avg(float a, float b) {
@@ -284,14 +289,14 @@ void process_stereo_impl(const Sample *in, Sample *out, int32_t frames, bool swa
         }
         if (swap) {
             for (int32_t i = Traits::fast_swap_neon(in, out, frames); i < frames; ++i) {
-                out[i * 2] = Traits::from_float(Traits::to_float(in[i * 2 + 1]));
-                out[i * 2 + 1] = Traits::from_float(Traits::to_float(in[i * 2]));
+                out[i * 2] = Traits::passthrough(in[i * 2 + 1]);
+                out[i * 2 + 1] = Traits::passthrough(in[i * 2]);
             }
             return;
         }
         for (int32_t i = 0; i < frames; ++i) {
-            out[i * 2] = Traits::from_float(Traits::to_float(in[i * 2]));
-            out[i * 2 + 1] = Traits::from_float(Traits::to_float(in[i * 2 + 1]));
+            out[i * 2] = Traits::passthrough(in[i * 2]);
+            out[i * 2 + 1] = Traits::passthrough(in[i * 2 + 1]);
         }
         return;
     }

@@ -19,11 +19,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -123,7 +126,7 @@ internal fun SkipSecondsIcon(
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
                 Icon(
                     WhispIcons.Outlined.Replay,
-                    contentDescription,
+                    null,
                     tint = tint,
                     modifier = Modifier.size(24.dp).graphicsLayer { if (forward) scaleX = -1f },
                 )
@@ -157,8 +160,14 @@ internal fun SkipActionButton(
     Box(
         Modifier.size(size)
             .clip(CircleShape)
+            .semantics(mergeDescendants = true) {
+                if (contentDescription != null) {
+                    this.contentDescription = contentDescription
+                }
+            }
             .combinedClickable(
                 enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
                 onClickLabel = onClickLabel,
                 onLongClickLabel = onLongClickLabel,
                 onClick = {
@@ -173,7 +182,7 @@ internal fun SkipActionButton(
             seconds = seconds,
             forward = forward,
             tint = if (enabled) Cream else Cream.copy(alpha = 0.35f),
-            contentDescription = contentDescription,
+            contentDescription = null,
         )
     }
 }
@@ -272,43 +281,68 @@ internal fun ActiveModifiersRow(
     onToggleShuffle: () -> Unit,
 ) {
     val remainingMin = rememberRemainingTimerMinutes(state.timerEnd)
-    val pills = buildList {
-        if (abs(state.speed - 1f) > 0.01f)
-            add(Triple("mod-speed", formatSpeedLabel(state.speed), onOpenPreferences))
-        if (state.shuffleEnabled) add(Triple("mod-shuffle", "随机", onToggleShuffle))
-        if (settings.hasDspEffects || settings.volumeGain < 0.99f || abs(workVolumeDb) > 0.25f) {
-            val label = buildList {
-                if (settings.swapChannels) add("声道反转")
-                if (settings.nightDynamics) add("夜间柔化")
-                if (settings.highPassFilter) add("低切")
-                if (settings.monoAudio) add("单声道")
-                if (abs(settings.stereoBalance) > 0.02f) add("声道平衡")
-                if (abs(workVolumeDb) > 0.25f) {
-                    val db = workVolumeDb.roundToInt()
-                    add(if (db > 0) "+${db}dB" else "${db}dB")
+    val pills =
+        remember(
+            state.speed,
+            state.shuffleEnabled,
+            settings.swapChannels,
+            settings.nightDynamics,
+            settings.highPassFilter,
+            settings.monoAudio,
+            settings.stereoBalance,
+            settings.volumeGain,
+            workVolumeDb,
+            trackOffsetMs,
+            state.loopStart,
+            state.loopEnd,
+            markA,
+            state.timerEnd,
+            remainingMin,
+            state.timerStopAfterTrack,
+        ) {
+            buildList {
+                if (abs(state.speed - 1f) > 0.01f)
+                    add(Triple("mod-speed", formatSpeedLabel(state.speed), onOpenPreferences))
+                if (state.shuffleEnabled) add(Triple("mod-shuffle", "随机", onToggleShuffle))
+                if (
+                    settings.hasDspEffects ||
+                        settings.volumeGain < 0.99f ||
+                        abs(workVolumeDb) > 0.25f
+                ) {
+                    val label = buildList {
+                        if (settings.swapChannels) add("声道反转")
+                        if (settings.nightDynamics) add("夜间柔化")
+                        if (settings.highPassFilter) add("低切")
+                        if (settings.monoAudio) add("单声道")
+                        if (abs(settings.stereoBalance) > 0.02f) add("声道平衡")
+                        if (abs(workVolumeDb) > 0.25f) {
+                            val db = workVolumeDb.roundToInt()
+                            add(if (db > 0) "+${db}dB" else "${db}dB")
+                        }
+                        if (settings.volumeGain < 0.99f)
+                            add("音量${(settings.volumeGain * 100f).roundToInt()}%")
+                    }
+                        .joinToString("·")
+                    add(Triple("mod-audio", label, onOpenPreferences))
                 }
-                if (settings.volumeGain < 0.99f)
-                    add("音量${(settings.volumeGain * 100f).roundToInt()}%")
+                if (trackOffsetMs != 0L) {
+                    val sign = if (trackOffsetMs > 0) "+" else ""
+                    add(Triple("mod-offset", "字幕 $sign${trackOffsetMs}ms", onOpenSubtitleTune))
+                }
+                if (state.loopStart >= 0L || markA >= 0L) {
+                    val text =
+                        if (state.loopStart >= 0L)
+                            "A–B ${clock(state.loopStart)}–${clock(state.loopEnd)}"
+                        else "A ${clock(markA)}"
+                    add(Triple("mod-loop", text, onToggleInlineAb))
+                }
+                when {
+                    state.timerEnd > 0L && remainingMin > 0 ->
+                        add(Triple("mod-timer", "定时 ${remainingMin}分", onOpenTimer))
+                    state.timerStopAfterTrack -> add(Triple("mod-stop-track", "播完本曲停", onOpenTimer))
+                }
             }
-                .joinToString("·")
-            add(Triple("mod-audio", label, onOpenPreferences))
         }
-        if (trackOffsetMs != 0L) {
-            val sign = if (trackOffsetMs > 0) "+" else ""
-            add(Triple("mod-offset", "字幕 $sign${trackOffsetMs}ms", onOpenSubtitleTune))
-        }
-        if (state.loopStart >= 0L || markA >= 0L) {
-            val text =
-                if (state.loopStart >= 0L) "A–B ${clock(state.loopStart)}–${clock(state.loopEnd)}"
-                else "A ${clock(markA)}"
-            add(Triple("mod-loop", text, onToggleInlineAb))
-        }
-        when {
-            state.timerEnd > 0L && remainingMin > 0 ->
-                add(Triple("mod-timer", "定时 ${remainingMin}分", onOpenTimer))
-            state.timerStopAfterTrack -> add(Triple("mod-stop-track", "播完本曲停", onOpenTimer))
-        }
-    }
     if (pills.isEmpty()) return
     LazyRow(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -509,7 +543,7 @@ internal fun InlineAbLoopBar(
                         haptics.tick()
                     },
                     enabled = enabled,
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -518,7 +552,7 @@ internal fun InlineAbLoopBar(
                 Button(
                     onClick = { if (playback.markLoopEnd()) haptics.confirm() },
                     enabled = enabled && markA >= 0L,
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -532,11 +566,11 @@ internal fun InlineAbLoopBar(
 @Composable
 private fun SmallStepButton(label: String, onClick: () -> Unit) {
     Box(
-        Modifier.heightIn(min = 40.dp)
+        Modifier.heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Rose.copy(alpha = 0.12f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall.tnum, color = Cream)
@@ -740,23 +774,26 @@ internal fun PlayerControls(
                             ),
                         label = "play-press",
                     )
-                val glowAlpha by
+                val glowAlphaState =
                     animateFloatAsState(
                         if (state.playing) (if (amoled) 0.12f else 0.22f) else 0f,
                         tween(if (reduced) 0 else 280),
                         label = "play-glow",
                     )
-                if (glowAlpha > 0.01f) {
-                    Box(
-                        Modifier.size(74.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(Rose.copy(alpha = glowAlpha), Color.Transparent),
-                                ),
-                            ),
-                    )
-                }
+                Box(
+                    Modifier.size(74.dp).drawBehind {
+                        val alpha = glowAlphaState.value
+                        if (alpha > 0.01f) {
+                            drawCircle(
+                                brush =
+                                    Brush.radialGradient(
+                                        colors =
+                                            listOf(Rose.copy(alpha = alpha), Color.Transparent),
+                                    ),
+                            )
+                        }
+                    },
+                )
                 FilledIconButton(
                     onClick = {
                         haptics.confirm()

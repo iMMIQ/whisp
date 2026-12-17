@@ -221,6 +221,18 @@ class LibraryStore(
     fun cachedResumeWork(workId: String): WorkEntity? =
         synchronized(resumeWorkCache) { resumeWorkCache[workId] }
 
+    internal fun invalidateResumeWork(workId: String) {
+        synchronized(resumeWorkCache) { resumeWorkCache.remove(workId) }
+    }
+
+    internal fun clearResumeWorkCache() {
+        synchronized(resumeWorkCache) { resumeWorkCache.clear() }
+    }
+
+    internal fun evictDlsitePurchases(sourceId: String) {
+        synchronized(dlsitePurchasesCache) { dlsitePurchasesCache.remove(sourceId) }
+    }
+
     suspend fun loadResumeWork(workId: String): WorkEntity? {
         val work =
             withContext(Dispatchers.IO) {
@@ -362,6 +374,9 @@ class LibraryStore(
                     trackedFlow,
                 )
             pagedWorksCache[key] = entry
+            // Schedule idle eviction immediately so flows created but never collected do not leak
+            // their cacheScope; onSubscribe cancels this job as soon as collection starts.
+            scheduleIdleEviction(key, entry)
             entry.flow
         }
     }
@@ -485,19 +500,26 @@ class LibraryStore(
         dao.upsertTrackPosition(trackId, clamped, System.currentTimeMillis())
     }
 
-    suspend fun toggleFavorite(id: String) = dao.toggleFavorite(id)
+    suspend fun toggleFavorite(id: String) {
+        dao.toggleFavorite(id)
+        invalidateResumeWork(id)
+    }
 
-    suspend fun editWorkIdentity(id: String, title: String, artist: String) =
+    suspend fun editWorkIdentity(id: String, title: String, artist: String) {
         dao.updateWorkIdentity(id, title, artist)
+        invalidateResumeWork(id)
+    }
 
     suspend fun updateWorkTags(id: String, rawTags: String) {
         val normalized = normalizeUserTags(rawTags)
         dao.updateWorkTags(id, normalized)
+        invalidateResumeWork(id)
     }
 
     suspend fun updateWorkVolumeOffset(id: String, db: Float) {
         val safeDb = if (db.isFinite()) db.coerceIn(-12f, 12f) else 0f
         dao.updateWorkVolumeOffset(id, safeDb)
+        invalidateResumeWork(id)
     }
 
     suspend fun saveBookmark(bookmark: BookmarkEntity) = dao.saveBookmark(bookmark)
@@ -616,12 +638,14 @@ class LibraryStore(
         withContext(ioDispatcher) {
             if (tracks.isEmpty()) return@withContext emptyMap()
             val completed = media.completedUrisSnapshot()
-            val offlineNames = offlineDir.list()?.toHashSet().orEmpty()
+            // Avoid full offlineDir.list() directory scan for typical small queues.
+            val offlineNames =
+                if (tracks.size > 32) offlineDir.list()?.toHashSet().orEmpty() else null
             var cachedKind: SourceKind? = null
             var kindLoaded = false
             buildMap(tracks.size) {
                 for (track in tracks) {
-                    if (track.id in offlineNames) {
+                    if (offlineNames == null || track.id in offlineNames) {
                         val file = File(offlineDir, track.id)
                         if (file.isFile) {
                             put(track.id, Uri.fromFile(file).toString())
@@ -758,8 +782,10 @@ internal fun escapeLikePattern(raw: String): String =
 internal fun buildFtsQueryOrNull(query: String): String? {
     val trimmed = query.trim()
     if (trimmed.isEmpty() || !ftsAsciiWordQuery.matches(trimmed)) return null
-    val tokens = ftsTokenSplit.split(trimmed).filter { it.length >= 2 }
-    if (tokens.isEmpty()) return null
+    val tokens = ftsTokenSplit.split(trimmed).filter { it.isNotEmpty() }
+    // Fall back to LIKE when any token is 1 character (e.g. "Track 1") rather than silently
+    // dropping it and matching unrelated works.
+    if (tokens.isEmpty() || tokens.any { it.length < 2 }) return null
     // Lowercase all tokens so uppercase SQLite FTS4 operators (OR/AND/NOT/NEAR) are treated as
     // literal terms under the case-insensitive unicode61 tokenizer.
     return tokens.joinToString(" ") { "${it.lowercase()}*" }

@@ -66,7 +66,11 @@ class SleepShakeDetector(
     private val onShake: () -> Unit,
 ) {
     private val sensorManager = context.getSystemService(SensorManager::class.java)
-    private val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    // Prefer a wake-up accelerometer so shake-to-extend still fires while the AP sleeps during
+    // hardware audio offload; fall back to the default non-wakeup sensor if unavailable.
+    private val accelerometer =
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val stateMachine = ShakeStateMachine()
     private var registered = false
 
@@ -74,12 +78,15 @@ class SleepShakeDetector(
         object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 if (event.values.size < 3) return
+                val eventMs =
+                    if (event.timestamp > 0L) event.timestamp / 1_000_000L
+                    else SystemClock.elapsedRealtime()
                 val triggered =
                     stateMachine.onAcceleration(
                         event.values[0],
                         event.values[1],
                         event.values[2],
-                        SystemClock.elapsedRealtime(),
+                        eventMs,
                     )
                 if (triggered) onShake()
             }

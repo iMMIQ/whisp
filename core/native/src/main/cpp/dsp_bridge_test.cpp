@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include <cassert>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -245,6 +246,31 @@ int main() {
         assert(std::isfinite(out_f[i]));
     assert(std::fabs(out_f[4] - 0.6f) < 0.001f);
     assert(std::fabs(out_f[5] - (-0.1f)) < 0.001f);
+
+    // 13. Huge finite floats that overflow on gain multiplication must never emit NaN/Inf.
+    for (int i = 0; i < 8; ++i) {
+        in_f[i * 2] = FLT_MAX;
+        in_f[i * 2 + 1] = -FLT_MAX;
+    }
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_FALSE, 0, 0.0f, 4.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 16; ++i)
+        assert(std::isfinite(out_f[i]));
+
+    // 14. Negative odd PCM16 mono downmix uses floor rounding consistently across NEON and tail.
+    for (int i = 0; i < 12; ++i) {
+        in_s[i * 2] = -3;
+        in_s[i * 2 + 1] = 0;
+    }
+    Java_app_whisp_playback_DspNative_processPcm16Stereo(
+        &env, nullptr, reinterpret_cast<jobject>(&in16), 0, reinterpret_cast<jobject>(&out16), 0,
+        12, JNI_FALSE, JNI_TRUE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f, state_ref);
+    for (int i = 0; i < 12; ++i) {
+        assert(out_s[i * 2] == -2);
+        assert(out_s[i * 2 + 1] == -2);
+    }
 
     std::puts("dsp_bridge_test passed");
     return 0;

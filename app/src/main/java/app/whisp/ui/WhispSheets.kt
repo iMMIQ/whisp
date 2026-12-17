@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -265,11 +266,16 @@ internal fun <T> WhispSelectionSheet(
                 val isSelected = selected == option
                 Row(
                     Modifier.fillMaxWidth()
-                        .clickable {
-                            haptics.tick()
-                            onSelect(option)
-                            dismiss()
-                        }
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = isSelected,
+                            role = androidx.compose.ui.semantics.Role.RadioButton,
+                            onClick = {
+                                haptics.tick()
+                                onSelect(option)
+                                dismiss()
+                            },
+                        )
                         .padding(
                             horizontal = 24.dp,
                             vertical = if (subtitle != null) 12.dp else 14.dp,

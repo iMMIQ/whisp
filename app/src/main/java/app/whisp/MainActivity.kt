@@ -105,12 +105,15 @@ class MainActivity : ComponentActivity() {
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    private var authGeneration = 0
+
     private fun onUnlockSucceeded() {
         authInFlight = false
         pendingAutoUnlockPrompt = false
         appLocked = false
         appLockError = null
         updateBackgroundProtection()
+        syncAutoPip((application as WhispApp).graph)
     }
 
     private val legacyCredentialLauncher =
@@ -122,6 +125,7 @@ class MainActivity : ComponentActivity() {
 
     private fun triggerAppUnlock() {
         if (!appLocked) return
+        val gen = ++authGeneration
         authSignal?.cancel()
         pendingAutoUnlockPrompt = false
         authInFlight = true
@@ -129,10 +133,19 @@ class MainActivity : ComponentActivity() {
         authSignal =
             AppLockAuthenticator.authenticate(
                 context = this,
-                onSuccess = ::onUnlockSucceeded,
+                onSuccess = {
+                    if (authGeneration == gen) onUnlockSucceeded()
+                },
                 onError = {
-                    authInFlight = false
-                    appLockError = it
+                    if (authGeneration == gen) {
+                        authInFlight = false
+                        appLockError = it
+                    }
+                },
+                onCancel = {
+                    if (authGeneration == gen) {
+                        authInFlight = false
+                    }
                 },
                 onLegacyCredentialIntent = legacyCredentialLauncher::launch,
             )
@@ -418,6 +431,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 appLocked = true
                 pendingAutoUnlockPrompt = true
+                (application as WhispApp).graph.secrets.clearCache()
             }
             backgroundedAtElapsedMs = 0L
         }

@@ -17,6 +17,12 @@ require(buildAbis.isNotEmpty() && buildAbis.all { it in supportedAbis }) {
 }
 
 val useCcache = providers.gradleProperty("ccache").isPresent
+val libnfsSourceDir =
+    providers.gradleProperty("libnfsSourceDir").orNull?.let(::file)
+        ?: rootProject.file("third_party/libnfs").takeIf { it.isDirectory }
+val libsmb2SourceDir =
+    providers.gradleProperty("libsmb2SourceDir").orNull?.let(::file)
+        ?: rootProject.file("third_party/libsmb2").takeIf { it.isDirectory }
 
 android {
     namespace = "app.whisp.core.nativebridge"
@@ -38,9 +44,20 @@ android {
                     arguments += "-DCMAKE_C_COMPILER_LAUNCHER=ccache"
                     arguments += "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
                 }
+                libnfsSourceDir?.let {
+                    arguments += "-DFETCHCONTENT_SOURCE_DIR_LIBNFS=${it.absolutePath}"
+                }
+                libsmb2SourceDir?.let {
+                    arguments += "-DFETCHCONTENT_SOURCE_DIR_LIBSMB2=${it.absolutePath}"
+                }
             }
         }
         ndk { abiFilters += buildAbis }
+    }
+    lint {
+        disable +=
+            setOf("NewerVersionAvailable", "AndroidGradlePluginVersion", "ChromeOsAbiSupport")
+        warningsAsErrors = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

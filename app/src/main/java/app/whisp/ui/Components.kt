@@ -3,10 +3,14 @@ package app.whisp.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -135,7 +141,7 @@ internal fun <T> WhispTabBar(
                         label = "tab-border",
                     )
                 Box(
-                    Modifier.heightIn(min = 40.dp)
+                    Modifier.heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(bg)
                         .border(0.5.dp, border, RoundedCornerShape(999.dp))
@@ -459,6 +465,7 @@ internal fun WhispErrorBanner(
     Row(
         modifier
             .fillMaxWidth()
+            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
             .padding(horizontal = 14.dp, vertical = 4.dp),
@@ -508,6 +515,22 @@ internal fun WhispFadeVisibility(
         modifier = modifier,
         enter = fadeIn(tween(if (reduced) reducedMs else enterMs)),
         exit = fadeOut(tween(if (reduced) reducedMs else exitMs)),
+        content = content,
+    )
+}
+
+@Composable
+internal fun WhispExpandVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
+) {
+    val reduced = LocalReducedMotion.current
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = if (reduced) EnterTransition.None else fadeIn() + expandVertically(),
+        exit = if (reduced) ExitTransition.None else fadeOut() + shrinkVertically(),
         content = content,
     )
 }

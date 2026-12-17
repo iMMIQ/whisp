@@ -56,6 +56,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var shakeDetector: SleepShakeDetector
     private val audioProcessor = WhispAudioProcessor()
     private var session: MediaLibrarySession? = null
+    private var invalidateSessionState: (() -> Unit)? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -135,6 +136,7 @@ class PlaybackService : MediaLibraryService() {
                 },
                 onSkipMsChanged = { skipMs ->
                     session?.setMediaButtonPreferences(buildMediaButtonPreferences(skipMs))
+                    invalidateSessionState?.invoke()
                 },
                 onHideArtworkChanged = { hide ->
                     refreshSessionArtworkVisibility(graph, player, session, hide)
@@ -148,6 +150,8 @@ class PlaybackService : MediaLibraryService() {
                         graph.sources.smb.closeIdle()
                         graph.sources.nfs.closeIdle()
                     }
+                },
+                onIdleServiceTimeout = {
                     if (graph.playback.releaseControllerIfIdle(requireNoActiveUi = true)) {
                         stopSelf()
                     }
@@ -156,7 +160,7 @@ class PlaybackService : MediaLibraryService() {
                 alarmContext = this,
             )
 
-        session =
+        val sessionHandle =
             buildPlaybackMediaSession(
                 graph = graph,
                 player = player,
@@ -165,6 +169,8 @@ class PlaybackService : MediaLibraryService() {
                 scope = scope,
                 currentSkipMs = { runtime.currentSkipMs },
             )
+        session = sessionHandle.session
+        invalidateSessionState = sessionHandle.invalidateState
         session?.setMediaButtonPreferences(buildMediaButtonPreferences(runtime.currentSkipMs))
         runtime.start()
         graph.playback.attach(
@@ -173,6 +179,7 @@ class PlaybackService : MediaLibraryService() {
             timer = runtime.timer,
             setVideoEnabled = runtime::setVideoEnabled,
             setTextEnabled = runtime::setTextEnabled,
+            onUiInactive = runtime::onUiBecameInactive,
         )
         refreshSystemSurfaces()
     }
@@ -208,6 +215,7 @@ class PlaybackService : MediaLibraryService() {
         session?.release()
         if (::player.isInitialized) player.release()
         session = null
+        invalidateSessionState = null
         WhispWidgetProvider.requestUpdate(this)
         super.onDestroy()
     }

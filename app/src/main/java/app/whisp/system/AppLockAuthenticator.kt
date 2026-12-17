@@ -25,6 +25,7 @@ object AppLockAuthenticator {
         subtitle: String = "验证指纹、人脸或锁屏密码以继续",
         onSuccess: () -> Unit,
         onError: (String) -> Unit,
+        onCancel: () -> Unit = {},
         onLegacyCredentialIntent: (Intent) -> Unit,
     ): CancellationSignal? {
         if (!isDeviceSecure(context)) {
@@ -58,9 +59,11 @@ object AppLockAuthenticator {
                             errString: CharSequence?,
                         ) {
                             if (
-                                errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
-                                    errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                                    errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
                             ) {
+                                onCancel()
+                            } else {
                                 onError(errString?.toString().orEmpty().ifBlank { "身份验证未完成" })
                             }
                         }

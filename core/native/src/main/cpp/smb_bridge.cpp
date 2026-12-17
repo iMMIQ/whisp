@@ -36,6 +36,8 @@ struct SmbOps {
             message = "SMB：连接超时，请检查 NAS 和网络";
         else if (code == -EFBIG)
             message = "SMB：目录文件过多，请选择 ASMR 子目录";
+        else if (code == -EOVERFLOW)
+            message = "SMB：文件体积过大，超出支持范围";
         else if (code == -EISDIR)
             message = "SMB：所选资源不是普通文件";
         else if (code == -EINVAL)
@@ -113,8 +115,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_whisp_data_SmbNative_connect(
         smb2_set_user(smb2, user_name.data);
     if (pass_val.len > 0)
         smb2_set_password(smb2, pass_val.data);
-    const int status = smb2_connect_share(smb2, server.data, share_name.data,
-                                          user_name.len > 0 ? user_name.data : "");
+    // Pass nullptr when user was already configured above so libsmb2 does not invoke
+    // smb2_set_user() a second time and overwrite the password from NTLM_USER_FILE.
+    const int status =
+        smb2_connect_share(smb2, server.data, share_name.data, user_name.len > 0 ? nullptr : "");
     // Clear libsmb2's strdup'd password immediately after NTLMSSP connect completes.
     smb2_set_password(smb2, nullptr);
     if (status < 0) {

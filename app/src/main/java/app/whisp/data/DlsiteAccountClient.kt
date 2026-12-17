@@ -5,8 +5,6 @@ import java.io.IOException
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -74,13 +72,13 @@ class DlsiteAccountClient(
             .followSslRedirects(false)
             .addInterceptor { chain ->
                 val url = chain.request().url
-                require(
-                    DlsiteSession.trusted(url) ||
+                if (
+                    !(DlsiteSession.trusted(url) ||
                         testTransport &&
                             (WebDavClient.sameOrigin(url, root) ||
-                                WebDavClient.sameOrigin(url, contentRoot)),
+                                WebDavClient.sameOrigin(url, contentRoot)))
                 ) {
-                    "DLsite 地址无效"
+                    throw IOException("DLsite 地址无效")
                 }
                 val path = url.encodedPath
                 val phase =
@@ -115,8 +113,8 @@ class DlsiteAccountClient(
                 }
             }
             .build()
-    private val signatureLock = Mutex()
-    private val expires = mutableMapOf<String, Long>()
+    private val signatureLocks = KeyedMutex<String>()
+    private val expires = lruMap<String, Long>(32)
 
     fun close() {
         session.clear()
@@ -210,7 +208,10 @@ class DlsiteAccountClient(
         require(validWorkno(workno))
         val item = json("api/v4/work/$workno").jsonObject
         require(item.string("workno") == workno) { "DLsite 作品编号不匹配" }
-        if (item["sales_date"] == JsonNull && item.string("entitlement_type") == "none")
+        if (
+            (item["sales_date"] == null || item["sales_date"] == JsonNull) &&
+                item.string("entitlement_type") == "none"
+        )
             throw IOException("账号尚未购买该作品")
         return parseOwned(item, emptyMap()) ?: throw DlsiteNoPlayableAudioException("作品暂无可播放音声")
     }
@@ -226,8 +227,9 @@ class DlsiteAccountClient(
 
     suspend fun signedUrl(workno: String, path: String, force: Boolean = false): HttpUrl {
         val url = resourceUrl(workno, path)
-        signatureLock.withLock {
-            if (force || (expires[workno] ?: 0) <= System.currentTimeMillis() + 60_000) {
+        signatureLocks.withLock(workno) {
+            val cachedExpiry = synchronized(expires) { expires[workno] ?: 0L }
+            if (force || cachedExpiry <= System.currentTimeMillis() + 60_000) {
                 val endpoint =
                     contentRoot
                         .newBuilder()
@@ -248,11 +250,10 @@ class DlsiteAccountClient(
                                     .toString(Charsets.UTF_8),
                             )
                             .jsonObject
-                    expires[workno] =
+                    val nextExpiry =
                         date(data["expires"]).takeIf { it > System.currentTimeMillis() }
                             ?: (System.currentTimeMillis() + 5 * 60_000)
-                    if (expires.size > 32)
-                        expires.keys.firstOrNull { it != workno }?.let(expires::remove)
+                    synchronized(expires) { expires[workno] = nextExpiry }
                 } catch (e: OnlineHttpException) {
                     if (e.code in setOf(401, 403)) throw DlsiteLoginRequired() else throw e
                 }

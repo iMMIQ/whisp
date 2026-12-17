@@ -64,7 +64,8 @@ if(NOT WHISP_BUILD_HOST_TESTS)
     add_library(whisp_dsp SHARED dsp_bridge.cpp)
     target_compile_features(whisp_dsp PRIVATE cxx_std_17)
     target_compile_options(whisp_dsp PRIVATE -Wall -Wextra -Werror -fvisibility=hidden
-                                             -fno-exceptions -fno-rtti -O3)
+                                             -fno-exceptions -fno-rtti
+                                             $<$<NOT:$<CONFIG:Debug>>:-O3>)
     target_link_libraries(whisp_dsp PRIVATE m)
 
     if(NOT ANDROID)

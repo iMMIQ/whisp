@@ -264,4 +264,51 @@ class LibrarySchemaMigrationMatrixTest {
                 context.deleteDatabase(dbName)
             }
         }
+
+    @Test
+    fun exportedV3SchemaMigratesCleanlyToV4() =
+        runTest(StandardTestDispatcher()) {
+            val context = RuntimeEnvironment.getApplication()
+            val dbName = "schema-matrix-v3-to-v4.db"
+            context.deleteDatabase(dbName)
+            val dbFile = context.getDatabasePath(dbName)
+            dbFile.parentFile?.mkdirs()
+
+            SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sqlite ->
+                execSchemaVersion(sqlite, version = 3)
+                sqlite.execSQL(
+                    "INSERT INTO sources VALUES('s1','NAS','smb','smb://nas.example/media/','u','enc:p',100,NULL)",
+                )
+                sqlite.execSQL(
+                    "INSERT INTO works VALUES('w1','RJ09999999','Midnight Rain','Midnight Rain','Voice Actor','Series V3','cov1',1,500,1,'Voice Actor',NULL,'smb','s1','meta','sleep',-1.5)",
+                )
+                sqlite.execSQL(
+                    "INSERT INTO tracks VALUES('t1','w1','Track 01','01.flac','01.flac',1,90000,NULL,NULL,0,'whisp-smb://s1/t1',8192)",
+                )
+                sqlite.execSQL("INSERT INTO progress VALUES('w1','t1',24000,800)")
+                sqlite.execSQL(
+                    "INSERT INTO bookmarks VALUES('b1','w1','t1',10000,'Whisper mark',15000)",
+                )
+            }
+
+            val migrated =
+                Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
+                    .addMigrations(LibraryDatabase.MIGRATION_3_4)
+                    .allowMainThreadQueries()
+                    .build()
+            try {
+                assertEquals(4, migrated.openHelper.readableDatabase.version)
+                val dao = migrated.library()
+                val work = dao.work("w1")
+                assertNotNull(work)
+                assertEquals("Midnight Rain", work!!.title)
+                assertEquals("sleep", work.userTags)
+                assertEquals(-1.5f, work.volumeOffsetDb, 0.001f)
+                assertEquals(24_000L, dao.progress("w1")?.positionMs)
+                assertEquals(listOf("b1"), dao.allBookmarks().map { it.id })
+            } finally {
+                migrated.close()
+                context.deleteDatabase(dbName)
+            }
+        }
 }

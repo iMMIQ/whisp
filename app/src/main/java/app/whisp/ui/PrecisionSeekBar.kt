@@ -155,7 +155,7 @@ internal fun PrecisionSeekBar(
         scrubbingChange?.invoke(false)
     }
 
-    Box(Modifier.fillMaxWidth().height(46.dp).onSizeChanged { barWidthPx = it.width }) {
+    Box(Modifier.fillMaxWidth().height(48.dp).onSizeChanged { barWidthPx = it.width }) {
         val currentPreview = preview
         if (currentPreview != null) {
             val start = if (fine) drag?.rangeStart ?: 0L else 0L
@@ -234,6 +234,7 @@ internal fun PrecisionSeekBar(
                 .testTag("seek-bar")
                 .semantics {
                     contentDescription = "播放进度"
+                    stateDescription = "${clock(semanticPositionMs)} / ${clock(duration)}"
                     progressBarRangeInfo =
                         ProgressBarRangeInfo(
                             semanticPositionMs.toFloat(),

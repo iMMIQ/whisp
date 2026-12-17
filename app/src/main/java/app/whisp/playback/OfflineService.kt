@@ -2,11 +2,12 @@
 package app.whisp.playback
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.*
-import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Scheduler
 import app.whisp.MainActivity
 import app.whisp.R
@@ -29,7 +30,10 @@ class OfflineService :
 
     override fun getDownloadManager(): DownloadManager = media.downloadManager
 
-    override fun getScheduler(): Scheduler = PlatformScheduler(this, 1701)
+    // Avoid PlatformScheduler on API 31–36: its background JobService calls
+    // startForegroundService() without try/catch, triggering
+    // ForegroundServiceStartNotAllowedException.
+    override fun getScheduler(): Scheduler? = null
 
     private val contentIntent by lazy {
         PendingIntent.getActivity(
@@ -57,6 +61,19 @@ class OfflineService :
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         media.downloadManager.pauseDownloads()
+        (application as? WhispApp)?.graph?.messages?.tryEmit("后台下载已达系统时长上限，已暂停，可前往存储页继续")
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java) ?: return@runCatching
+            val notice =
+                NotificationCompat.Builder(this, "offline")
+                    .setSmallIcon(R.drawable.ic_whisp)
+                    .setContentTitle("离线保存已暂停")
+                    .setContentText("后台下载达到系统时长限制，点此打开存储页继续")
+                    .setContentIntent(contentIntent)
+                    .setAutoCancel(true)
+                    .build()
+            nm.notify(1703, notice)
+        }
         stopSelf()
     }
 }

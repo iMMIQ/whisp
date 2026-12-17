@@ -191,7 +191,8 @@ internal fun DlsiteLibraryPage(
             )
         }
         source?.error?.let { message ->
-            val needLogin = message.contains("登录")
+            val loginPrompt = remember { app.whisp.data.DlsiteLoginRequired().message.orEmpty() }
+            val needLogin = message == loginPrompt || message.contains("登录")
             WhispErrorBanner(
                 message = message,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),

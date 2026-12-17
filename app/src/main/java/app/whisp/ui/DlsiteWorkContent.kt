@@ -325,7 +325,8 @@ internal fun LazyListScope.dlsiteContent(
 
 @Composable
 private fun StatsSummaryCard(stats: DlsiteStatistics) {
-    val nf = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val locale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
+    val nf = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val cells = buildList {
         stats.rating?.let {
             val sub = stats.ratings?.let { count -> "${nf.format(count)} 评" }

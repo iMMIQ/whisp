@@ -190,8 +190,12 @@ template <typename Meta> struct DirEntryList {
 
     template <typename Ops>
     bool push(JNIEnv *env, const char *name, Meta meta, uint64_t size, int64_t modified) {
-        if (count >= kMaxDirEntries || size > static_cast<uint64_t>(INT64_MAX)) {
+        if (count >= kMaxDirEntries) {
             Ops::fail(env, -EFBIG, nullptr);
+            return false;
+        }
+        if (size > static_cast<uint64_t>(INT64_MAX)) {
+            Ops::fail(env, -EOVERFLOW, nullptr);
             return false;
         }
         if (count == cap) {
@@ -308,7 +312,7 @@ template <typename Ops> inline jlongArray bridge_open(JNIEnv *env, jlong pointer
     bool is_regular = false;
     status = Ops::stat_file(conn->ctx, file, &is_regular, &file_size);
     if (status < 0 || !is_regular || file_size > static_cast<uint64_t>(INT64_MAX)) {
-        const int err_code = status < 0 ? status : (!is_regular ? -EISDIR : -EFBIG);
+        const int err_code = status < 0 ? status : (!is_regular ? -EISDIR : -EOVERFLOW);
         Ops::fail(env, err_code, status < 0 ? conn->ctx : nullptr);
         Ops::close_file(conn->ctx, file);
         return nullptr;

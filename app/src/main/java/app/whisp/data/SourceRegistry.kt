@@ -54,6 +54,15 @@ class SourceRegistry(
     val dlsite: DlsiteClient by lazy { DlsiteClient(onlineHttp) }
     internal val dlsiteClients = ConcurrentHashMap<String, DlsiteAccountClient>()
     internal val dlsiteCookieWrites = Mutex()
+    private val dlsitePersistLock = Any()
+
+    private data class CachedAsmrClient(
+        val root: String,
+        val secret: String,
+        val client: AsmrOneClient,
+    )
+
+    private val asmrClients = ConcurrentHashMap<String, CachedAsmrClient>()
 
     private val asmrMediaHttp: OkHttpClient by lazy {
         onlineHttp
@@ -77,8 +86,16 @@ class SourceRegistry(
 
     fun asmrClient(source: SourceEntity): AsmrOneClient {
         require(source.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+        asmrClients[source.id]
+            ?.takeIf { it.root == source.root && it.secret == source.secret }
+            ?.let {
+                return it.client
+            }
         val token = if (source.secret.isNotBlank()) secrets.decryptCached(source) else ""
-        return AsmrOneClient(onlineHttp, source.root.toHttpUrlOrNull() ?: error("来源地址无效"), token)
+        val created =
+            AsmrOneClient(onlineHttp, source.root.toHttpUrlOrNull() ?: error("来源地址无效"), token)
+        asmrClients[source.id] = CachedAsmrClient(source.root, source.secret, created)
+        return created
     }
 
     suspend fun dlsiteAccount(sourceId: String): DlsiteAccountClient = dlsiteCookieWrites.withLock {
@@ -92,7 +109,7 @@ class SourceRegistry(
         var persistJob: kotlinx.coroutines.Job? = null
         session =
             DlsiteSession(secrets.decryptCached(source)) { snapshot ->
-                synchronized(dlsiteCookieWrites) {
+                synchronized(dlsitePersistLock) {
                     persistJob?.cancel()
                     persistJob = scope.launch {
                         kotlinx.coroutines.delay(300L)
@@ -105,6 +122,7 @@ class SourceRegistry(
                                 ?.let {
                                     runCatching {
                                         dao.updateSourceSecret(it.id, secrets.encrypt(snapshot))
+                                        secrets.evict(it.id)
                                     }
                                         .onFailure { err ->
                                             Log.w(
@@ -128,6 +146,7 @@ class SourceRegistry(
     suspend fun evictSource(sourceId: String) {
         smb.evict(sourceId)
         nfs.evict(sourceId)
+        asmrClients.remove(sourceId)
         dlsiteCookieWrites.withLock {
             dlsiteClients.remove(sourceId)?.close()
             secrets.evict(sourceId)

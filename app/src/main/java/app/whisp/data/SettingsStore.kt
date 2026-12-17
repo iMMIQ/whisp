@@ -275,6 +275,16 @@ internal constructor(
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
+    val deviceAudioProfiles: StateFlow<Map<String, DeviceAudioProfile>> =
+        preferencesFlow
+            .map { it.deviceAudioProfiles }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
+
+    suspend fun clearDeviceAudioProfiles() {
+        store.updateData { prefs -> prefs.copy(deviceAudioProfiles = emptyMap()) }
+    }
+
     suspend fun update(transform: (Settings) -> Settings) {
         store.updateData { prefs ->
             prefs.copy(settings = transform(prefs.settings.normalized()).normalized())
@@ -319,8 +329,10 @@ internal constructor(
     ): Map<String, DeviceAudioProfile> {
         val next = LinkedHashMap(existing)
         updates.forEach { (k, v) ->
-            next.remove(k)
-            next[k] = v.normalized()
+            val cleanKey = k.trim().take(120)
+            if (cleanKey.isEmpty()) return@forEach
+            next.remove(cleanKey)
+            next[cleanKey] = v.normalized()
         }
         while (next.size > 24) next.remove(next.entries.iterator().next().key)
         return next
@@ -350,6 +362,8 @@ internal constructor(
                 settings =
                     settings
                         .copy(
+                            appLockEnabled =
+                                prefs.settings.appLockEnabled || settings.appLockEnabled,
                             autoBackupUri = prefs.settings.autoBackupUri,
                             lastAutoBackupAt = prefs.settings.lastAutoBackupAt,
                         )

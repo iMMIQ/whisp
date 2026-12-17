@@ -208,6 +208,12 @@ internal fun PlayerCover(
 ) {
     val bg = MaterialTheme.colorScheme.background
     var videoOverlayVisible by remember(track.id, showVideo) { mutableStateOf(true) }
+    LaunchedEffect(showVideo, videoOverlayVisible, state.playing) {
+        if (showVideo && videoOverlayVisible && state.playing) {
+            kotlinx.coroutines.delay(3_500L)
+            videoOverlayVisible = false
+        }
+    }
     val showOverlay = !showVideo || videoOverlayVisible || !state.playing
     Box(
         modifier

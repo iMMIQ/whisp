@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
 import app.whisp.MainActivity
 import app.whisp.R
@@ -72,9 +73,20 @@ class WhispWidgetProvider : AppWidgetProvider() {
                         val state = graph.playbackOrNull()?.state?.value ?: PlaybackState()
                         val privateMode = settings.isPrivateExternalMetadata
                         val remaining = SleepTimer.remainingMinutes(state.timerEnd)
+                        val isExternalTrack = state.trackId?.startsWith("external|") == true
                         val resolved =
                             if (privateMode) null
-                            else
+                            else if (isExternalTrack) {
+                                val extTitle =
+                                    graph
+                                        .playbackOrNull()
+                                        ?.queueTracks
+                                        ?.value
+                                        ?.firstOrNull { it.id == state.trackId }
+                                        ?.title
+                                        ?.takeIf { it.isNotBlank() } ?: "外部媒体"
+                                extTitle to "外部文件"
+                            } else
                                 withContext(Dispatchers.IO) {
                                     val dao = graph.database.library()
                                     val workId =
@@ -119,7 +131,31 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                 val views =
                                     RemoteViews(context.packageName, R.layout.widget_whisp_player)
                                 views.setTextViewText(R.id.widget_title, title)
-                                views.setTextViewText(R.id.widget_subtitle, subtitle)
+                                val useLiveCountdown = state.timerEnd > 0L && remaining > 0
+                                if (useLiveCountdown) {
+                                    views.setViewVisibility(R.id.widget_subtitle, View.GONE)
+                                    views.setViewVisibility(
+                                        R.id.widget_timer_chronometer,
+                                        View.VISIBLE,
+                                    )
+                                    views.setChronometerCountDown(
+                                        R.id.widget_timer_chronometer,
+                                        true,
+                                    )
+                                    views.setChronometer(
+                                        R.id.widget_timer_chronometer,
+                                        state.timerEnd,
+                                        if (privateMode) "助眠定时剩余 %s" else "助眠剩余 %s",
+                                        true,
+                                    )
+                                } else {
+                                    views.setViewVisibility(
+                                        R.id.widget_timer_chronometer,
+                                        View.GONE,
+                                    )
+                                    views.setViewVisibility(R.id.widget_subtitle, View.VISIBLE)
+                                    views.setTextViewText(R.id.widget_subtitle, subtitle)
+                                }
                                 views.setTextViewText(
                                     R.id.widget_play_btn,
                                     if (state.playWhenReady) "暂停"

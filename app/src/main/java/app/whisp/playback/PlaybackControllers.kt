@@ -478,6 +478,19 @@ internal class SleepTimerController(
         return true
     }
 
+    fun updateFadeDurationMs(ms: Long) {
+        val clamped = ms.coerceIn(5_000L, 45_000L)
+        if (fadeDurationMs == clamped) return
+        fadeDurationMs = clamped
+        if (deadlineMs > 0L && !fading) {
+            timerJob?.cancel()
+            timerJob = null
+            alarmScheduler?.cancel()
+            scheduleCurrentDeadline()
+            onChanged()
+        }
+    }
+
     fun reconcileOnResume() {
         val target = deadlineMs
         if (target <= 0L || fading || handledByAlarm) return

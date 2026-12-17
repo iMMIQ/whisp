@@ -162,8 +162,14 @@ object LibraryBackup {
         withContext(Dispatchers.IO) {
             val uri = uriString.toUri()
             val snapshot = exportSnapshot(library, settingsStore)
+            // Buffer full JSON payload before opening SAF URI with "wt" so serialization errors
+            // or cancellation never truncate an existing backup file.
+            val payload =
+                java.io.ByteArrayOutputStream().also { buf ->
+                    backupJson.encodeToStream(snapshot, buf)
+                }
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                backupJson.encodeToStream(snapshot, out)
+                payload.writeTo(out)
                 out.flush()
             } ?: error("无法写入自动备份文件")
             settingsStore.update { it.copy(lastAutoBackupAt = System.currentTimeMillis()) }
@@ -337,35 +343,67 @@ object LibraryBackup {
                                     .thenByDescending { it.addedAt },
                             )
                             .groupBy { it.rj!!.uppercase() }
-                    val allWorkIds = existingWorks.map { it.id }
+                    fun resolveWork(workId: String, rj: String?): WorkEntity? =
+                        byId[workId] ?: rj?.uppercase()?.let { byRj[it]?.firstOrNull() }
+
+                    val matchedWorkIds = LinkedHashSet<String>()
+                    snapshot.works.forEach { entry ->
+                        resolveWork(entry.workId, entry.rj)?.let { matchedWorkIds += it.id }
+                    }
+                    snapshot.progress.forEach { entry ->
+                        resolveWork(entry.workId, entry.rj)?.let { matchedWorkIds += it.id }
+                    }
+                    snapshot.bookmarks.forEach { entry ->
+                        resolveWork(entry.workId, entry.rj)?.let { matchedWorkIds += it.id }
+                    }
+                    snapshot.trackStates.forEach { entry ->
+                        resolveWork(entry.workId, entry.rj)?.let { matchedWorkIds += it.id }
+                    }
+                    snapshot.playlists.forEach { pl ->
+                        pl.items.forEach { item ->
+                            resolveWork(item.workId, item.rj)?.let { matchedWorkIds += it.id }
+                        }
+                    }
+                    snapshot.sleepStartAnchor?.let { anchor ->
+                        resolveWork(anchor.workId, null)?.let { matchedWorkIds += it.id }
+                    }
+
+                    val matchedWorkIdList = matchedWorkIds.toList()
                     val tracksByWork =
-                        chunkedQuery(allWorkIds) { library.dao.tracksForWorks(it) }
+                        chunkedQuery(matchedWorkIdList) { library.dao.tracksForWorks(it) }
                             .groupBy { it.workId }
                     val attachmentsByWork =
-                        chunkedQuery(allWorkIds) { library.dao.attachmentsForWorks(it) }
+                        chunkedQuery(matchedWorkIdList) { library.dao.attachmentsForWorks(it) }
                             .groupBy { it.workId }
+                    val trackIdsByWork = tracksByWork.mapValues { (_, list) ->
+                        list.mapTo(HashSet()) { it.id }
+                    }
+                    val trackPathToIdByWork = tracksByWork.mapValues { (_, list) ->
+                        val map = HashMap<String, String>(list.size)
+                        for (t in list) map.putIfAbsent(t.relativePath, t.id)
+                        map
+                    }
+                    val attachmentIdsByWork = attachmentsByWork.mapValues { (_, list) ->
+                        list.mapTo(HashSet()) { it.id }
+                    }
+                    val attachmentPathToIdByWork = attachmentsByWork.mapValues { (_, list) ->
+                        val map = HashMap<String, String>(list.size)
+                        for (a in list) map.putIfAbsent(a.relativePath, a.id)
+                        map
+                    }
                     val progressByWork =
                         library.dao.allProgress().associateBy { it.workId }.toMutableMap()
                     val trackStateById =
                         library.dao.allTrackStates().associateBy { it.trackId }.toMutableMap()
-
-                    fun tracksOf(workId: String): List<TrackEntity> = tracksByWork[workId].orEmpty()
-
-                    fun attachmentsOf(workId: String): List<AttachmentEntity> =
-                        attachmentsByWork[workId].orEmpty()
-
-                    fun resolveWork(workId: String, rj: String?): WorkEntity? =
-                        byId[workId] ?: rj?.uppercase()?.let { byRj[it]?.firstOrNull() }
 
                     fun resolveTrackId(
                         workId: String,
                         trackId: String,
                         relativePath: String?,
                     ): String? {
-                        val tracks = tracksOf(workId)
-                        if (tracks.any { it.id == trackId }) return trackId
+                        if (trackIdsByWork[workId]?.contains(trackId) == true) return trackId
                         val path = relativePath?.takeIf(String::isNotBlank) ?: return null
-                        return tracks.firstOrNull { it.relativePath == path }?.id
+                        return trackPathToIdByWork[workId]?.get(path)
                     }
 
                     fun resolveAttachmentId(
@@ -374,12 +412,14 @@ object LibraryBackup {
                         relativePath: String?,
                     ): String? {
                         if (attachmentId == null && relativePath == null) return null
-                        val attachments = attachmentsOf(workId)
-                        if (attachmentId != null && attachments.any { it.id == attachmentId }) {
+                        if (
+                            attachmentId != null &&
+                                attachmentIdsByWork[workId]?.contains(attachmentId) == true
+                        ) {
                             return attachmentId
                         }
                         val path = relativePath?.takeIf(String::isNotBlank) ?: return null
-                        return attachments.firstOrNull { it.relativePath == path }?.id
+                        return attachmentPathToIdByWork[workId]?.get(path)
                     }
 
                     val dirtyWorks = LinkedHashMap<String, WorkEntity>()
@@ -604,7 +644,9 @@ object LibraryBackup {
                             )
                             library.dao.deletePlaylistItemsForPlaylist(playlistId)
                             if (resolvedItems.isNotEmpty()) {
-                                library.dao.putPlaylistItems(resolvedItems)
+                                resolvedItems.chunked(500).forEach {
+                                    library.dao.putPlaylistItems(it)
+                                }
                             }
                             restoredPlaylists++
                         }

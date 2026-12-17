@@ -4,6 +4,7 @@ package app.whisp.playback
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -16,6 +17,8 @@ import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import app.whisp.AppGraph
 import app.whisp.MainActivity
+import app.whisp.data.PlaybackQueue
+import app.whisp.data.TrackSections
 import app.whisp.data.chunkedQuery
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -24,6 +27,7 @@ import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -65,6 +69,12 @@ internal fun buildMediaButtonPreferences(skipMs: Long): List<CommandButton> {
     )
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
+internal data class PlaybackMediaSessionHandle(
+    val session: MediaLibrarySession,
+    val invalidateState: () -> Unit,
+)
+
 @androidx.annotation.OptIn(UnstableApi::class, ExperimentalApi::class)
 internal fun PlaybackService.buildPlaybackMediaSession(
     graph: AppGraph,
@@ -73,9 +83,13 @@ internal fun PlaybackService.buildPlaybackMediaSession(
     timer: SleepTimerController,
     scope: CoroutineScope,
     currentSkipMs: () -> Long,
-): MediaLibrarySession {
+): PlaybackMediaSessionHandle {
     val sessionPlayer =
         object : ForwardingSimpleBasePlayer(player) {
+            fun notifyStateInvalidated() {
+                invalidateState()
+            }
+
             override fun getState(): State {
                 val skip = currentSkipMs()
                 return super.getState()
@@ -226,30 +240,52 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     else LibraryResult.ofItem(item, null)
                 }
 
+                override fun onSetMediaItems(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    mediaItems: MutableList<MediaItem>,
+                    startIndex: Int,
+                    startPositionMs: Long,
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.ioResult {
+                    // When an external browser (Android Auto / SystemUI) picks a single work item,
+                    // expand it into the full available queue at its saved resume position.
+                    if (mediaItems.size == 1 && startPositionMs == C.TIME_UNSET) {
+                        val pickedTrack = graph.library.dao.track(mediaItems[0].mediaId)
+                        val detail = pickedTrack?.let { graph.library.dao.details(it.workId) }
+                        if (pickedTrack != null && detail != null) {
+                            val edition = graph.settings.settingsUpdates.first().editionPreference
+                            val saved = graph.library.progress(detail.work.id)
+                            val raw =
+                                TrackSections.queue(
+                                    detail.tracks,
+                                    saved?.trackId ?: pickedTrack.id,
+                                    edition,
+                                )
+                            val ordered = graph.library.availableTracks(detail.work, raw)
+                            if (ordered.isNotEmpty()) {
+                                val resume = PlaybackQueue.resume(ordered, saved)
+                                val resolved = graph.playback.mediaItems(ordered, detail.work)
+                                return@ioResult MediaSession.MediaItemsWithStartPosition(
+                                    resolved,
+                                    resume.index,
+                                    resume.positionMs,
+                                )
+                            }
+                        }
+                    }
+                    val resolved = resolveMediaItems(graph, mediaItems)
+                    val safeIndex =
+                        if (startIndex in resolved.indices) startIndex
+                        else if (resolved.isNotEmpty()) 0 else C.INDEX_UNSET
+                    MediaSession.MediaItemsWithStartPosition(resolved, safeIndex, startPositionMs)
+                }
+
                 override fun onAddMediaItems(
                     session: MediaSession,
                     controller: MediaSession.ControllerInfo,
                     mediaItems: List<MediaItem>,
                 ): ListenableFuture<List<MediaItem>> = scope.ioResult {
-                    if (mediaItems.isEmpty()) return@ioResult emptyList()
-                    val ids = mediaItems.map { it.mediaId }.distinct()
-                    val tracksById =
-                        chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }
-                            .associateBy {
-                                it.id
-                            }
-                    val worksById =
-                        chunkedQuery(tracksById.values.map { it.workId }.distinct()) {
-                                graph.library.dao.worksByIds(it)
-                            }
-                            .associateBy { it.id }
-                    val entries = mediaItems.mapNotNull { item ->
-                        val track = tracksById[item.mediaId] ?: return@mapNotNull null
-                        val work = worksById[track.workId] ?: return@mapNotNull null
-                        track to work
-                    }
-                    if (entries.isEmpty()) error("音轨不可用")
-                    graph.playback.mediaItemsForEntries(entries)
+                    resolveMediaItems(graph, mediaItems)
                 }
 
                 override fun onCustomCommand(
@@ -314,6 +350,29 @@ internal fun PlaybackService.buildPlaybackMediaSession(
             ),
         )
         .build()
+        .let { built -> PlaybackMediaSessionHandle(built, sessionPlayer::notifyStateInvalidated) }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private suspend fun resolveMediaItems(
+    graph: AppGraph,
+    mediaItems: List<MediaItem>,
+): List<MediaItem> {
+    if (mediaItems.isEmpty()) return emptyList()
+    val ids = mediaItems.map { it.mediaId }.distinct()
+    val tracksById = chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }.associateBy { it.id }
+    val worksById =
+        chunkedQuery(tracksById.values.map { it.workId }.distinct()) {
+                graph.library.dao.worksByIds(it)
+            }
+            .associateBy { it.id }
+    val entries = mediaItems.mapNotNull { item ->
+        val track = tracksById[item.mediaId] ?: return@mapNotNull null
+        val work = worksById[track.workId] ?: return@mapNotNull null
+        track to work
+    }
+    if (entries.isEmpty()) error("音轨不可用")
+    return graph.playback.mediaItemsForEntries(entries)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

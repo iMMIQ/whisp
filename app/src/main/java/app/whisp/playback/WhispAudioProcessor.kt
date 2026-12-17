@@ -50,6 +50,7 @@ class WhispAudioProcessor : BaseAudioProcessor() {
     private var pcm16Scratch = ShortArray(0)
     private var pcmFloatScratch = FloatArray(0)
     private var prevNightActive = false
+    private var prevNightStrength = 0
     private var prevHpActive = false
     private var hasProcessedFrames = false
     private var smoothedGainLinear = 1f
@@ -85,6 +86,7 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         multiHpPrevIn.fill(0f)
         multiHpPrevOut.fill(0f)
         prevNightActive = false
+        prevNightStrength = 0
         prevHpActive = false
         hasProcessedFrames = false
         smoothedGainLinear = workGainLinear.coerceIn(0.25f, 4f)
@@ -99,6 +101,7 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         pcm16Scratch = ShortArray(0)
         pcmFloatScratch = FloatArray(0)
         prevNightActive = false
+        prevNightStrength = 0
         prevHpActive = false
         hasProcessedFrames = false
         smoothedGainLinear = 1f
@@ -115,10 +118,24 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         val balance = if (channels >= 2) stereoBalance.coerceIn(-1f, 1f) else 0f
         val gain = workGainLinear.coerceIn(0.25f, 4f)
         val hp = if (highPassFilter) hpAlpha else 0f
-        // Clear stale filter / envelope history when an effect is toggled off or re-enabled.
+        // Clear stale filter / envelope history when an effect is toggled off or re-enabled, and
+        // smoothly ramp across the night-dynamics makeup step to avoid mid-playback clicks.
         val nightActive = nightStrength > 0
+        if (hasProcessedFrames && nightActive != prevNightActive) {
+            val transitionStrength = if (nightActive) nightStrength else prevNightStrength
+            val makeup =
+                when (transitionStrength) {
+                    1 -> 1.22f
+                    3 -> 1.65f
+                    else -> 1.42f
+                }
+            smoothedGainLinear =
+                (if (nightActive) smoothedGainLinear / makeup else smoothedGainLinear * makeup)
+                    .coerceIn(0.25f, 4f)
+        }
         if (!nightActive || !prevNightActive) dspState[0] = 0f
         prevNightActive = nightActive
+        prevNightStrength = nightStrength
         val hpActive = hp > 0f
         if (!hpActive || !prevHpActive) {
             dspState[1] = 0f
@@ -350,10 +367,23 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             val leftMul = (1f - curBalance).coerceIn(0f, 1f)
             val rightMul = (1f + curBalance).coerceIn(0f, 1f)
             val startPos = input.position()
-            var peak = 0f
-            var sum = 0f
             for (c in 0 until channels) {
-                var sample = readSample(input, startPos + c * bytesPerSample, isFloat)
+                multiFrameScratch[c] = readSample(input, startPos + c * bytesPerSample, isFloat)
+            }
+            if (!mono && swap && channels >= 2) {
+                val tmp = multiFrameScratch[0]
+                multiFrameScratch[0] = multiFrameScratch[1]
+                multiFrameScratch[1] = tmp
+            }
+            if (mono && channels > 1) {
+                var rawSum = 0f
+                for (c in 0 until channels) rawSum += multiFrameScratch[c]
+                val avg = rawSum / channels
+                for (c in 0 until channels) multiFrameScratch[c] = avg
+            }
+            var peak = 0f
+            for (c in 0 until channels) {
+                var sample = multiFrameScratch[c]
                 if (hasHp) {
                     val y = flushDenormal(hpCoeff * (multiHpPrevOut[c] + sample - multiHpPrevIn[c]))
                     multiHpPrevIn[c] = sample
@@ -362,21 +392,11 @@ class WhispAudioProcessor : BaseAudioProcessor() {
                 }
                 if (hasGain) sample *= curGain
                 multiFrameScratch[c] = sample
-                sum += sample
                 peak = max(peak, abs(sample))
-            }
-            if (!mono && swap && channels >= 2) {
-                val tmp = multiFrameScratch[0]
-                multiFrameScratch[0] = multiFrameScratch[1]
-                multiFrameScratch[1] = tmp
-            }
-            val monoVal = if (mono && channels > 1) sum / channels else 0f
-            if (mono && channels > 1) {
-                peak = abs(monoVal)
             }
             val gain = if (nightStrength > 0) computeNightGain(peak, nightStrength) else 1f
             for (c in 0 until channels) {
-                var raw = (if (mono && channels > 1) monoVal else multiFrameScratch[c]) * gain
+                var raw = multiFrameScratch[c] * gain
                 if (hasBalance) {
                     if (c == 0) raw *= leftMul else if (c == 1) raw *= rightMul
                 }

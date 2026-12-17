@@ -149,8 +149,14 @@ class SmbClient(
         val relative = SmbAddress.assetPath(uri, source.id)
         val address = SmbAddress.parse(source.root)
         val account = SmbAccount.parse(source.username)
-        val key =
-            PoolKey(source.id, source.root, source.username, password.encodeUtf8().sha256().hex())
+        // Prefer the encrypted ciphertext (unique random IV per rotation) to avoid
+        // hashing/retaining
+        // plaintext password digests in the idle pool key.
+        val credentialTag =
+            source.secret.ifEmpty {
+                if (password.isEmpty()) "" else password.encodeUtf8().sha256().hex()
+            }
+        val key = PoolKey(source.id, source.root, source.username, credentialTag)
         return pool.open(key, relative) { connect(address, account, password) }
     }
 

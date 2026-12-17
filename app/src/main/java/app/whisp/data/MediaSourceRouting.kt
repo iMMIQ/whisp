@@ -50,6 +50,10 @@ internal class AdjustableCacheEvictor(
         )
     private var bytes = 0L
 
+    fun setLimit(newLimit: Long) {
+        limit = newLimit.coerceAtLeast(0)
+    }
+
     fun resize(cache: Cache, newLimit: Long) {
         limit = newLimit.coerceAtLeast(0)
         evict(cache, 0)
@@ -211,6 +215,13 @@ class MediaSourceRouting(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val onDownloadRemovedListeners =
+        java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun addOnDownloadRemovedListener(listener: (String) -> Unit) {
+        onDownloadRemovedListeners += listener
+    }
+
     private val downloadManagerLazy: Lazy<DownloadManager> = lazy {
         val executor =
             ThreadPoolExecutor(
@@ -261,6 +272,7 @@ class MediaSourceRouting(
                         manager: DownloadManager,
                         download: Download,
                     ) {
+                        onDownloadRemovedListeners.forEach { it(download.request.id) }
                         downloadRefresh.trySend(Unit)
                         storageChanged()
                     }
@@ -277,7 +289,14 @@ class MediaSourceRouting(
 
     init {
         scope.launch {
-            streamingCacheMiBUpdates.collect { streamingEvictor.resize(streamingCache, it * MIB) }
+            streamingCacheMiBUpdates.collect { mib ->
+                val limit = mib * MIB
+                if (streamingCacheLazy.isInitialized()) {
+                    streamingEvictor.resize(streamingCache, limit)
+                } else {
+                    streamingEvictor.setLimit(limit)
+                }
+            }
         }
         scope.launch(Dispatchers.Main.immediate) {
             wifiOnlyDownloadsUpdates.distinctUntilChanged().collect { wifiOnly ->

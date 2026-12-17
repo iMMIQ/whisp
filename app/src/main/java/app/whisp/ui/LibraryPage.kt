@@ -3,11 +3,6 @@ package app.whisp.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -57,7 +52,7 @@ internal fun LibraryPage(
     val playlists by graph.library.playlists.collectAsStateWithLifecycle()
     val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
     val progressList by graph.library.progress.collectAsStateWithLifecycle()
-    val progressSummaries by graph.library.workProgressSummaries.collectAsStateWithLifecycle()
+    val progressSummariesState = graph.library.workProgressSummaries.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(LibraryTab.ALL) }
     var series by rememberSaveable { mutableStateOf<String?>(null) }
@@ -243,6 +238,8 @@ internal fun LibraryPage(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val showWorkListControls =
+                tab != LibraryTab.PLAYLISTS && (tab != LibraryTab.SERIES || series != null)
             IconAction(
                 WhispIcons.Outlined.Search,
                 stringResource(R.string.action_search_works),
@@ -252,36 +249,34 @@ internal fun LibraryPage(
                 searching = !searching
                 if (!searching) query = ""
             }
-            IconAction(
-                libraryLayoutIcon(settings.libraryLayout),
-                stringResource(R.string.action_switch_layout),
-                tint = if (settings.libraryLayout != LibraryLayout.GRID) Rose else Cream,
-                haptic = HapticKind.Tick,
-            ) {
-                layoutSheet = true
-            }
-            IconAction(
-                WhispIcons.Outlined.Tune,
-                "筛选作品",
-                tint = if (hasAdvancedFilter) Rose else Cream,
-                haptic = HapticKind.Tick,
-            ) {
-                filterSheet = true
-            }
-            IconAction(
-                WhispIcons.Outlined.SwapVert,
-                stringResource(R.string.action_toggle_order),
-                tint = if (settings.librarySort != LibrarySort.ADDED_DESC) Rose else Cream,
-                haptic = HapticKind.Tick,
-            ) {
-                sortSheet = true
+            if (showWorkListControls) {
+                IconAction(
+                    libraryLayoutIcon(settings.libraryLayout),
+                    stringResource(R.string.action_switch_layout),
+                    tint = if (settings.libraryLayout != LibraryLayout.GRID) Rose else Cream,
+                    haptic = HapticKind.Tick,
+                ) {
+                    layoutSheet = true
+                }
+                IconAction(
+                    WhispIcons.Outlined.Tune,
+                    "筛选作品",
+                    tint = if (hasAdvancedFilter) Rose else Cream,
+                    haptic = HapticKind.Tick,
+                ) {
+                    filterSheet = true
+                }
+                IconAction(
+                    WhispIcons.Outlined.SwapVert,
+                    stringResource(R.string.action_toggle_order),
+                    tint = if (settings.librarySort != LibrarySort.ADDED_DESC) Rose else Cream,
+                    haptic = HapticKind.Tick,
+                ) {
+                    sortSheet = true
+                }
             }
         }
-        AnimatedVisibility(
-            visible = searching,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
+        WhispExpandVisibility(visible = searching) {
             WhispSearchBar(
                 value = query,
                 onValueChange = { query = it },
@@ -291,8 +286,21 @@ internal fun LibraryPage(
                         .focusRequester(searchFocus),
             )
         }
-        val tabLabels = LibraryTab.entries.map { it to stringResource(it.labelRes) }
-        val libraryTabOptions = remember(tabLabels) { tabLabels }
+        val tabAllLabel = stringResource(LibraryTab.ALL.labelRes)
+        val tabFavLabel = stringResource(LibraryTab.FAVORITES.labelRes)
+        val tabSeriesLabel = stringResource(LibraryTab.SERIES.labelRes)
+        val tabOfflineLabel = stringResource(LibraryTab.OFFLINE.labelRes)
+        val tabPlaylistsLabel = stringResource(LibraryTab.PLAYLISTS.labelRes)
+        val libraryTabOptions =
+            remember(tabAllLabel, tabFavLabel, tabSeriesLabel, tabOfflineLabel, tabPlaylistsLabel) {
+                listOf(
+                    LibraryTab.ALL to tabAllLabel,
+                    LibraryTab.FAVORITES to tabFavLabel,
+                    LibraryTab.SERIES to tabSeriesLabel,
+                    LibraryTab.OFFLINE to tabOfflineLabel,
+                    LibraryTab.PLAYLISTS to tabPlaylistsLabel,
+                )
+            }
         WhispTabBar(
             options = libraryTabOptions,
             selected = tab,
@@ -316,7 +324,7 @@ internal fun LibraryPage(
                     }
                 } else null,
         )
-        AnimatedVisibility(visible = hasAdvancedFilter && tab != LibraryTab.PLAYLISTS) {
+        WhispExpandVisibility(visible = hasAdvancedFilter && tab != LibraryTab.PLAYLISTS) {
             val activeChips = buildList {
                 filterSourceId?.let { srcId ->
                     val label = sourceList.firstOrNull { it.id == srcId }?.name ?: "指定来源"
@@ -381,8 +389,9 @@ internal fun LibraryPage(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         WhispEmptyState(
                             icon = WhispIcons.Outlined.FolderOpen,
-                            title = "暂无系列分类",
-                            subtitle = "带有系列信息的作品会自动归类到这里",
+                            title = if (query.isNotBlank()) "未找到匹配的系列" else "暂无系列分类",
+                            subtitle =
+                                if (query.isNotBlank()) "试试其他关键词或清空搜索" else "带有系列信息的作品会自动归类到这里",
                         )
                     }
                 } else {
@@ -437,6 +446,24 @@ internal fun LibraryPage(
                             )
                     }
                 }
+            pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.Error ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    WhispEmptyState(
+                        icon = WhispIcons.Outlined.ErrorOutline,
+                        title = "作品列表加载失败",
+                        subtitle =
+                            (pagedWorks.loadState.refresh as? LoadState.Error)
+                                ?.error
+                                ?.message
+                                ?.takeIf { it.isNotBlank() } ?: "请点击重试刷新列表",
+                    ) {
+                        FilledTonalButton(onClick = { pagedWorks.retry() }) {
+                            Icon(WhispIcons.Outlined.Refresh, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("重试")
+                        }
+                    }
+                }
             settings.libraryLayout == LibraryLayout.LIST ->
                 PagedWorkList(
                     items = pagedWorks,
@@ -444,7 +471,7 @@ internal fun LibraryPage(
                     onClick = { open(it.id) },
                     state = activeWorksList,
                     tag = "library-list",
-                    progressOf = { work -> progressSummaries[work.id]?.fraction() },
+                    progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
                     offlineOf = { it.offlineAttachments },
                     header =
                         latestResume?.let { (work, progress) ->
@@ -468,7 +495,7 @@ internal fun LibraryPage(
                     state = activeWorksGrid,
                     tag = "library-grid",
                     compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
-                    progressOf = { work -> progressSummaries[work.id]?.fraction() },
+                    progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
                     offlineOf = { it.offlineAttachments },
                     header =
                         latestResume?.let { (work, progress) ->

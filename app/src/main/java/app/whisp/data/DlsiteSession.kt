@@ -106,7 +106,24 @@ class DlsiteSession(snapshot: String = "", private val changed: (String) -> Unit
                                     .build() to cookie
                     }
                 this.cookies.removeAll { it.second.expiresAt <= System.currentTimeMillis() }
-                while (this.cookies.size > 200) this.cookies.removeAt(0)
+                // Cap path-scoped media signature cookies before the global cap so browsing many
+                // works never evicts primary login/auth cookies on
+                // play.dlsite.com/login.dlsite.com.
+                val maxContentCookies = 96
+                var contentCount =
+                    this.cookies.count { it.second.path.startsWith("/content/work/") }
+                while (contentCount > maxContentCookies) {
+                    val idx =
+                        this.cookies.indexOfFirst { it.second.path.startsWith("/content/work/") }
+                    if (idx < 0) break
+                    this.cookies.removeAt(idx)
+                    contentCount--
+                }
+                while (this.cookies.size > 200) {
+                    val contentIdx =
+                        this.cookies.indexOfFirst { it.second.path.startsWith("/content/work/") }
+                    this.cookies.removeAt(if (contentIdx >= 0) contentIdx else 0)
+                }
                 val after = encode()
                 if (after == before) null else after
             }

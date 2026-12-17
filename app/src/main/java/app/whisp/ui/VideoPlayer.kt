@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.provider.Settings
 import android.view.Window
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,8 +40,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -160,6 +163,8 @@ private enum class FullscreenDragMode {
     Speed2x,
 }
 
+private data class FullscreenHudData(val text: String, val subText: String? = null)
+
 @Composable
 internal fun FullScreenVideo(
     playback: PlaybackCoordinator,
@@ -174,6 +179,8 @@ internal fun FullScreenVideo(
     hasQueue: Boolean = false,
     previewCaptionProvider: ((Long) -> String?)? = null,
     onOpenQueue: (() -> Unit)? = null,
+    onOpenSubtitles: (() -> Unit)? = null,
+    onOpenTimer: (() -> Unit)? = null,
     onBrightnessChange: ((Float?) -> Unit)? = null,
     manageKeepScreenOn: Boolean = true,
     exit: () -> Unit,
@@ -189,10 +196,12 @@ internal fun FullScreenVideo(
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     val isLargeScreen = LocalConfiguration.current.smallestScreenWidthDp >= 600
-    LaunchedEffect(activity, state.videoAspectRatio >= 1f, isLargeScreen) {
+    var manualPortraitOverride by rememberSaveable(trackId) { mutableStateOf<Boolean?>(null) }
+    val wantLandscape = manualPortraitOverride?.let { !it } ?: (state.videoAspectRatio >= 1f)
+    LaunchedEffect(activity, wantLandscape, isLargeScreen) {
         if (!isLargeScreen) {
             activity?.requestedOrientation =
-                if (state.videoAspectRatio >= 1f) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (wantLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
     }
@@ -226,27 +235,31 @@ internal fun FullScreenVideo(
     var fillScreen by rememberSaveable { mutableStateOf(false) }
     var showUnlockHint by remember { mutableStateOf(false) }
     var scrubbing by remember(trackId) { mutableStateOf(false) }
-    var scrubPreviewMs by remember(trackId) { mutableStateOf<Long?>(null) }
+    // Keep high-frequency scrub/HUD state in unread State boxes so 60–120Hz drags only recompose
+    // leaf caption/HUD composables instead of the entire FullScreenVideo tree.
+    val scrubPreviewState = remember(trackId) { mutableStateOf<Long?>(null) }
     var draggingHud by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     var foreground by remember { mutableStateOf(false) }
-    var hudText by remember { mutableStateOf<String?>(null) }
-    var hudSubText by remember { mutableStateOf<String?>(null) }
+    val hudState = remember { mutableStateOf<FullscreenHudData?>(null) }
     var hudToken by remember { mutableIntStateOf(0) }
     val currentState by rememberUpdatedState(state)
     val latestPreviewCaption by rememberUpdatedState(previewCaptionProvider)
+    val touchExplorationEnabled =
+        remember(context, foreground) {
+            context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled ==
+                true
+        }
 
     fun flashHud(text: String, sub: String? = null) {
-        hudText = text
-        hudSubText = sub
+        hudState.value = FullscreenHudData(text, sub)
         hudToken++
     }
 
     LaunchedEffect(hudToken, draggingHud) {
-        if (!draggingHud && hudText != null) {
+        if (!draggingHud && hudState.value != null) {
             delay(1100)
-            hudText = null
-            hudSubText = null
+            hudState.value = null
         }
     }
     LaunchedEffect(showUnlockHint) {
@@ -266,16 +279,27 @@ internal fun FullScreenVideo(
         }
         onPauseOrDispose { foreground = false }
     }
-    LaunchedEffect(controls, state.playing, interaction, foreground, scrubbing, locked) {
-        if (controls && state.playing && foreground && !scrubbing && !locked) {
+    LaunchedEffect(
+        controls,
+        state.playing,
+        interaction,
+        foreground,
+        scrubbing,
+        locked,
+        touchExplorationEnabled,
+    ) {
+        if (
+            controls &&
+                state.playing &&
+                foreground &&
+                !scrubbing &&
+                !locked &&
+                !touchExplorationEnabled
+        ) {
             delay(3500)
             controls = false
         }
     }
-    val effectiveCaption =
-        scrubPreviewMs?.let { latestPreviewCaption?.invoke(it) }?.takeIf { it.isNotBlank() }
-            ?: caption
-    val effectiveSecondary = if (scrubPreviewMs != null) null else secondaryCaption
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         VideoOutput(
@@ -336,8 +360,7 @@ internal fun FullScreenVideo(
                                         draggingHud = true
                                         playback.setTemporarySpeed(2.0f)
                                         haptics.tick()
-                                        hudText = "2.0x 倍速播放中"
-                                        hudSubText = "松手恢复原速"
+                                        hudState.value = FullscreenHudData("2.0x 倍速播放中", "松手恢复原速")
                                     }
                                 }
                             } else null
@@ -398,11 +421,13 @@ internal fun FullScreenVideo(
                                         seekTarget = (startPos + shift).coerceIn(0L, durationMs)
                                         val diffSec = ((seekTarget - startPos) / 1000L).toInt()
                                         val sign = if (diffSec >= 0) "+" else "−"
-                                        hudText = "${clock(seekTarget)} ($sign${abs(diffSec)}s)"
-                                        hudSubText =
-                                            latestPreviewCaption?.invoke(seekTarget)?.takeIf {
-                                                it.isNotBlank()
-                                            }
+                                        hudState.value =
+                                            FullscreenHudData(
+                                                "${clock(seekTarget)} ($sign${abs(diffSec)}s)",
+                                                latestPreviewCaption?.invoke(seekTarget)?.takeIf {
+                                                    it.isNotBlank()
+                                                },
+                                            )
                                     }
                                     FullscreenDragMode.Brightness -> {
                                         change.consume()
@@ -416,8 +441,10 @@ internal fun FullScreenVideo(
                                         } else {
                                             window?.setScreenBrightness(floatBrightness)
                                         }
-                                        hudText = "亮度 ${(floatBrightness * 100).roundToInt()}%"
-                                        hudSubText = null
+                                        hudState.value =
+                                            FullscreenHudData(
+                                                "亮度 ${(floatBrightness * 100).roundToInt()}%",
+                                            )
                                     }
                                     FullscreenDragMode.Volume -> {
                                         change.consume()
@@ -435,8 +462,7 @@ internal fun FullScreenVideo(
                                             )
                                         }
                                         val pct = if (maxVol > 0) (nextVol * 100 / maxVol) else 0
-                                        hudText = "音量 $pct%"
-                                        hudSubText = null
+                                        hudState.value = FullscreenHudData("音量 $pct%")
                                     }
                                     FullscreenDragMode.Speed2x -> change.consume()
                                     FullscreenDragMode.None -> Unit
@@ -489,42 +515,10 @@ internal fun FullScreenVideo(
                     )
                 },
         )
-        WhispFadeVisibility(
-            visible = hudText != null,
+        FullscreenGestureHud(
+            hudState = hudState,
             modifier = Modifier.align(Alignment.Center),
-            enterMs = 100,
-            exitMs = 150,
-        ) {
-            val scrimBg = MaterialTheme.colorScheme.background
-            Column(
-                Modifier.widthIn(max = 300.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(scrimBg.copy(alpha = 0.80f))
-                    .border(0.5.dp, Rose.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    hudText.orEmpty(),
-                    style = MaterialTheme.typography.titleMedium.tnum,
-                    color = Cream,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                hudSubText
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { sub ->
-                        Text(
-                            sub,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Cream.copy(alpha = 0.82f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-            }
-        }
+        )
         WhispFadeVisibility(
             visible = locked && showUnlockHint,
             modifier = Modifier.align(Alignment.CenterStart).displayCutoutPadding().padding(20.dp),
@@ -533,10 +527,11 @@ internal fun FullScreenVideo(
         ) {
             val pillShape = RoundedCornerShape(999.dp)
             Row(
-                Modifier.clip(pillShape)
+                Modifier.heightIn(min = 48.dp)
+                    .clip(pillShape)
                     .background(MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
                     .border(0.5.dp, Rose.copy(alpha = 0.45f), pillShape)
-                    .clickable {
+                    .clickable(role = Role.Button, onClickLabel = "解锁画面") {
                         locked = false
                         showUnlockHint = false
                         controls = true
@@ -547,7 +542,7 @@ internal fun FullScreenVideo(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(WhispIcons.Outlined.Lock, "解锁画面", tint = Rose, modifier = Modifier.size(18.dp))
+                Icon(WhispIcons.Outlined.Lock, null, tint = Rose, modifier = Modifier.size(18.dp))
                 Text("点击解锁", style = MaterialTheme.typography.labelLarge, color = Cream)
             }
         }
@@ -580,6 +575,38 @@ internal fun FullScreenVideo(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (onOpenSubtitles != null) {
+                    IconAction(
+                        WhispIcons.Outlined.Subtitles,
+                        "字幕调节",
+                        haptic = HapticKind.Tick,
+                    ) {
+                        onOpenSubtitles()
+                        interaction++
+                    }
+                }
+                if (onOpenTimer != null) {
+                    IconAction(
+                        WhispIcons.Outlined.Bedtime,
+                        "助眠定时",
+                        tint =
+                            if (state.timerEnd > 0L || state.timerStopAfterTrack) Rose else Cream,
+                        haptic = HapticKind.Tick,
+                    ) {
+                        onOpenTimer()
+                        interaction++
+                    }
+                }
+                if (!isLargeScreen) {
+                    IconAction(
+                        WhispIcons.Outlined.Replay,
+                        if (wantLandscape) "切换竖屏" else "切换横屏",
+                        haptic = HapticKind.Tick,
+                    ) {
+                        manualPortraitOverride = wantLandscape
+                        interaction++
+                    }
+                }
                 IconAction(
                     if (fillScreen) WhispIcons.Outlined.FitScreen
                     else WhispIcons.Outlined.AspectRatio,
@@ -610,37 +637,13 @@ internal fun FullScreenVideo(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (effectiveCaption.isNotBlank()) {
-                Column(
-                    Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.66f))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        effectiveCaption,
-                        color = Cream,
-                        fontSize = subtitleSize.sp,
-                        lineHeight = (subtitleSize + 8).sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!effectiveSecondary.isNullOrBlank()) {
-                        Text(
-                            effectiveSecondary,
-                            color = Cream.copy(alpha = 0.78f),
-                            fontSize = (subtitleSize - 3).coerceAtLeast(13).sp,
-                            lineHeight = (subtitleSize + 3).sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
-            }
+            FullscreenCaptionOverlay(
+                scrubPreviewState = scrubPreviewState,
+                previewCaptionProvider = latestPreviewCaption,
+                caption = caption,
+                secondaryCaption = secondaryCaption,
+                subtitleSize = subtitleSize,
+            )
             WhispFadeVisibility(
                 visible = !locked && (controls || !state.playing),
                 enterMs = 140,
@@ -661,7 +664,7 @@ internal fun FullScreenVideo(
                         .padding(top = 6.dp, bottom = 10.dp),
                 ) {
                     timeline(
-                        { preview -> scrubPreviewMs = preview },
+                        { preview -> scrubPreviewState.value = preview },
                         { isScrubbing ->
                             scrubbing = isScrubbing
                             interaction++
@@ -800,6 +803,96 @@ internal fun FullScreenVideo(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenGestureHud(
+    hudState: State<FullscreenHudData?>,
+    modifier: Modifier = Modifier,
+) {
+    val hud = hudState.value
+    WhispFadeVisibility(
+        visible = hud != null,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        enterMs = 100,
+        exitMs = 150,
+    ) {
+        val scrimBg = MaterialTheme.colorScheme.background
+        Column(
+            Modifier.widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(scrimBg.copy(alpha = 0.80f))
+                .border(0.5.dp, Rose.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                hud?.text.orEmpty(),
+                style = MaterialTheme.typography.titleMedium.tnum,
+                color = Cream,
+                fontWeight = FontWeight.SemiBold,
+            )
+            hud?.subText
+                ?.takeIf { it.isNotBlank() }
+                ?.let { sub ->
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Cream.copy(alpha = 0.82f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenCaptionOverlay(
+    scrubPreviewState: State<Long?>,
+    previewCaptionProvider: ((Long) -> String?)?,
+    caption: String,
+    secondaryCaption: String?,
+    subtitleSize: Int,
+) {
+    val scrubPreviewMs = scrubPreviewState.value
+    val effectiveCaption =
+        scrubPreviewMs?.let { previewCaptionProvider?.invoke(it) }?.takeIf { it.isNotBlank() }
+            ?: caption
+    val effectiveSecondary = if (scrubPreviewMs != null) null else secondaryCaption
+    if (effectiveCaption.isNotBlank()) {
+        Column(
+            Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.66f))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                effectiveCaption,
+                color = Cream,
+                fontSize = subtitleSize.sp,
+                lineHeight = (subtitleSize + 8).sp,
+                textAlign = TextAlign.Center,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!effectiveSecondary.isNullOrBlank()) {
+                Text(
+                    effectiveSecondary,
+                    color = Cream.copy(alpha = 0.78f),
+                    fontSize = (subtitleSize - 3).coerceAtLeast(13).sp,
+                    lineHeight = (subtitleSize + 3).sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
     }

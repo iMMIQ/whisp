@@ -32,7 +32,7 @@ object ExternalIntentParser {
     const val ACTION_START_SLEEP_TIMER = "app.whisp.START_SLEEP_TIMER"
     const val EXTRA_MINUTES = "minutes"
 
-    private val workCodeRegex = Regex("(?i)\\b((?:RJ|VJ|BJ)[0-9]{6,8})\\b")
+    private val workCodeRegex = Regex("(?i)(?<![A-Za-z0-9])((?:RJ|VJ|BJ)[0-9]{6,8})(?![A-Za-z0-9])")
 
     fun parse(intent: Intent?): ExternalLaunchAction? {
         if (intent == null) return null

@@ -25,9 +25,14 @@ spotless {
             ".gitignore",
             ".gitattributes",
             ".editorconfig",
+            ".clang-format",
+            ".github/workflows/*.yml",
             "*.properties",
             "app/*.pro",
+            "app/compose-stability.conf",
+            "app/src/main/baseline-prof.txt",
             "core/*/*.pro",
+            "core/native/src/main/cpp/CMakeLists.txt",
             "gradle/*.toml",
         )
         trimTrailingWhitespace()
@@ -106,7 +111,7 @@ tasks.register<Exec>("nativeHostTestBuild") {
         hostNativeBuildDir.map { it.file("smb_bridge_test") },
         hostNativeBuildDir.map { it.file("dsp_bridge_test") },
     )
-    commandLine("cmake", "--build", hostNativeBuildDir.get().asFile.absolutePath)
+    commandLine("cmake", "--build", hostNativeBuildDir.get().asFile.absolutePath, "--parallel")
 }
 
 tasks.register<Exec>("nativeHostTest") {

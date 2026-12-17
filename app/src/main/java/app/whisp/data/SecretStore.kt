@@ -12,13 +12,16 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import okio.ByteString.Companion.encodeUtf8
 
 class SecretStoreException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 open class SecretStore {
+    private data class CachedSecret(val ciphertextHash: String, val plaintext: String)
+
     private val alias = "whisp-source-credentials"
     @Volatile private var cachedKey: SecretKey? = null
-    private val cache = lruMap<String, String>(32)
+    private val cache = lruMap<String, CachedSecret>(32)
 
     @Synchronized
     private fun key(forceReload: Boolean = false): SecretKey {
@@ -41,6 +44,7 @@ open class SecretStore {
                             alias,
                             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
                         )
+                        .setKeySize(256)
                         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                         .build(),
@@ -78,7 +82,9 @@ open class SecretStore {
                 Cipher.getInstance("AES/GCM/NoPadding").apply {
                     init(Cipher.ENCRYPT_MODE, secretKey)
                 }
-            val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            val iv = cipher.iv
+            require(iv.size == 12) { "Unexpected GCM IV length: ${iv.size}" }
+            val bytes = iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
             Base64.encodeToString(bytes, Base64.NO_WRAP)
         }
     }
@@ -106,14 +112,31 @@ open class SecretStore {
         }
     }
 
-    /** Key carries the ciphertext so password rotations never return stale entries. */
-    fun decryptCached(source: SourceEntity): String =
+    /**
+     * Caches decrypted secrets per source ID keyed by ciphertext SHA-256 so rotations overwrite in
+     * place without holding the cache monitor across slow Keystore IPC.
+     */
+    fun decryptCached(source: SourceEntity): String {
+        if (source.secret.isEmpty()) return ""
+        val hash = source.secret.encodeUtf8().sha256().hex()
         synchronized(cache) {
-            cache.getOrPut("${source.id}|${source.secret}") { decrypt(source.secret) }
+            cache[source.id]
+                ?.takeIf { it.ciphertextHash == hash }
+                ?.let {
+                    return it.plaintext
+                }
         }
+        val plaintext = decrypt(source.secret)
+        synchronized(cache) { cache[source.id] = CachedSecret(hash, plaintext) }
+        return plaintext
+    }
 
     fun evict(sourceId: String) {
-        val prefix = "$sourceId|"
-        synchronized(cache) { cache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(cache) { cache.remove(sourceId) }
+    }
+
+    /** Clears all decrypted credentials from heap (e.g. when App Lock engages). */
+    fun clearCache() {
+        synchronized(cache) { cache.clear() }
     }
 }

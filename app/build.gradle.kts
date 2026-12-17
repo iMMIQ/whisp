@@ -46,6 +46,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (!splitApks) ndk { abiFilters += buildAbis }
     }
+    androidResources { localeFilters += listOf("zh", "zh-rCN", "en") }
     splits {
         abi {
             isEnable = splitApks
@@ -137,8 +138,14 @@ android {
     }
 }
 
+val enableComposeReports = providers.gradleProperty("composeCompilerReports").isPresent
+
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+    if (enableComposeReports) {
+        reportsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+        metricsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+    }
 }
 
 // Resolve Robolectric's pre-instrumented SDK jar via Gradle instead of MavenArtifactFetcher at
@@ -164,9 +171,14 @@ class RobolectricOfflineSdkArgumentProvider(
 // so spread them across forks instead of Gradle's single-fork default.
 val liveSmbTests = providers.environmentVariable("WHISP_SMB_TEST_CONFIG").isPresent
 val stressSeeds = providers.systemProperty("whisp.stressSeeds")
+val testMaxForks =
+    providers
+        .gradleProperty("testMaxForks")
+        .map { it.toInt().coerceIn(1, 8) }
+        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4))
 
 tasks.withType<Test>().configureEach {
-    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 8)
+    maxParallelForks = testMaxForks
     maxHeapSize = "2g"
     jvmArgumentProviders.add(RobolectricOfflineSdkArgumentProvider(robolectricSdk))
     stressSeeds.orNull?.let { systemProperty("whisp.stressSeeds", it) }

@@ -116,6 +116,7 @@ internal fun PlayerSheetsHost(
             shuffleEnabled = state.shuffleEnabled,
             onToggleShuffle = playback::toggleShuffle,
             onMoveTrack = playback::moveQueuedTrack,
+            onRemoveTrack = playback::removeQueuedTrack,
             onSelect = playback::selectQueuedTrack,
             onDismiss = { sheets.queue = false },
             detail = detail,
@@ -276,7 +277,11 @@ internal fun PlayerSheetsHost(
             onDismiss = { sheets.subtitlePicker = false },
         )
     }
-    if (sheets.subtitleSearch && (displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty())) {
+    val hasWorkSubtitles = hasAnySubtitles || detail.attachments.any { it.kind == "subtitle" }
+    if (
+        sheets.subtitleSearch &&
+            (displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty() || hasWorkSubtitles)
+    ) {
         SubtitleSearchSheet(
             cues = displayCues,
             offsetMs = trackOffsetMs,
@@ -306,6 +311,7 @@ internal fun PlayerSheetsHost(
             audioOutputLabel = audioOutputLabel,
             bedsideDimMode = settings.bedsideDimMode,
             hasSubtitles = hasAnySubtitles,
+            hasWorkSubtitles = hasWorkSubtitles,
             onSpeedChange = playback::setPlaybackSpeed,
             onToggleBedsideDim = {
                 onUpdateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }

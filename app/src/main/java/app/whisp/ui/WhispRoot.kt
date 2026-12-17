@@ -54,8 +54,13 @@ fun WhispRoot(
 ) {
     val context = LocalContext.current
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    val effectiveReduceMotion =
-        settings.reduceMotion || remember(context) { systemPrefersReducedMotion(context) }
+    var systemReducedMotion by
+        remember(context) { mutableStateOf(systemPrefersReducedMotion(context)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(context) {
+        systemReducedMotion = systemPrefersReducedMotion(context)
+        onPauseOrDispose {}
+    }
+    val effectiveReduceMotion = settings.reduceMotion || systemReducedMotion
     WhispTheme(reduceMotion = effectiveReduceMotion, amoledBlack = settings.amoledBlack) {
         val bg = MaterialTheme.colorScheme.background
         val sources by graph.library.sourceList.collectAsStateWithLifecycle()
@@ -101,7 +106,9 @@ fun WhispRoot(
         val showMini = !isPlayerRoute && current != null && currentTrack != null
         val containerWidthDp =
             with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-        val useNavRail = containerWidthDp >= 720.dp && showBottomNav
+        // Use standard Material 3 Medium breakpoint (600dp) and keep the NavRail persistent across
+        // child destinations (except fullscreen Player) to avoid layout jumps on push/pop.
+        val useNavRail = containerWidthDp >= 600.dp && !isPlayerRoute
         val showBottomNavBar = showBottomNav && !useNavRail
         val showAnyBottom = showMini || showBottomNavBar
 
@@ -120,8 +127,15 @@ fun WhispRoot(
                     Row(Modifier.fillMaxSize().background(bg)) {
                         AnimatedVisibility(
                             visible = useNavRail,
-                            enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
-                            exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
+                            enter =
+                                if (effectiveReduceMotion)
+                                    androidx.compose.animation.EnterTransition.None
+                                else expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
+                            exit =
+                                if (effectiveReduceMotion)
+                                    androidx.compose.animation.ExitTransition.None
+                                else
+                                    shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
                         ) {
                             WhispNavRail(
                                 activeTabIndex = navigator.activeTabIndex,
@@ -174,17 +188,15 @@ fun WhispRoot(
                                             AnimatedVisibility(
                                                 visible = showBottomNavBar,
                                                 enter =
-                                                    fadeIn(
-                                                        tween(
-                                                            if (effectiveReduceMotion) 0 else 160,
-                                                        ),
-                                                    ) + expandVertically(),
+                                                    if (effectiveReduceMotion) {
+                                                        androidx.compose.animation.EnterTransition
+                                                            .None
+                                                    } else fadeIn(tween(160)) + expandVertically(),
                                                 exit =
-                                                    fadeOut(
-                                                        tween(
-                                                            if (effectiveReduceMotion) 0 else 120,
-                                                        ),
-                                                    ) + shrinkVertically(),
+                                                    if (effectiveReduceMotion) {
+                                                        androidx.compose.animation.ExitTransition
+                                                            .None
+                                                    } else fadeOut(tween(120)) + shrinkVertically(),
                                             ) {
                                                 Column(
                                                     Modifier.fillMaxWidth(),
@@ -239,9 +251,20 @@ fun WhispRoot(
                                                         Modifier.padding(bottom = bottom)
                                                     else -> Modifier.navigationBarsPadding()
                                                 }
+                                            val cutoutModifier =
+                                                if (
+                                                    destination !is WhispRoute.Player && !useNavRail
+                                                ) {
+                                                    Modifier.windowInsetsPadding(
+                                                        WindowInsets.displayCutout.only(
+                                                            WindowInsetsSides.Horizontal,
+                                                        ),
+                                                    )
+                                                } else Modifier
                                             Box(
                                                 Modifier.fillMaxSize()
                                                     .background(bg)
+                                                    .then(cutoutModifier)
                                                     .then(bottomModifier),
                                             ) {
                                                 content()

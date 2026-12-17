@@ -110,6 +110,7 @@ internal fun PlayerQueueSheet(
     shuffleEnabled: Boolean = false,
     onToggleShuffle: (() -> Unit)? = null,
     onMoveTrack: ((String, Int) -> Unit)? = null,
+    onRemoveTrack: ((String) -> Unit)? = null,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
     detail: WorkDetails? = null,
@@ -233,6 +234,16 @@ internal fun PlayerQueueSheet(
                             haptic = HapticKind.Tick,
                         ) {
                             onMoveTrack(item.id, 1)
+                        }
+                        if (onRemoveTrack != null && queueTracks.size > 1) {
+                            IconAction(
+                                WhispIcons.Outlined.Close,
+                                "从队列移除",
+                                Muted,
+                                haptic = HapticKind.Tick,
+                            ) {
+                                onRemoveTrack(item.id)
+                            }
                         }
                     }
                 }
@@ -478,8 +489,29 @@ internal fun SleepTimerDialog(
     onDismiss: () -> Unit,
 ) {
     val remainingMin = rememberRemainingTimerMinutes(timerEnd)
-    val hasActiveTimer = remainingMin > 0 || stopAfterTrack
+    var remainingMsNow by
+        remember(timerEnd) {
+            mutableLongStateOf(
+                if (timerEnd > 0L)
+                    (timerEnd - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                else 0L,
+            )
+        }
+    LaunchedEffect(timerEnd) {
+        if (timerEnd <= 0L) {
+            remainingMsNow = 0L
+            return@LaunchedEffect
+        }
+        while (true) {
+            val left = (timerEnd - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            remainingMsNow = left
+            if (left <= 0L) break
+            kotlinx.coroutines.delay(if (left <= 65_000L) 1_000L else 15_000L)
+        }
+    }
+    val hasActiveTimer = remainingMin > 0 || remainingMsNow > 0L || stopAfterTrack
     var submitted by remember { mutableStateOf(false) }
+    var customMinutesText by remember { mutableStateOf("") }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
             Modifier.fillMaxWidth()
@@ -495,9 +527,12 @@ internal fun SleepTimerDialog(
                     color = Cream,
                     modifier = Modifier.weight(1f),
                 )
-                if (remainingMin > 0) {
+                if (remainingMsNow > 0L) {
+                    val label =
+                        if (remainingMsNow < 60_000L) "剩余 ${clock(remainingMsNow)}"
+                        else "剩余约 $remainingMin 分钟"
                     Text(
-                        "剩余约 $remainingMin 分钟",
+                        label,
                         style = MaterialTheme.typography.labelLarge.tnum,
                         color = Rose,
                     )
@@ -536,6 +571,37 @@ internal fun SleepTimerDialog(
                             Text("$minutes 分钟", style = MaterialTheme.typography.titleSmall.tnum)
                         }
                     }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val parsedCustom = customMinutesText.trim().toIntOrNull()?.takeIf { it in 1..180 }
+                OutlinedTextField(
+                    value = customMinutesText,
+                    onValueChange = { raw ->
+                        customMinutesText = raw.filter(Char::isDigit).take(3)
+                    },
+                    label = { Text("自定义时长（1–180 分钟）") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                )
+                FilledTonalButton(
+                    enabled = parsedCustom != null,
+                    onClick = {
+                        parsedCustom?.let { mins ->
+                            onSelectMinutes(mins)
+                            haptics.confirm()
+                            dismiss()
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("设定")
                 }
             }
             WhispCardRow(
@@ -697,6 +763,7 @@ internal fun PlayerMoreSheet(
     audioOutputLabel: String = "切换蓝牙耳机或系统输出设备",
     bedsideDimMode: Boolean = false,
     hasSubtitles: Boolean,
+    hasWorkSubtitles: Boolean = hasSubtitles,
     onSpeedChange: (Float) -> Unit,
     onToggleBedsideDim: () -> Unit,
     onOpenDetail: () -> Unit,
@@ -730,8 +797,15 @@ internal fun PlayerMoreSheet(
             }
             Spacer(Modifier.height(4.dp))
             actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", onOpenDetail)
+            if (hasWorkSubtitles) {
+                actionRow(
+                    WhispIcons.Outlined.Search,
+                    "搜索台词",
+                    "按关键词检索当前曲目或整部作品字幕",
+                    onSubtitleSearch,
+                )
+            }
             if (hasSubtitles) {
-                actionRow(WhispIcons.Outlined.Search, "搜索台词", "按关键词定位当前曲目字幕", onSubtitleSearch)
                 actionRow(
                     WhispIcons.Outlined.Subtitles,
                     "字幕微调",

@@ -219,7 +219,8 @@ internal fun DetailHeader(
                         IconAction(
                             if (detail.work.favorite) WhispIcons.Filled.Favorite
                             else WhispIcons.Outlined.FavoriteBorder,
-                            stringResource(R.string.action_favorite),
+                            if (detail.work.favorite) "取消收藏"
+                            else stringResource(R.string.action_favorite),
                             if (detail.work.favorite) Rose else Cream,
                             enabled = true,
                             feedback = true,
@@ -232,7 +233,12 @@ internal fun DetailHeader(
                                     downloadPaused -> WhispIcons.Outlined.PauseCircleOutline
                                     else -> WhispIcons.Outlined.Download
                                 },
-                                stringResource(R.string.action_download),
+                                when {
+                                    offline -> "已离线，管理下载"
+                                    downloading -> "正在下载，点击管理"
+                                    downloadPaused -> "下载已暂停，点击继续"
+                                    else -> stringResource(R.string.action_download)
+                                },
                                 if (offline || downloading || downloadPaused) Rose else Cream,
                                 haptic = HapticKind.Tick,
                                 action = onDownloadClick,

@@ -82,12 +82,17 @@ class LibrarySync(
                 SourceKind.ASMRONE -> {
                     sourceLocks.withLock(id) {
                         val workIds = library.dao.sourceWorkIds(source.id)
+                        val worksById =
+                            chunkedQuery(workIds) { library.dao.worksByIds(it) }
+                                .associateBy {
+                                    it.id
+                                }
                         var failed = 0
                         var lastFailure: Exception? = null
                         for (workId in workIds) {
                             currentCoroutineContext().ensureActive()
                             val asmrId =
-                                library.dao.work(workId)?.rj?.removePrefix("RJ")?.toLongOrNull()
+                                worksById[workId]?.rj?.removePrefix("RJ")?.toLongOrNull()
                                     ?: continue
                             try {
                                 importAsmrWork(source.id, asmrId, existingOnly = true)

@@ -217,6 +217,7 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                     detail: android.webkit.RenderProcessGoneDetail,
                                                 ): Boolean {
                                                     if (browser === view) browser = null
+                                                    view.tag = "destroyed"
                                                     (view.parent as? ViewGroup)?.removeView(view)
                                                     runCatching { view.destroy() }
                                                     this@DlsiteLoginActivity.error =
@@ -287,11 +288,14 @@ class DlsiteLoginActivity : ComponentActivity() {
                                 },
                                 onRelease = { view ->
                                     if (browser === view) browser = null
-                                    (view.parent as? ViewGroup)?.removeView(view)
-                                    view.stopLoading()
-                                    view.clearHistory()
-                                    view.clearCache(true)
-                                    view.destroy()
+                                    if (view.tag != "destroyed") {
+                                        view.tag = "destroyed"
+                                        (view.parent as? ViewGroup)?.removeView(view)
+                                        runCatching { view.stopLoading() }
+                                        runCatching { view.clearHistory() }
+                                        runCatching { view.clearCache(true) }
+                                        runCatching { view.destroy() }
+                                    }
                                 },
                             )
                     }

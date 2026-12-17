@@ -214,10 +214,16 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
     private val poolLock = Any()
     private val idlePools = mutableMapOf<K, ArrayDeque<IdleSlot<S>>>()
     private val generations = mutableMapOf<String, Long>()
-    private val cleaner by lazy {
+    private val cleanerLazy = lazy {
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, threadName).apply { isDaemon = true }
         }
+    }
+    private val cleaner by cleanerLazy
+
+    fun shutdown() {
+        closeIdle()
+        if (cleanerLazy.isInitialized()) cleaner.shutdownNow()
     }
 
     private fun borrow(key: K, connect: () -> S): Triple<S, Long, Boolean> {
@@ -414,8 +420,15 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 try {
                     return activeReader.read(buffer, offset, bufferOffset, count)
                 } catch (firstError: Exception) {
-                    if (closed || Thread.currentThread().isInterrupted) {
-                        synchronized(handleLock) { broken = true }
+                    if (
+                        firstError !is IOException ||
+                            firstError is InterruptedIOException ||
+                            closed ||
+                            Thread.currentThread().isInterrupted
+                    ) {
+                        if (firstError is IOException) {
+                            synchronized(handleLock) { broken = true }
+                        }
                         throw firstError
                     }
                     val (oldSession, oldReader) =
@@ -449,27 +462,35 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                         runCatching { freshSession.close() }
                         throw IOException("$protocol：文件已改变，请重新扫描")
                     }
-                    val installed =
+                    val retryReader: RemoteReadHandle? =
                         synchronized(handleLock) {
-                            if (closed) {
-                                false
-                            } else {
-                                currentSession = freshSession
-                                currentGeneration = freshGen
-                                currentReader = freshReader
-                                broken = false
-                                true
+                            when {
+                                closed -> null
+                                currentSession === oldSession -> {
+                                    currentSession = freshSession
+                                    currentGeneration = freshGen
+                                    currentReader = freshReader
+                                    broken = false
+                                    freshReader
+                                }
+                                else -> currentReader
                             }
                         }
-                    if (!installed) {
+                    if (retryReader == null) {
                         runCatching { freshReader.close() }
                         runCatching { freshSession.close() }
                         throw firstError
                     }
+                    if (retryReader !== freshReader) {
+                        runCatching { freshReader.close() }
+                        runCatching { freshSession.close() }
+                    }
                     return try {
-                        freshReader.read(buffer, offset, bufferOffset, count)
+                        retryReader.read(buffer, offset, bufferOffset, count)
                     } catch (retryError: Exception) {
-                        synchronized(handleLock) { broken = true }
+                        if (retryError is IOException) {
+                            synchronized(handleLock) { broken = true }
+                        }
                         throw retryError
                     }
                 } finally {

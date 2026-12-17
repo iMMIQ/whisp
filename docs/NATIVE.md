@@ -42,9 +42,16 @@ Android 原生部分拆分为 5 个独立共享库，所有支持的 64 位 ABI 
 
 ### 使用配套源码离线重建
 
-每个 Release 附带的源码归档包会将固定版本的完整源码分别放置在 `third_party/libnfs/` 与 `third_party/libsmb2/`。离线环境可通过 CMake 参数指向对应目录离线重建全部原生库：
+每个 Release 附带的源码归档包（可由 `python3 tools/package-release-source.py --version <ver> --output-dir <dir>` 生成）会将固定版本的完整源码分别放置在 `third_party/libnfs/` 与 `third_party/libsmb2/`。`:core:native` 的 Gradle 配置会自动检测仓库根目录下的这两个目录（或通过 `-PlibnfsSourceDir` / `-Plibsmb2SourceDir` 显式指定）并传递给 CMake `FetchContent`，可直接离线重建完整 Android APK：
 
 ```sh
+# 自动检测 third_party/libnfs 与 third_party/libsmb2 离线构建 Android Release APK
+./gradlew --offline -PsplitApks :app:assembleRelease
+
+# 或通过 Gradle 属性显式指定本地解压路径
+./gradlew --offline -PlibnfsSourceDir=/path/to/libnfs -Plibsmb2SourceDir=/path/to/libsmb2 :app:assembleRelease
+
+# 也可直接调用 CMake 进行独立构建
 cmake -S core/native/src/main/cpp -B build/native-offline \
   -DFETCHCONTENT_SOURCE_DIR_LIBNFS="$PWD/third_party/libnfs" \
   -DFETCHCONTENT_SOURCE_DIR_LIBSMB2="$PWD/third_party/libsmb2"

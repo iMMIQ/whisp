@@ -24,6 +24,10 @@ RULES = {
 }
 PROPERTIES_PASSWORD = re.compile(r"^\s*(?:storePassword|keyPassword)\s*[=:]\s*\S+")
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+IPV6_PRIVATE = re.compile(
+    r"(?<![0-9A-Fa-f:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]{2,}(?![0-9A-Fa-f:])",
+    re.I,
+)
 ALLOWED_TEST_IPS = {"10.0.2.2", "127.0.0.1"}
 BLOCKED_SUFFIXES = {
     ".p12",
@@ -131,6 +135,13 @@ def inspect(name, data, origin):
                 or (first == 192 and second == 168)
             ) and value not in ALLOWED_TEST_IPS:
                 findings.append((number, "private network address"))
+        for match in IPV6_PRIVATE.finditer(line):
+            try:
+                v6 = ipaddress.IPv6Address(match.group())
+            except ipaddress.AddressValueError:
+                continue
+            if v6.is_private or v6.is_link_local:
+                findings.append((number, "private IPv6 address"))
     return [f"{origin}:{name}:{line}: {label}" for line, label in findings]
 
 
@@ -156,8 +167,8 @@ def main():
         metadata, raw = record.split(b"\t", 1)
         mode, blob, stage = metadata.split()
         name = raw.decode()
-        if stage != b"0" or mode == b"120000":
-            findings.append(f"staged:{name}:0: unresolved or linked file")
+        if stage != b"0" or mode in (b"120000", b"160000"):
+            findings.append(f"staged:{name}:0: unresolved, symlink, or gitlink entry")
         else:
             findings.extend(
                 inspect(name, git("cat-file", "blob", blob.decode()), "staged")

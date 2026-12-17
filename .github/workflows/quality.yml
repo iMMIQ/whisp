@@ -11,13 +11,18 @@ permissions:
 
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      ANDROID_COMPILE_SDK: '37.0'
+      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_NDK: '30.0.16248370'
+      ANDROID_CMAKE: '3.31.6'
+      BLACK_VERSION: '26.10.1'
       CCACHE_DIR: ${{ github.workspace }}/.gradle/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_COMPILERCHECK: content
@@ -39,19 +44,35 @@ jobs:
         uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: native-${{ runner.os }}-ndk30.0.16248370-cmake3.31.6-v3-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts') }}
-          restore-keys: native-${{ runner.os }}-ndk30.0.16248370-cmake3.31.6-v3-
+          key: native-${{ runner.os }}-ndk${{ env.ANDROID_NDK }}-cmake${{ env.ANDROID_CMAKE }}-v3-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts') }}
+          restore-keys: native-${{ runner.os }}-ndk${{ env.ANDROID_NDK }}-cmake${{ env.ANDROID_CMAKE }}-v3-
       - name: Set up tools
         run: |
-          python3 -m pip install black==26.10.1
+          python3 -m pip install "black==${BLACK_VERSION}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-format-19 ccache cmake g++
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;30.0.16248370" "cmake;3.31.6"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK}" \
+            "cmake;${ANDROID_CMAKE}"
       - name: Check and build
         run: |
           ./gradlew -Pccache -Pabis=x86_64 qualityCheck :app:assembleDebugAndroidTest :benchmark:assembleBenchmark
           ./gradlew -Pccache -Pabis=x86_64 -PsmokeTest :app:assembleSmoke :app:assembleSmokeAndroidTest
           ./gradlew -Pccache -PsplitApks :app:assembleRelease
+      - name: Upload test and lint reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-failure-reports
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            **/build/reports/tests/**
+            **/build/test-results/**/*.xml
+            **/build/reports/lint-results*.html
+            **/build/reports/lint-results*.txt
       - name: Native cache statistics
         if: always()
         run: ccache --show-stats

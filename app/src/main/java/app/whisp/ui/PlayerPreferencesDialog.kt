@@ -131,47 +131,50 @@ internal fun SubtitleOffsetStepper(
     label: String = "本曲字幕偏移",
 ) {
     val haptics = rememberWhispHaptics()
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = Muted)
-            Text(
-                "$offsetMs ms",
-                style = MaterialTheme.typography.bodySmall.tnum,
-                color = if (offsetMs != 0L) Rose else Muted,
-            )
-        }
-        OutlinedButton(
-            onClick = {
-                haptics.tick()
-                onChange(offsetMs - 250L)
-            },
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("−250", style = MaterialTheme.typography.labelMedium.tnum)
-        }
-        if (offsetMs != 0L) {
-            TextButton(
-                onClick = {
-                    haptics.tick()
-                    onChange(0L)
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-            ) {
-                Text("归零")
+            Text(label, style = MaterialTheme.typography.labelLarge, color = Muted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (offsetMs > 0L) "+${offsetMs} ms" else "$offsetMs ms",
+                    style = MaterialTheme.typography.labelLarge.tnum,
+                    color = if (offsetMs != 0L) Rose else Muted,
+                )
+                if (offsetMs != 0L) {
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            onChange(0L)
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("归零")
+                    }
+                }
             }
         }
-        OutlinedButton(
-            onClick = {
-                haptics.tick()
-                onChange(offsetMs + 250L)
-            },
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("+250", style = MaterialTheme.typography.labelMedium.tnum)
+            listOf(-1000L to "−1s", -250L to "−250", 250L to "+250", 1000L to "+1s").forEach {
+                (delta, text) ->
+                OutlinedButton(
+                    onClick = {
+                        haptics.tick()
+                        onChange(offsetMs + delta)
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                ) {
+                    Text(text, style = MaterialTheme.typography.labelMedium.tnum, maxLines = 1)
+                }
+            }
         }
     }
 }

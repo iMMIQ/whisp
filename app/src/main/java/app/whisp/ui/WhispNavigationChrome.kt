@@ -87,7 +87,7 @@ internal fun WhispNavRail(activeTabIndex: Int, onSelect: (Int) -> Unit) {
                     icon = {
                         Icon(
                             if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
+                            contentDescription = null,
                         )
                     },
                     label = { Text(tab.label) },
@@ -144,7 +144,6 @@ internal fun WhispBottomNav(activeTabIndex: Int, onSelect: (Int) -> Unit) {
                             onSelect(index)
                         },
                     )
-                    .semantics { contentDescription = tab.label }
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -166,6 +165,8 @@ internal fun WhispBottomNav(activeTabIndex: Int, onSelect: (Int) -> Unit) {
                     tab.label,
                     color = tint,
                     fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }

@@ -479,15 +479,22 @@ private fun OfflineWorkRow(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            if (!uiState.complete) {
+                IconAction(
+                    WhispIcons.Outlined.Refresh,
+                    "重试下载",
+                    Muted,
+                    haptic = HapticKind.Tick,
+                    action = onRetry,
+                )
+            }
             IconAction(
-                if (uiState.complete) WhispIcons.Outlined.DeleteOutline
-                else WhispIcons.Outlined.Refresh,
-                if (uiState.complete) "移除离线副本" else "重试下载",
+                WhispIcons.Outlined.DeleteOutline,
+                if (uiState.complete) "移除离线副本" else "取消并移除下载",
                 Muted,
                 haptic = HapticKind.Tick,
-            ) {
-                if (uiState.complete) onRemove() else onRetry()
-            }
+                action = onRemove,
+            )
         }
         if (!uiState.complete) {
             LinearProgressIndicator(

@@ -29,6 +29,8 @@ struct NfsOps {
             message = "NFS：协议或目录配置无效";
         else if (code == -EFBIG)
             message = "NFS：目录文件过多，请选择 ASMR 子目录";
+        else if (code == -EOVERFLOW)
+            message = "NFS：文件体积过大，超出支持范围";
         else if (code == -EISDIR)
             message = "NFS：所选资源不是普通文件";
         whisp_fs::throw_io(env, message);

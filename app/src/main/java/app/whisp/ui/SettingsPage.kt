@@ -20,6 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,12 +58,22 @@ internal fun SettingsPage(
 ) {
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val audioOutput by graph.audioDevices.output.collectAsStateWithLifecycle()
+    val savedDeviceProfiles by graph.settings.deviceAudioProfiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
     val listState = rememberLazyListState()
     val usage by rememberStorageUsage(graph)
     var backupBusy by remember { mutableStateOf(false) }
+    var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var canScheduleExactAlarm by remember {
+        mutableStateOf(app.whisp.playback.SleepTimerController.canScheduleExactAlarms(context))
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(context) {
+        canScheduleExactAlarm =
+            app.whisp.playback.SleepTimerController.canScheduleExactAlarms(context)
+        onPauseOrDispose {}
+    }
 
     fun updateSettings(transform: (Settings) -> Settings) {
         scope.launch { graph.settings.update(transform) }
@@ -84,13 +96,15 @@ internal fun SettingsPage(
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             runBackupOp("导出备份失败") {
-                val encoded =
-                    LibraryBackup.encode(
-                        LibraryBackup.exportSnapshot(graph.library, graph.settings),
-                    )
+                val snapshot = LibraryBackup.exportSnapshot(graph.library, graph.settings)
+                val bytes =
+                    withContext(Dispatchers.Default) {
+                        LibraryBackup.encode(snapshot).toByteArray(Charsets.UTF_8)
+                    }
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use {
-                        it.write(encoded.toByteArray(Charsets.UTF_8))
+                    context.contentResolver.openOutputStream(uri, "wt")?.use {
+                        it.write(bytes)
+                        it.flush()
                     } ?: error("无法写入目标文件")
                 }
                 "本地备份已导出（不含账号凭据）"
@@ -103,12 +117,14 @@ internal fun SettingsPage(
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             runBackupOp("配置自动备份失败") {
-                runCatching {
+                try {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
                             Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                     )
+                } catch (_: SecurityException) {
+                    error("所选位置不支持持久化读写权限，请改选系统本地存储或兼容文档提供方")
                 }
                 val targetStr = uri.toString()
                 graph.settings.update { it.copy(autoBackupUri = targetStr) }
@@ -121,22 +137,38 @@ internal fun SettingsPage(
     val importBackup =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            runBackupOp("恢复备份失败") {
-                val raw =
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use {
-                            boundedRead(it, LibraryBackup.MAX_BACKUP_BYTES).toString(Charsets.UTF_8)
-                        } ?: error("无法读取备份文件")
-                    }
-                val summary =
-                    LibraryBackup.importSnapshot(
-                        LibraryBackup.decode(raw),
-                        graph.library,
-                        graph.settings,
-                    )
-                "已恢复设置、${summary.restoredProgress} 条进度与 ${summary.restoredBookmarks} 条书签"
-            }
+            pendingRestoreUri = uri
         }
+
+    pendingRestoreUri?.let { uri ->
+        WhispConfirmDialog(
+            title = "确认恢复备份",
+            message = "恢复将合并并覆盖当前设置、播放进度、书签与歌单（不会关闭已开启的应用锁）。是否继续？",
+            confirmLabel = "恢复备份",
+            destructive = true,
+            onConfirm = {
+                pendingRestoreUri = null
+                runBackupOp("恢复备份失败") {
+                    val raw =
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use {
+                                boundedRead(it, LibraryBackup.MAX_BACKUP_BYTES)
+                                    .toString(Charsets.UTF_8)
+                            } ?: error("无法读取备份文件")
+                        }
+                    val snapshot = withContext(Dispatchers.Default) { LibraryBackup.decode(raw) }
+                    val summary =
+                        LibraryBackup.importSnapshot(
+                            snapshot,
+                            graph.library,
+                            graph.settings,
+                        )
+                    "已恢复设置、${summary.restoredProgress} 条进度与 ${summary.restoredBookmarks} 条书签"
+                }
+            },
+            onDismiss = { pendingRestoreUri = null },
+        )
+    }
 
     LaunchedEffect(reselectTick) {
         if (reselectTick > 0) listState.animateScrollToItem(0)
@@ -160,7 +192,10 @@ internal fun SettingsPage(
                 stringResource(R.string.title_settings),
                 style = MaterialTheme.typography.headlineLarge,
                 color = Cream,
-                modifier = Modifier.weight(1f),
+                modifier =
+                    Modifier.weight(1f).semantics {
+                        heading()
+                    },
             )
         }
         LazyColumn(
@@ -214,6 +249,55 @@ internal fun SettingsPage(
                         speakerOutputLabel = audioOutput.label,
                         onUpdateSettings = ::updateSettings,
                     )
+                    if (
+                        settings.hasDspEffects ||
+                            settings.volumeGain < 0.99f ||
+                            savedDeviceProfiles.isNotEmpty()
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (settings.hasDspEffects || settings.volumeGain < 0.99f) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        updateSettings {
+                                            it.copy(
+                                                swapChannels = false,
+                                                monoAudio = false,
+                                                nightDynamics = false,
+                                                nightDynamicsStrength = 2,
+                                                stereoBalance = 0f,
+                                                highPassFilter = false,
+                                                volumeGain = 1f,
+                                            )
+                                        }
+                                        graph.messages.tryEmit("已恢复默认音效设置")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("恢复默认音效")
+                                }
+                            }
+                            if (savedDeviceProfiles.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        scope.launch {
+                                            graph.settings.clearDeviceAudioProfiles()
+                                            graph.messages.tryEmit(
+                                                "已清空 ${savedDeviceProfiles.size} 组耳机听感记忆",
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    Text("清空耳机记忆（${savedDeviceProfiles.size}）")
+                                }
+                            }
+                        }
+                    }
                     WhispToggleRow(
                         label = "摇一摇延长助眠定时",
                         subtitle = "仅在助眠定时期间启用传感器，轻晃手机延长 15 分钟",
@@ -221,10 +305,7 @@ internal fun SettingsPage(
                         tag = "settings-shake-timer",
                         onCheckedChange = { v -> updateSettings { it.copy(shakeExtendTimer = v) } },
                     )
-                    if (
-                        android.os.Build.VERSION.SDK_INT >= 31 &&
-                            !app.whisp.playback.SleepTimerController.canScheduleExactAlarms(context)
-                    ) {
+                    if (android.os.Build.VERSION.SDK_INT >= 31 && !canScheduleExactAlarm) {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -363,6 +444,24 @@ internal fun SettingsPage(
                             updateSettings { it.copy(wifiOnlyDownloads = v) }
                         },
                     )
+                    if (backupBusy) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Rose,
+                            )
+                            Text(
+                                "正在处理备份数据…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Rose,
+                            )
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -402,17 +501,24 @@ internal fun SettingsPage(
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     val autoEnabled = settings.autoBackupUri.isNotBlank()
+                    val currentLocale =
+                        androidx.compose.ui.platform.LocalLocale.current.platformLocale
                     val lastSyncLabel =
-                        remember(settings.lastAutoBackupAt) {
-                            if (settings.lastAutoBackupAt > 0L)
-                                SimpleDateFormat("MM-dd HH:mm", Locale.US)
+                        remember(settings.lastAutoBackupAt, currentLocale) {
+                            if (settings.lastAutoBackupAt > 0L) {
+                                val pattern =
+                                    android.text.format.DateFormat.getBestDateTimePattern(
+                                        currentLocale,
+                                        "MMddHHmm",
+                                    )
+                                SimpleDateFormat(pattern, currentLocale)
                                     .format(Date(settings.lastAutoBackupAt))
-                            else null
+                            } else null
                         }
                     Text(
                         if (autoEnabled) {
-                            "定时自动备份：已开启" + (lastSyncLabel?.let { " · 上次 $it" } ?: "")
-                        } else "定时自动备份：未开启",
+                            "每日自动备份：已开启" + (lastSyncLabel?.let { " · 上次 $it" } ?: "")
+                        } else "每日自动备份：未开启",
                         style = MaterialTheme.typography.labelLarge,
                         color = if (autoEnabled) Rose else Muted,
                     )
@@ -503,6 +609,30 @@ internal fun SettingsPage(
                     )
                 }
             }
+            item(key = "section-about") {
+                val versionLabel =
+                    remember(context) {
+                        runCatching {
+                                @Suppress("DEPRECATION")
+                                val info =
+                                    context.packageManager.getPackageInfo(context.packageName, 0)
+                                info.versionName.orEmpty().ifBlank { "—" }
+                            }
+                            .getOrDefault("—")
+                    }
+                SettingsGroupCard("关于 Whisp") {
+                    Text(
+                        "版本 $versionLabel · LGPL-3.0-or-later",
+                        style = MaterialTheme.typography.bodyMedium.tnum,
+                        color = Cream,
+                    )
+                    Text(
+                        "本地数据仅保存在当前设备，凭据经 Android Keystore 加密，已禁用系统云备份。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                }
+            }
             item { Spacer(Modifier.height(12.dp)) }
         }
     }
@@ -537,7 +667,12 @@ private fun SettingsGroupCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     WhispCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = Rose)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = Rose,
+            modifier = Modifier.semantics { heading() },
+        )
         content()
     }
 }

@@ -382,14 +382,14 @@ int main() {
     assert(entries_after_unload->items.size() == 1);
     assert(g_jni.find_class_calls == find_calls_before_entries + 1);
 
-    // Oversized file must report -EFBIG (not -EISDIR).
+    // Oversized file must report -EOVERFLOW (not -EISDIR).
     g_jni.reset();
     g_nfs.file_mode = S_IFREG | 0444;
     g_nfs.file_size = static_cast<uint64_t>(std::numeric_limits<jlong>::max()) + 1ULL;
     assert(Java_app_whisp_data_NfsNative_open(&env, nullptr, ptr, make_bytes("/huge.bin")) ==
            nullptr);
     assert(g_jni.has_exception);
-    assert(g_jni.exception_message.find("过多") != std::string::npos);
+    assert(g_jni.exception_message.find("过大") != std::string::npos);
 
     // Normal open and repeated reads exercising reusable read_buffer.
     g_jni.reset();

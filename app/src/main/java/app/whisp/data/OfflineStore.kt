@@ -44,6 +44,10 @@ class OfflineStore(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingRemovedDownloads = ConcurrentHashMap.newKeySet<String>()
 
+    init {
+        media.addOnDownloadRemovedListener { id -> pendingRemovedDownloads.remove(id) }
+    }
+
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
     }
@@ -60,7 +64,6 @@ class OfflineStore(
      * never fail with ForegroundServiceStartNotAllowedException on API 26–36.
      */
     fun removeTrackDownload(id: String) {
-        pendingRemovedDownloads.retainAll(media.downloads.value.keys)
         pendingRemovedDownloads.add(id)
         onMain { media.downloadManager.removeDownload(id) }
     }
@@ -121,11 +124,12 @@ class OfflineStore(
         withWork(workId) { detail ->
             removeTrackDownload(trackId)
             File(library.offlineDir, trackId).delete()
+            val completedIds = media.snapshotCompletedDownloads()
             val remainingOffline =
                 detail.tracks.any {
                     it.id != trackId &&
                         it.id !in pendingRemovedDownloads &&
-                        (media.isCompleted(it.id) || library.offlineFile(it.id) != null)
+                        (it.id in completedIds || library.offlineFile(it.id) != null)
                 }
             if (detail.work.sourceId == null) {
                 withContext(Dispatchers.Main.immediate) { detachTracks(setOf(trackId)) }
@@ -261,12 +265,14 @@ class OfflineStore(
             val subtitles = sourceDetail.attachments.filter { it.kind == "subtitle" }
             if (subtitles.isEmpty()) return@withContext 0
             val staged = mutableListOf<AttachmentEntity>()
+            val newlyCreatedFiles = mutableListOf<File>()
             try {
                 for (sub in subtitles) {
                     currentCoroutineContext().ensureActive()
                     val relative = "_linked/${sub.relativePath}"
                     val newId = stableId("$targetWorkId|$relative")
                     val file = File(library.offlineDir, newId)
+                    val existedBefore = file.exists()
                     val written =
                         try {
                             atomicStream(file) { sink ->
@@ -277,6 +283,7 @@ class OfflineStore(
                         } catch (_: Exception) {
                             continue
                         }
+                    if (!existedBefore) newlyCreatedFiles += file
                     staged +=
                         AttachmentEntity(
                             id = newId,
@@ -325,7 +332,7 @@ class OfflineStore(
                     staged.size
                 }
             } catch (t: Throwable) {
-                staged.forEach { File(library.offlineDir, it.id).delete() }
+                newlyCreatedFiles.forEach { it.delete() }
                 throw t
             }
         }

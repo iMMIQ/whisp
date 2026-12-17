@@ -27,7 +27,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -50,7 +52,6 @@ import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -167,12 +168,30 @@ internal fun Artwork(
     val epoch = LocalImageCacheEpoch.current
     val reduced = LocalReducedMotion.current
     val platformContext = LocalPlatformContext.current
-    val scope = rememberCoroutineScope()
     val requestData = remember(image, epoch) { image?.withEpoch(epoch) }
+    // Remember across recompositions for this requestData so populating ambientColorCache does not
+    // flip allowHardware(false -> true) and trigger a second Coil decode/placeholder flash.
     val needSoftwareBitmap =
-        onAmbientColor != null && cachedAmbientColor(requestData?.diskKey) == null
+        remember(requestData, onAmbientColor != null) {
+            onAmbientColor != null && cachedAmbientColor(requestData?.diskKey) == null
+        }
     val currentOnAmbient by rememberUpdatedState(onAmbientColor)
-    val latestDiskKey by rememberUpdatedState(requestData?.diskKey)
+    var pendingAmbientSample by
+        remember(requestData) { mutableStateOf<Pair<String, coil3.Image>?>(null) }
+    if (onAmbientColor != null) {
+        LaunchedEffect(pendingAmbientSample) {
+            val (cacheKey, resultImage) = pendingAmbientSample ?: return@LaunchedEffect
+            val sampled =
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        val bmp = resultImage.toBitmap(24, 24)
+                        sampleAmbientColor(cacheKey, bmp)
+                    }
+                        .getOrNull()
+                }
+            if (sampled != null) currentOnAmbient?.invoke(sampled)
+        }
+    }
     val imageRequest =
         remember(requestData, reduced, platformContext, needSoftwareBitmap) {
             requestData?.let { data ->
@@ -273,20 +292,7 @@ internal fun Artwork(
                         if (cached != null) {
                             currentOnAmbient?.invoke(cached)
                         } else {
-                            val resultImage = success.result.image
-                            scope.launch {
-                                val sampled =
-                                    withContext(Dispatchers.Default) {
-                                        runCatching {
-                                            val bmp = resultImage.toBitmap(24, 24)
-                                            sampleAmbientColor(cacheKey, bmp)
-                                        }
-                                            .getOrNull()
-                                    }
-                                if (sampled != null && latestDiskKey == cacheKey) {
-                                    currentOnAmbient?.invoke(sampled)
-                                }
-                            }
+                            pendingAmbientSample = cacheKey to success.result.image
                         }
                     }
                 },
@@ -449,8 +455,10 @@ internal fun WorkCard(
                     vertical = if (compact) 6.dp else 10.dp,
                 ),
         ) {
+            val displayTitle =
+                remember(work.title) { shortTitle(work.title).ifBlank { work.title } }
             Text(
-                shortTitle(work.title).ifBlank { work.title },
+                displayTitle,
                 style =
                     if (compact) {
                         MaterialTheme.typography.titleSmall.copy(
@@ -549,8 +557,10 @@ internal fun CompactWorkRow(
                 }
             }
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
+                val displayTitle =
+                    remember(work.title) { shortTitle(work.title).ifBlank { work.title } }
                 Text(
-                    shortTitle(work.title).ifBlank { work.title },
+                    displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     color = Cream,
                     maxLines = 2,
@@ -718,7 +728,11 @@ internal fun <T> WorkList(
 @Composable
 internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
     WhispCardRow(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        modifier =
+            Modifier.padding(horizontal = 16.dp, vertical = 2.dp).semantics {
+                selected = active
+                if (active) stateDescription = "正在播放"
+            },
         radius = 14.dp,
         color = if (active) Rose.copy(alpha = 0.11f) else Color.Transparent,
         border = if (active) Rose.copy(alpha = 0.24f) else Color.Transparent,
@@ -727,11 +741,11 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
     ) {
         if (track.order < 9999) {
             Text(
-                "%02d".format(track.order),
+                "%02d".format(java.util.Locale.ROOT, track.order),
                 color = if (active) Rose else Muted,
                 style = MaterialTheme.typography.labelLarge.tnum,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                modifier = Modifier.width(30.dp),
+                modifier = Modifier.widthIn(min = 30.dp).padding(end = 6.dp),
             )
         }
         Text(
