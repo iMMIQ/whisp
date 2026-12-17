@@ -34,7 +34,7 @@ robolectric = "4.17"
 robolectricAndroidAll = "15-robolectric-13954326-i7"
 androidxTest = "1.7.0"
 androidxExtJunit = "1.3.0"
-uiautomator = "2.4.0"
+uiautomator = "2.4.1"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
