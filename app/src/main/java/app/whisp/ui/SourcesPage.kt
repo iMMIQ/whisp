@@ -18,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -140,7 +142,7 @@ internal fun SourcesPage(
                 stringResource(R.string.title_sources),
                 style = MaterialTheme.typography.headlineLarge,
                 color = Cream,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             IconAction(
                 WhispIcons.Outlined.Storage,
@@ -199,7 +201,10 @@ internal fun SourcesPage(
                                 source.error != null ->
                                     if (source.kindType == SourceKind.DLSITE) "同步失败" else "扫描失败"
                                 source.kindType == SourceKind.ASMRONE -> {
-                                    val host = source.root.toHttpUrlOrNull()?.host ?: "ASMR.ONE"
+                                    val host =
+                                        remember(source.root) {
+                                            source.root.toHttpUrlOrNull()?.host ?: "ASMR.ONE"
+                                        }
                                     val accountPart =
                                         when {
                                             source.username.isNotBlank() -> source.username

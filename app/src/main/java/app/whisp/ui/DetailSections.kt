@@ -496,7 +496,7 @@ internal fun DetailPinnedTopBar(
             Modifier.fillMaxWidth()
                 .background(bg.copy(alpha = 0.96f))
                 .statusBarsPadding()
-                .height(52.dp)
+                .heightIn(min = 52.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

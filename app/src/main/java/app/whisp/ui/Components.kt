@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -220,6 +221,7 @@ internal fun IconAction(
     enabled: Boolean = true,
     feedback: Boolean = false,
     haptic: HapticKind = if (feedback) HapticKind.Confirm else HapticKind.None,
+    stateDescription: String? = null,
     action: () -> Unit,
 ) {
     val haptics = rememberWhispHaptics()
@@ -235,12 +237,17 @@ internal fun IconAction(
         },
         enabled = enabled,
         modifier =
-            if (backdrop)
-                Modifier.padding(2.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.background.copy(alpha = .46f))
-                    .border(0.5.dp, Cream.copy(alpha = 0.12f), CircleShape)
-            else Modifier,
+            (if (backdrop)
+                    Modifier.padding(2.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = .46f))
+                        .border(0.5.dp, Cream.copy(alpha = 0.12f), CircleShape)
+                else Modifier)
+                .then(
+                    if (stateDescription != null)
+                        Modifier.semantics { this.stateDescription = stateDescription }
+                    else Modifier,
+                ),
     ) {
         Icon(icon, label, tint = if (enabled) tint else tint.copy(alpha = .35f))
     }

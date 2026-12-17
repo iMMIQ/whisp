@@ -240,7 +240,7 @@ internal fun PlaylistTabContent(
         item(key = "create-playlist-btn") {
             OutlinedButton(
                 onClick = onCreate,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Icon(WhispIcons.Outlined.Add, null, Modifier.size(18.dp))
@@ -345,7 +345,7 @@ internal fun ContinueListeningBanner(
             }
         }
         Box(
-            Modifier.size(44.dp).clip(CircleShape).background(Rose.copy(alpha = 0.18f)).clickable {
+            Modifier.size(48.dp).clip(CircleShape).background(Rose.copy(alpha = 0.18f)).clickable {
                 haptics.confirm()
                 onResumePlay()
             },

@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import java.util.Properties
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileCollection
+import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
@@ -46,7 +53,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (!splitApks) ndk { abiFilters += buildAbis }
     }
-    androidResources { localeFilters += listOf("zh", "zh-rCN", "en") }
+    androidResources { localeFilters += listOf("zh", "zh-rCN") }
     splits {
         abi {
             isEnable = splitApks
@@ -139,6 +146,44 @@ android {
 }
 
 val enableComposeReports = providers.gradleProperty("composeCompilerReports").isPresent
+
+abstract class SyncLicenseAssetsTask
+@Inject
+constructor(
+    private val fs: FileSystemOperations,
+) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val licenseFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun sync() {
+        fs.sync {
+            from(licenseFiles)
+            into(outputDir.dir("licenses"))
+        }
+    }
+}
+
+val syncLicenseAssets =
+    tasks.register<SyncLicenseAssetsTask>("syncLicenseAssets") {
+        licenseFiles.from(
+            rootProject.file("LICENSE"),
+            rootProject.file("COPYING"),
+            rootProject.file("NOTICE"),
+        )
+    }
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            syncLicenseAssets,
+            SyncLicenseAssetsTask::outputDir,
+        )
+    }
+}
 
 composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))

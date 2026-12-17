@@ -109,11 +109,12 @@ class LibrarySchemaMigrationMatrixTest {
                         LibraryDatabase.MIGRATION_1_2,
                         LibraryDatabase.MIGRATION_2_3,
                         LibraryDatabase.MIGRATION_3_4,
+                        LibraryDatabase.MIGRATION_4_5,
                     )
                     .allowMainThreadQueries()
                     .build()
             try {
-                assertEquals(4, migrated.openHelper.readableDatabase.version)
+                assertEquals(5, migrated.openHelper.readableDatabase.version)
                 val dao = migrated.library()
                 val work = dao.work("w1")
                 assertNotNull(work)
@@ -293,11 +294,14 @@ class LibrarySchemaMigrationMatrixTest {
 
             val migrated =
                 Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-                    .addMigrations(LibraryDatabase.MIGRATION_3_4)
+                    .addMigrations(
+                        LibraryDatabase.MIGRATION_3_4,
+                        LibraryDatabase.MIGRATION_4_5,
+                    )
                     .allowMainThreadQueries()
                     .build()
             try {
-                assertEquals(4, migrated.openHelper.readableDatabase.version)
+                assertEquals(5, migrated.openHelper.readableDatabase.version)
                 val dao = migrated.library()
                 val work = dao.work("w1")
                 assertNotNull(work)

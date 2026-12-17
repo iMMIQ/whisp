@@ -35,16 +35,16 @@ internal class PlaybackLoopControls(
         val workId = item.mediaMetadata.extras?.getString("workId") ?: return
         val pos = player.currentPosition.coerceAtLeast(0L)
         val cues = coordinator.subtitles.cues.value
-        val offsetMs = library.subtitleOffsetFor(trackId)
-        val cueIndex = SubtitleTimeline.anchor(cues, (pos - offsetMs).coerceAtLeast(0L))
         val fallbackTitle =
             coordinator.queueSnapshot[trackId]?.title?.takeIf { it.isNotBlank() }
                 ?: item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() && it != "正在收听" }
-        val title =
-            cues.getOrNull(cueIndex)?.text?.takeIf { it.isNotBlank() }
-                ?: fallbackTitle
-                ?: clock(pos)
         scope.launch {
+            val offsetMs = library.loadSubtitleOffset(trackId)
+            val cueIndex = SubtitleTimeline.anchor(cues, (pos - offsetMs).coerceAtLeast(0L))
+            val title =
+                cues.getOrNull(cueIndex)?.text?.takeIf { it.isNotBlank() }
+                    ?: fallbackTitle
+                    ?: clock(pos)
             library.saveBookmark(
                 BookmarkEntity(
                     id = UUID.randomUUID().toString(),

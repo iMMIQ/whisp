@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,6 +121,7 @@ internal fun AsmrSuggestionsOverlay(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
+                    onClickLabel = "关闭建议",
                     onClick = onDismiss,
                 ),
         ) {
@@ -130,10 +132,13 @@ internal fun AsmrSuggestionsOverlay(
                     .clip(cardShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {}
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent()
+                            }
+                        }
+                    }
                     .padding(vertical = 4.dp),
             ) {
                 suggestedHistory.forEach { value ->
@@ -209,9 +214,19 @@ internal fun AsmrFilters(
     apply: (AsmrQuery) -> Unit,
 ) {
     var selected by remember { mutableStateOf(query.facets) }
-    var subtitles by remember { mutableStateOf(query.subtitlesOnly) }
-    var kind by remember { mutableStateOf("va") }
+    var subtitles by rememberSaveable { mutableStateOf(query.subtitlesOnly) }
+    var kind by rememberSaveable { mutableStateOf("va") }
     var name by rememberSaveable { mutableStateOf("") }
+    val filteredChoices =
+        remember(choices, kind, name, selected) {
+            choices
+                .filter {
+                    it.kind == kind &&
+                        (name.isBlank() || it.name.contains(name, true)) &&
+                        it !in selected
+                }
+                .take(20)
+        }
     WhispSheet(close) { dismiss ->
         Column(
             Modifier.fillMaxWidth()
@@ -254,13 +269,7 @@ internal fun AsmrFilters(
             )
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 200.dp)) {
                 items(
-                    choices
-                        .filter {
-                            it.kind == kind &&
-                                (name.isBlank() || it.name.contains(name, true)) &&
-                                it !in selected
-                        }
-                        .take(20),
+                    filteredChoices,
                     key = { "${it.kind}|${it.name}" },
                 ) { facet ->
                     Row(

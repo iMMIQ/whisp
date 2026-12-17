@@ -405,11 +405,12 @@ class AuditImprovementsRegressionTest {
                     LibraryDatabase.MIGRATION_1_2,
                     LibraryDatabase.MIGRATION_2_3,
                     LibraryDatabase.MIGRATION_3_4,
+                    LibraryDatabase.MIGRATION_4_5,
                 )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(4, migrated.openHelper.readableDatabase.version)
+            assertEquals(5, migrated.openHelper.readableDatabase.version)
             val indices = buildSet {
                 migrated.openHelper.readableDatabase
                     .query("SELECT name FROM sqlite_master WHERE type = 'index'")
@@ -417,6 +418,8 @@ class AuditImprovementsRegressionTest {
             }
             assertTrue("index_progress_trackId" in indices)
             assertTrue("index_bookmarks_trackId" in indices)
+            assertTrue("index_dlsite_purchases_sourceId_purchasedAt_workno" in indices)
+            assertFalse("index_attachments_workId" in indices)
             val dao = migrated.library()
             assertEquals("RJ012345", dao.work("w1")?.rj)
             assertNotNull(dao.workByRj("rj012345"))

@@ -22,6 +22,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    lint {
+        disable += setOf("NewerVersionAvailable", "AndroidGradlePluginVersion")
+        warningsAsErrors = true
+    }
     experimentalProperties["android.experimental.self-instrumenting"] = true
 }
 

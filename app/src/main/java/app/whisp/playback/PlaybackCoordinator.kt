@@ -185,17 +185,22 @@ class PlaybackCoordinator(
 
     fun hasActiveUi(): Boolean = uiStartedCount > 0
 
-    internal fun releaseControllerIfIdle(requireNoActiveUi: Boolean = false): Boolean {
+    internal fun releaseControllerIfIdle(
+        requireNoActiveUi: Boolean = false,
+        ignoreLoop: Boolean = false,
+    ): Boolean {
         if (controllerWaiters > 0) return false
         if (requireNoActiveUi && uiStartedCount > 0) return false
         val player = activePlayer
         if (player != null && (player.isPlaying || player.playWhenReady)) return false
         val timerActive = activeTimer?.let { it.deadlineMs > 0L || it.stopAfterTrack } == true
         if (timerActive) return false
-        if (activeLoop?.active == true) return false
-        val future = controllerFuture ?: return false
-        controllerFuture = null
-        MediaController.releaseFuture(future)
+        if (!ignoreLoop && activeLoop?.active == true) return false
+        val future = controllerFuture
+        if (future != null) {
+            controllerFuture = null
+            MediaController.releaseFuture(future)
+        }
         return true
     }
 
@@ -532,7 +537,9 @@ class PlaybackCoordinator(
         if (player.mediaItemCount <= 1) return
         val idx = indexOfTrack(player, trackId) ?: return
         player.removeMediaItem(idx)
-        queueSnapshot.remove(trackId)
+        val stillPresent =
+            (0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == trackId }
+        if (!stillPresent) queueSnapshot.remove(trackId)
         refreshFromPlayer(player, queueDirty = true)
     }
 
@@ -612,7 +619,6 @@ class PlaybackCoordinator(
 
     internal fun reportError(message: String) {
         error.value = message
-        messages.tryEmit(message)
     }
 
     internal fun refreshFromPlayer(player: Player, queueDirty: Boolean = true) {

@@ -24,6 +24,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
@@ -144,8 +149,22 @@ internal fun PlayerPage(
         if (state.trackId == null) playback.subtitles.load(track?.id)
     }
     if (detail == null || track == null) {
-        Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.Center) {
-            IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, "返回", action = back)
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, "返回", action = back)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                WhispEmptyState(
+                    icon = WhispIcons.Outlined.Headphones,
+                    title = "当前没有正在播放的作品",
+                    subtitle = "返回作品库选择一部作品开始收听",
+                    action = {
+                        androidx.compose.material3.FilledTonalButton(onClick = back) {
+                            androidx.compose.material3.Text("返回作品库")
+                        }
+                    },
+                )
+            }
         }
         return
     }
@@ -373,16 +392,42 @@ internal fun PlayerPage(
                         drawRect(brush = brush)
                     }
                 }
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (keyEvent.key) {
+                        Key.Spacebar,
+                        Key.MediaPlayPause -> {
+                            playback.togglePlay()
+                            true
+                        }
+                        Key.DirectionLeft -> {
+                            if (shownTrack != null) playback.skip(-settings.skipSeconds * 1000L)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            if (shownTrack != null) playback.skip(settings.skipSeconds * 1000L)
+                            true
+                        }
+                        Key.Escape -> {
+                            back()
+                            true
+                        }
+                        else -> false
+                    }
+                },
         ) {
             val width = maxWidth
             val height = maxHeight
+            val currentDetail by rememberUpdatedState(detail)
             val currentTrackOffsetMs by rememberUpdatedState(trackOffsetMs)
             val currentShownTrack by rememberUpdatedState(shownTrack)
             val currentState by rememberUpdatedState(state)
             val currentCues by rememberUpdatedState(cues)
             val currentOpenDetail by rememberUpdatedState(openDetail)
             val currentOnRefreshOnlineWork by rememberUpdatedState(onRefreshOnlineWork)
+            val canRefreshOnline =
+                detail.work.originKind == SourceKind.ASMRONE && detail.work.sourceId != null
             val onOpenWorkDetail: () -> Unit =
                 remember(detail.work.id) { { currentOpenDetail(detail.work.id) } }
             val subtitleState =
@@ -396,7 +441,7 @@ internal fun PlayerPage(
                     followSignal = followSignal,
                 )
             val sheetActions =
-                remember(detail.work.id, track.id, sheets, playback, graph) {
+                remember(detail.work.id, track.id, canRefreshOnline, sheets, playback, graph) {
                     PlayerSheetActions(
                         onToggleFavorite = {
                             scope.launch { graph.library.toggleFavorite(detail.work.id) }
@@ -408,7 +453,12 @@ internal fun PlayerPage(
                             haptics.tick()
                             followSignal++
                             if (currentShownTrack != null) playback.seek(targetPos)
-                            else playback.playWork(detail, track.id, startPosition = targetPos)
+                            else
+                                playback.playWork(
+                                    currentDetail,
+                                    track.id,
+                                    startPosition = targetPos,
+                                )
                         },
                         onLongPressSubtitle = { sheets.subtitleAction = it },
                         onSaveLoopAsBookmark = {
@@ -432,7 +482,7 @@ internal fun PlayerPage(
                         onOpenPreferences = { sheets.preferences = true },
                         onOpenMore = { sheets.more = true },
                         onRefreshOnlineWork =
-                            if (onRefreshOnlineWork != null) {
+                            if (canRefreshOnline) {
                                 { currentOnRefreshOnlineWork?.invoke() }
                             } else null,
                     )

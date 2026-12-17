@@ -28,6 +28,8 @@ internal class PlaybackQueueLauncher(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private var openJob: Job? = null
+    private val appendJobs = mutableSetOf<Job>()
+    private var queueEpoch = 0L
     private var pendingStartPlaying = true
 
     fun isOpening(): Boolean = openJob?.isActive == true
@@ -48,9 +50,16 @@ internal class PlaybackQueueLauncher(
         }
     }
 
+    private fun cancelPendingAppends() {
+        queueEpoch++
+        appendJobs.toList().forEach { it.cancel() }
+        appendJobs.clear()
+    }
+
     internal fun cancelPendingOpen() {
         openJob?.cancel()
         openJob = null
+        cancelPendingAppends()
         coordinator.openingTrackId.value = null
     }
 
@@ -89,6 +98,7 @@ internal class PlaybackQueueLauncher(
         shuffledIndices: IntArray? = null,
     ) {
         if (coordinator.activePlayer !== player) return
+        cancelPendingAppends()
         coordinator.queueSnapshot.clear()
         tracks.forEach { coordinator.queueSnapshot[it.id] = it }
         coordinator.clearActiveErrorInfo()
@@ -156,9 +166,10 @@ internal class PlaybackQueueLauncher(
         loopAfterStart: LoopState? = null,
     ) {
         val savedProgress =
-            if (!restart && !shuffle && trackId == null && startPosition == null)
+            if (!restart && !shuffle && trackId == null && startPosition == null) {
+                library.flushPlaybackProgress()
                 library.progress(detail.work.id)
-            else null
+            } else null
         val editionPreference = settings.settingsUpdates.first().editionPreference
         val rawQueue =
             TrackSections.queue(
@@ -332,13 +343,16 @@ internal class PlaybackQueueLauncher(
         if (tracks.isEmpty()) return
         val player = coordinator.activePlayer
         if (player == null || player.mediaItemCount == 0) {
-            scope.launch {
+            if (coordinator.guardSpeakerPlayback { appendToQueue(work, tracks, playNext) }) return
+            launchOpen("无法播放该作品", tracks.first().id) {
                 val detail = withContext(ioDispatcher) { library.workDetails(work.id) }
-                if (detail != null) playWork(detail, tracks.first().id)
+                if (detail != null) openWork(detail, tracks.first().id)
             }
             return
         }
-        scope.launch {
+        val startEpoch = queueEpoch
+        lateinit var job: Job
+        job = scope.launch {
             try {
                 val available = library.availableTracks(work, tracks)
                 if (available.isEmpty()) {
@@ -347,7 +361,13 @@ internal class PlaybackQueueLauncher(
                 }
                 val items = withContext(ioDispatcher) { mediaItems(available, work) }
                 val currentPlayer = coordinator.activePlayer
-                if (currentPlayer !== player || currentPlayer.mediaItemCount == 0) return@launch
+                if (
+                    queueEpoch != startEpoch ||
+                        currentPlayer !== player ||
+                        currentPlayer.mediaItemCount == 0
+                ) {
+                    return@launch
+                }
                 available.forEach { coordinator.queueSnapshot[it.id] = it }
                 val currentIdx = currentPlayer.currentMediaItemIndex
                 val insertAt =
@@ -381,8 +401,11 @@ internal class PlaybackQueueLauncher(
                 throw e
             } catch (e: Exception) {
                 coordinator.reportError(e.message ?: "加入队列失败")
+            } finally {
+                appendJobs.remove(job)
             }
         }
+        appendJobs += job
     }
 
     fun playExternalUri(uri: Uri, mimeType: String? = null) {
@@ -421,8 +444,9 @@ internal class PlaybackQueueLauncher(
     private fun isDisallowedPrivateFileUri(uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return true
         if (scheme == "content") {
-            val authority = uri.authority?.lowercase().orEmpty()
-            return authority == "${context.packageName.lowercase()}.diagnostics"
+            val authority = uri.authority?.substringAfterLast('@')?.lowercase().orEmpty()
+            val pkg = context.packageName.lowercase()
+            return authority == pkg || authority.startsWith("$pkg.")
         }
         if (scheme != "file") return false
         val path = uri.path ?: return true
@@ -454,6 +478,7 @@ internal class PlaybackQueueLauncher(
 
     fun detachTracks(ids: Set<String>) {
         if (ids.isEmpty()) return
+        cancelPendingAppends()
         coordinator.subtitles.removeCached(ids)
         ids.forEach(coordinator.queueSnapshot::remove)
         if (coordinator.openingTrackId.value in ids) {

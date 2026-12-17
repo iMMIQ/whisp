@@ -57,11 +57,12 @@ class LibraryMigrationIntegrationTest {
         migrationHelper
             .runMigrationsAndValidate(
                 name,
-                4,
+                5,
                 true,
                 LibraryDatabase.MIGRATION_1_2,
                 LibraryDatabase.MIGRATION_2_3,
                 LibraryDatabase.MIGRATION_3_4,
+                LibraryDatabase.MIGRATION_4_5,
             )
             .close()
         val database =
@@ -70,11 +71,12 @@ class LibraryMigrationIntegrationTest {
                     LibraryDatabase.MIGRATION_1_2,
                     LibraryDatabase.MIGRATION_2_3,
                     LibraryDatabase.MIGRATION_3_4,
+                    LibraryDatabase.MIGRATION_4_5,
                 )
                 .build()
         try {
             val dao = database.library()
-            assertEquals(4, database.openHelper.readableDatabase.version)
+            assertEquals(5, database.openHelper.readableDatabase.version)
             assertEquals("Whisper Demo", dao.work("w1")?.title)
             assertEquals(listOf("w1"), dao.searchWorkIdsFts("whisper*"))
             dao.upsertTrackPosition("t1", 10_000L, 123L)

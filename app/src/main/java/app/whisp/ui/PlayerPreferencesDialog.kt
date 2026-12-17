@@ -169,7 +169,7 @@ internal fun SubtitleOffsetStepper(
                         haptics.tick()
                         onChange(offsetMs + delta)
                     },
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                 ) {
                     Text(text, style = MaterialTheme.typography.labelMedium.tnum, maxLines = 1)

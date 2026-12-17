@@ -357,14 +357,9 @@ class MediaSourceRouting(
             ?.uri
             ?.toString()
 
-    fun completedUrisSnapshot(): Map<String, String> {
-        val source = downloads.value.ifEmpty { readDownloads(Download.STATE_COMPLETED) }
-        return buildMap {
-            for ((id, download) in source) {
-                if (download.state == Download.STATE_COMPLETED) {
-                    put(id, download.request.uri.toString())
-                }
-            }
+    fun completedUrisSnapshot(): Map<String, String> = buildMap {
+        for ((id, download) in readDownloads(Download.STATE_COMPLETED)) {
+            put(id, download.request.uri.toString())
         }
     }
 

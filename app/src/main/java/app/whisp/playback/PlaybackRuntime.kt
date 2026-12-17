@@ -171,6 +171,7 @@ internal class PlaybackRuntime(
     private var lastRememberedTrackId: String? = null
     private var lastRememberedPosMs: Long = -1L
     private var lastRememberedElapsedMs: Long = 0L
+    private var lastSavedUpdatedAt: Long = 0L
 
     private val currentSettings: Settings
         get() = settingsStore.settings.value
@@ -275,6 +276,9 @@ internal class PlaybackRuntime(
                 reason: Int,
             ) {
                 val loopSeek = loop.onPositionDiscontinuity(oldPosition, newPosition, reason)
+                if (!loopSeek && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    pausedAtElapsedMs = 0L
+                }
                 if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
                     savePosition(oldPosition.mediaItem, oldPosition.positionMs)
                 }
@@ -762,6 +766,7 @@ internal class PlaybackRuntime(
         host.setPauseAtEndOfMediaItems(decision.pauseAtEndOfMediaItems)
         onPublishSessionExtras(timer.deadlineMs, timer.stopAfterTrack, loop.startMs, loop.endMs)
         reconcileSessionPolicies(decision)
+        reconcileIdleConnectionClose()
         onControllerStateChanged()
         onRefreshSystemSurfaces()
     }
@@ -787,7 +792,9 @@ internal class PlaybackRuntime(
         val id = item?.mediaId ?: return
         val workId = item.mediaMetadata.extras?.getString("workId") ?: return
         val clamped = position.coerceAtLeast(0L)
-        onSaveProgress(ProgressEntity(workId, id, clamped), immediate)
+        val updatedAt = maxOf(clock.currentTimeMillis(), lastSavedUpdatedAt + 1L)
+        lastSavedUpdatedAt = updatedAt
+        onSaveProgress(ProgressEntity(workId, id, clamped, updatedAt), immediate)
         // Persist per-track position asynchronously while coalescing rapid back-to-back events.
         if (clamped > 0L) {
             val now = clock.elapsedRealtimeMs()

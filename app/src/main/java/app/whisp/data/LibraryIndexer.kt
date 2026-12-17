@@ -48,9 +48,28 @@ object LibraryIndexer {
     private val codePrefix = Regex("^[A-Za-z]\\d+[_-]")
     private val leadingNumber = Regex("^(\\d+)")
     private val leadingNumberSep = Regex("^\\d+[_ .-]*")
-    private val bonusPattern = Regex("附赠|特典|おまけ|omake|bonus", RegexOption.IGNORE_CASE)
+    private val bonusPattern = TrackSections.bonusFolder
     private val bracketPattern = Regex("【[^】]*】|\\[[^]]*]")
     private val seriesFrame = Regex("^[「『]|[」』]系列$")
+
+    internal fun uniqueRelativePath(
+        parent: String,
+        fileName: String,
+        seen: MutableSet<String>,
+    ): Pair<String, String> {
+        val initialPath = if (parent.isEmpty()) fileName else "$parent/$fileName"
+        if (seen.add(initialPath)) return initialPath to fileName
+        val dot = fileName.lastIndexOf('.')
+        val base = if (dot > 0) fileName.substring(0, dot) else fileName
+        val extSuffix = if (dot > 0) fileName.substring(dot) else ""
+        var suffix = 2
+        while (true) {
+            val nextName = "${base}_$suffix$extSuffix"
+            val nextPath = if (parent.isEmpty()) nextName else "$parent/$nextName"
+            if (seen.add(nextPath)) return nextPath to nextName
+            suffix++
+        }
+    }
 
     private fun String.extension() = substringAfterLast('.', "").lowercase()
 

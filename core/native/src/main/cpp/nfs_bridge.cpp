@@ -16,14 +16,26 @@ struct NfsOps {
     using Conn = whisp_fs::FsConnection<Ctx, Fh>;
     static constexpr const char *kOomMessage = "NFS buffer allocation failed";
 
-    static void fail(JNIEnv *env, int code, Ctx *) {
+    static void fail(JNIEnv *env, int code, Ctx *ctx) {
+        const char *err = ctx ? nfs_get_error(ctx) : nullptr;
+        err = err ? err : "";
         const char *message = "NFS：读取失败，请检查连接或重新扫描";
-        if (code == -EACCES || code == -EPERM)
+        const bool explicit_perm_err = strstr(err, "NFS3ERR_PERM") || strstr(err, "NFS4ERR_PERM") ||
+                                       strstr(err, "NFS3ERR_ACCES") ||
+                                       strstr(err, "NFS4ERR_ACCES") || strstr(err, "EPERM") ||
+                                       strstr(err, "EACCES") || strstr(err, "Permission denied") ||
+                                       strstr(err, "Access denied");
+        const bool connect_err =
+            strstr(err, "Timed out") || strstr(err, "timeout") ||
+            strstr(err, "Failed to resolve") || strstr(err, "Unable to connect") ||
+            strstr(err, "Connection refused") || strstr(err, "Host is unreachable");
+        if (code == -EACCES ||
+            (code == -EPERM && (err[0] == '\0' ? ctx == nullptr : explicit_perm_err)))
             message = "NFS：访问被拒绝，请检查 NAS 授权、UID/GID 与非特权端口设置";
         else if (code == -ENOENT)
             message = "NFS：目录或文件不存在";
         else if (code == -ETIMEDOUT || code == -ECONNREFUSED || code == -EHOSTUNREACH ||
-                 code == -ENETUNREACH)
+                 code == -ENETUNREACH || connect_err)
             message = "NFS：连接失败，请检查地址和协议版本";
         else if (code == -EINVAL || code == -EPROTONOSUPPORT)
             message = "NFS：协议或目录配置无效";
@@ -102,11 +114,13 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_whisp_data_NfsNative_connect(
     nfs_set_auto_traverse_mounts(nfs, 0);
     nfs_set_readmax(nfs, static_cast<size_t>(whisp_fs::kMaxReadBytes));
     int status = nfs_set_version(nfs, version);
-    if (status == 0)
+    if (status < 0)
+        status = -EPROTONOSUPPORT;
+    else
         status = nfs_mount(nfs, server.data, root.data);
     if (status < 0) {
+        NfsOps::fail(env, status, nfs);
         nfs_destroy_context(nfs);
-        NfsOps::fail(env, status, nullptr);
         return 0;
     }
     auto *result = static_cast<NfsOps::Conn *>(calloc(1, sizeof(NfsOps::Conn)));
@@ -132,7 +146,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_app_whisp_data_NfsNative_entries(
     nfsdir *dir = nullptr;
     const int status = nfs_opendir(conn->ctx, relative.data, &dir);
     if (status < 0 || !dir) {
-        NfsOps::fail(env, status < 0 ? status : -EIO, nullptr);
+        NfsOps::fail(env, status < 0 ? status : -EIO, conn->ctx);
         return nullptr;
     }
     whisp_fs::DirEntryList<uint32_t> entries;

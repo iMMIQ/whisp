@@ -272,6 +272,62 @@ int main() {
         assert(out_s[i * 2 + 1] == -2);
     }
 
+    // 15. In-place stereo channel swap preserves both channels across NEON and scalar tail.
+    for (int i = 0; i < 12; ++i) {
+        in_s[i * 2] = static_cast<int16_t>(1000 + i * 17);
+        in_s[i * 2 + 1] = static_cast<int16_t>(-2000 - i * 13);
+    }
+    assert(Java_app_whisp_playback_DspNative_processPcm16Stereo(
+               &env, nullptr, reinterpret_cast<jobject>(&in16), 0, reinterpret_cast<jobject>(&in16),
+               0, 12, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 12; ++i) {
+        assert(in_s[i * 2] == static_cast<int16_t>(-2000 - i * 13));
+        assert(in_s[i * 2 + 1] == static_cast<int16_t>(1000 + i * 17));
+    }
+    for (int i = 0; i < 8; ++i) {
+        in_f[i * 2] = 0.25f + i * 0.02f;
+        in_f[i * 2 + 1] = -0.75f + i * 0.01f;
+    }
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&inf),
+               0, 8, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 8; ++i) {
+        assert(std::fabs(in_f[i * 2] - (-0.75f + i * 0.01f)) < 0.0001f);
+        assert(std::fabs(in_f[i * 2 + 1] - (0.25f + i * 0.02f)) < 0.0001f);
+    }
+
+    // 16. Overflow-safe float mono downmix and high-pass filter never poison state with Inf/NaN.
+    for (int i = 0; i < 8; ++i) {
+        in_f[i * 2] = FLT_MAX;
+        in_f[i * 2 + 1] = FLT_MAX;
+    }
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_TRUE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 16; ++i)
+        assert(std::isfinite(out_f[i]));
+
+    in_f[0] = FLT_MAX;
+    in_f[1] = -FLT_MAX;
+    in_f[2] = -FLT_MAX;
+    in_f[3] = FLT_MAX;
+    for (int i = 2; i < 8; ++i) {
+        in_f[i * 2] = 0.2f;
+        in_f[i * 2 + 1] = -0.2f;
+    }
+    state.values.assign(5, 0.0f);
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_FALSE, 0, 0.0f, 1.0f, 0.985f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 16; ++i)
+        assert(std::isfinite(out_f[i]));
+    for (float s : state.values)
+        assert(std::isfinite(s));
+
     std::puts("dsp_bridge_test passed");
     return 0;
 }

@@ -48,4 +48,5 @@ int nfs_open(nfs_context *nfs, const char *path, int flags, nfsfh **fh);
 int nfs_fstat64(nfs_context *nfs, nfsfh *fh, nfs_stat_64 *st);
 int nfs_pread(nfs_context *nfs, nfsfh *fh, void *buf, size_t count, uint64_t offset);
 int nfs_close(nfs_context *nfs, nfsfh *fh);
+char *nfs_get_error(nfs_context *nfs);
 }

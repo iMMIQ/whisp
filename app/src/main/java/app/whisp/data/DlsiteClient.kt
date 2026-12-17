@@ -108,8 +108,14 @@ class DlsiteClient(
             .build()
 
     private fun parseInfoObject(number: String, data: String): JsonObject {
+        val parsed =
+            try {
+                Json.parseToJsonElement(data)
+            } catch (e: kotlinx.serialization.SerializationException) {
+                throw IOException("DLsite 作品数据格式错误", e)
+            }
         val item =
-            (Json.parseToJsonElement(data) as? JsonObject)?.get(number) as? JsonObject
+            (parsed as? JsonObject)?.get(number) as? JsonObject
                 ?: throw IOException("DLsite 未找到该作品")
         require(item.str("product_id").ifBlank { number } == number) { "DLsite 作品编号不匹配" }
         return item
@@ -158,8 +164,13 @@ class DlsiteClient(
             .toString(Charsets.UTF_8)
 
     internal fun parseProduct(rj: String, data: String): DlsiteMetadata {
-        val items =
-            Json.parseToJsonElement(data) as? JsonArray ?: throw IOException("DLsite 作品数据格式错误")
+        val parsed =
+            try {
+                Json.parseToJsonElement(data)
+            } catch (e: kotlinx.serialization.SerializationException) {
+                throw IOException("DLsite 作品数据格式错误", e)
+            }
+        val items = parsed as? JsonArray ?: throw IOException("DLsite 作品数据格式错误")
         val item =
             items
                 .mapNotNull { it as? JsonObject }

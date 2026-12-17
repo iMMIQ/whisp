@@ -288,6 +288,134 @@ interface LibraryDao {
 
     @Query(
         """
+        WITH orphan_ids(id) AS (
+            SELECT id FROM works WHERE :hasOrphanOffline = 1 AND id IN (:orphanOfflineIds)
+            UNION
+            SELECT workId FROM orphan_offline_cache
+        )
+        SELECT w.* FROM works w
+        WHERE (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
+          AND (:favoriteOnly = 0 OR w.favorite = 1)
+          AND (:offlineOnly = 0 OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
+          AND (:series IS NULL OR w.series = :series)
+          AND (:sourceId IS NULL OR w.sourceId = :sourceId)
+          AND (:artistFilter IS NULL OR w.artist LIKE :artistFilter ESCAPE '\' OR w.searchMetadata LIKE :artistFilter ESCAPE '\')
+          AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
+          AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
+          AND (
+              :ftsQuery IS NULL
+              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+              OR w.id IN (
+                  SELECT t.workId FROM tracks t
+                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                  WHERE tracks_fts MATCH :ftsQuery
+              )
+              OR w.id IN (
+                  SELECT a.workId FROM attachments a
+                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                  WHERE attachments_fts MATCH :ftsQuery
+              )
+          )
+          AND (
+              :likePattern IS NULL
+              OR w.title LIKE :likePattern ESCAPE '\'
+              OR w.rj LIKE :likePattern ESCAPE '\'
+              OR w.artist LIKE :likePattern ESCAPE '\'
+              OR w.originalTitle LIKE :likePattern ESCAPE '\'
+              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+              OR w.userTags LIKE :likePattern ESCAPE '\'
+              OR EXISTS (
+                  SELECT 1 FROM tracks t
+                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+              )
+              OR EXISTS (
+                  SELECT 1 FROM attachments a
+                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              )
+          )
+        ORDER BY w.addedAt DESC
+        """,
+    )
+    fun pagingWorksAddedDesc(
+        hasOrphanOffline: Boolean,
+        orphanOfflineIds: List<String>,
+        favoriteOnly: Boolean,
+        offlineOnly: Boolean,
+        series: String?,
+        sourceId: String? = null,
+        artistFilter: String? = null,
+        tagFilter: String? = null,
+        hasSubtitlesOnly: Boolean = false,
+        ftsQuery: String? = null,
+        likePattern: String? = null,
+    ): PagingSource<Int, WorkEntity>
+
+    @Query(
+        """
+        WITH orphan_ids(id) AS (
+            SELECT id FROM works WHERE :hasOrphanOffline = 1 AND id IN (:orphanOfflineIds)
+            UNION
+            SELECT workId FROM orphan_offline_cache
+        )
+        SELECT w.* FROM works w
+        WHERE (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
+          AND (:favoriteOnly = 0 OR w.favorite = 1)
+          AND (:offlineOnly = 0 OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
+          AND (:series IS NULL OR w.series = :series)
+          AND (:sourceId IS NULL OR w.sourceId = :sourceId)
+          AND (:artistFilter IS NULL OR w.artist LIKE :artistFilter ESCAPE '\' OR w.searchMetadata LIKE :artistFilter ESCAPE '\')
+          AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
+          AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
+          AND (
+              :ftsQuery IS NULL
+              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+              OR w.id IN (
+                  SELECT t.workId FROM tracks t
+                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                  WHERE tracks_fts MATCH :ftsQuery
+              )
+              OR w.id IN (
+                  SELECT a.workId FROM attachments a
+                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                  WHERE attachments_fts MATCH :ftsQuery
+              )
+          )
+          AND (
+              :likePattern IS NULL
+              OR w.title LIKE :likePattern ESCAPE '\'
+              OR w.rj LIKE :likePattern ESCAPE '\'
+              OR w.artist LIKE :likePattern ESCAPE '\'
+              OR w.originalTitle LIKE :likePattern ESCAPE '\'
+              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+              OR w.userTags LIKE :likePattern ESCAPE '\'
+              OR EXISTS (
+                  SELECT 1 FROM tracks t
+                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+              )
+              OR EXISTS (
+                  SELECT 1 FROM attachments a
+                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              )
+          )
+        ORDER BY w.addedAt ASC
+        """,
+    )
+    fun pagingWorksAddedAsc(
+        hasOrphanOffline: Boolean,
+        orphanOfflineIds: List<String>,
+        favoriteOnly: Boolean,
+        offlineOnly: Boolean,
+        series: String?,
+        sourceId: String? = null,
+        artistFilter: String? = null,
+        tagFilter: String? = null,
+        hasSubtitlesOnly: Boolean = false,
+        ftsQuery: String? = null,
+        likePattern: String? = null,
+    ): PagingSource<Int, WorkEntity>
+
+    @Query(
+        """
         SELECT tracks.id, tracks.workId FROM tracks
         INNER JOIN works ON works.id = tracks.workId
         WHERE works.sourceId IS NULL AND works.offlineAttachments = 0
@@ -425,6 +553,15 @@ interface LibraryDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM works WHERE coverId = :assetId AND id != :excludingWork)")
     suspend fun otherCover(assetId: String, excludingWork: String): Boolean
+
+    @Query(
+        """
+        SELECT id AS workId, coverId, offlineAttachments
+        FROM works
+        WHERE coverId IN (:assetIds)
+        """,
+    )
+    suspend fun referencedCoverWorks(assetIds: List<String>): List<WorkCoverRef>
 
     @Upsert suspend fun putWorks(works: List<WorkEntity>)
 
@@ -592,6 +729,15 @@ interface LibraryDao {
         """
         SELECT * FROM progress
         WHERE EXISTS (SELECT 1 FROM tracks WHERE tracks.id = progress.trackId AND tracks.workId = progress.workId)
+        ORDER BY updatedAt DESC LIMIT :limit
+        """,
+    )
+    fun observeRecentProgress(limit: Int): Flow<List<ProgressEntity>>
+
+    @Query(
+        """
+        SELECT * FROM progress
+        WHERE EXISTS (SELECT 1 FROM tracks WHERE tracks.id = progress.trackId AND tracks.workId = progress.workId)
         ORDER BY updatedAt DESC LIMIT 1
         """,
     )
@@ -707,7 +853,7 @@ interface LibraryDao {
             PlaylistItemEntity::class,
             OrphanOfflineCacheEntity::class,
         ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class LibraryDatabase : RoomDatabase() {
@@ -832,6 +978,21 @@ abstract class LibraryDatabase : RoomDatabase() {
                     db.execSQL(
                         "CREATE INDEX IF NOT EXISTS `index_bookmarks_trackId` ON `bookmarks` (`trackId`)",
                     )
+                }
+            }
+
+        /**
+         * v4 -> v5 migration: adds composite sort index on dlsite_purchases and drops the redundant
+         * single-column attachments(workId) index covered by (workId, kind).
+         */
+        val MIGRATION_4_5: Migration =
+            object : Migration(4, 5) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("DROP INDEX IF EXISTS `index_dlsite_purchases_sourceId`")
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_dlsite_purchases_sourceId_purchasedAt_workno` ON `dlsite_purchases` (`sourceId`, `purchasedAt`, `workno`)",
+                    )
+                    db.execSQL("DROP INDEX IF EXISTS `index_attachments_workId`")
                 }
             }
     }

@@ -431,15 +431,16 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                         }
                         throw firstError
                     }
-                    val (oldSession, oldReader) =
+                    val (oldSession, oldReader, expectedGen) =
                         synchronized(handleLock) {
                             broken = true
                             if (closed) throw firstError
-                            currentSession to currentReader
+                            Triple(currentSession, currentReader, currentGeneration)
                         }
                     runCatching { oldReader.close() }
                     runCatching { oldSession.close() }
                     val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
+                    if (freshGen != expectedGen) throw firstError
                     val freshSession =
                         try {
                             connect()

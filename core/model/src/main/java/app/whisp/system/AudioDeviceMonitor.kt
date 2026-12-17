@@ -6,9 +6,13 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaRoute2Info
+import android.media.MediaRouter2
+import android.media.RouteDiscoveryPreference
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.util.concurrent.Executor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,8 +65,29 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
         }
 
     init {
-        runCatching {
-            audioManager?.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+        val mainHandler = Handler(Looper.getMainLooper())
+        runCatching { audioManager?.registerAudioDeviceCallback(callback, mainHandler) }
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                val router = MediaRouter2.getInstance(context)
+                val preference =
+                    RouteDiscoveryPreference.Builder(
+                            listOf(MediaRoute2Info.FEATURE_LIVE_AUDIO),
+                            false,
+                        )
+                        .build()
+                val routeCallback =
+                    object : MediaRouter2.RouteCallback() {
+                        override fun onRoutesUpdated(routes: MutableList<MediaRoute2Info>) {
+                            refresh()
+                        }
+                    }
+                router.registerRouteCallback(
+                    Executor { mainHandler.post(it) },
+                    routeCallback,
+                    preference,
+                )
+            }
         }
     }
 

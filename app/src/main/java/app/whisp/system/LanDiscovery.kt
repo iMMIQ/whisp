@@ -112,6 +112,9 @@ object LanDiscovery {
             val discoveryListener =
                 object : NsdManager.DiscoveryListener {
                     override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                        if (closed.compareAndSet(false, true)) {
+                            trySend(emptyList())
+                        }
                         close()
                     }
 
@@ -125,7 +128,11 @@ object LanDiscovery {
 
                     override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                         if (closed.get()) return
-                        val name = serviceInfo.serviceName ?: return
+                        val rawName = serviceInfo.serviceName ?: return
+                        val normalizedKey =
+                            rawName.trim().lowercase().ifEmpty {
+                                return
+                            }
                         if (Build.VERSION.SDK_INT >= 34 && executor != null) {
                             resolveApi34(
                                 nsd,
@@ -134,9 +141,9 @@ object LanDiscovery {
                                 infoCallbacks,
                                 callbackLock,
                                 closed,
-                                name,
+                                normalizedKey,
                                 ::record,
-                                onLost = { removeByName(name) },
+                                onLost = { removeByName(rawName) },
                             )
                         } else {
                             legacyQueue?.trySend(serviceInfo)
@@ -144,7 +151,14 @@ object LanDiscovery {
                     }
 
                     override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                        removeByName(serviceInfo.serviceName)
+                        val rawName = serviceInfo.serviceName
+                        val normalizedKey = rawName?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
+                        if (Build.VERSION.SDK_INT >= 34 && normalizedKey != null) {
+                            synchronized(callbackLock) {
+                                unregisterApi34Callback(nsd, infoCallbacks, normalizedKey)
+                            }
+                        }
+                        removeByName(rawName)
                     }
                 }
 
@@ -219,6 +233,16 @@ object LanDiscovery {
             runCatching { nsd.registerServiceInfoCallback(serviceInfo, executor, cb) }
                 .onFailure { callbacks.remove(key, cb) }
         }
+    }
+
+    @RequiresApi(34)
+    private fun unregisterApi34Callback(
+        nsd: NsdManager,
+        callbacks: ConcurrentHashMap<String, Any>,
+        key: String,
+    ) {
+        val cb = callbacks.remove(key) as? NsdManager.ServiceInfoCallback ?: return
+        runCatching { nsd.unregisterServiceInfoCallback(cb) }
     }
 
     @RequiresApi(34)

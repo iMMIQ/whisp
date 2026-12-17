@@ -270,11 +270,14 @@ internal fun WorkDetailScreen(
                                 trackStates.any { it.state == Download.STATE_STOPPED }
                         val pct =
                             if (detail.tracks.isEmpty()) 0f
-                            else
-                                trackStates
-                                    .map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }
-                                    .sum() / (detail.tracks.size * 100f)
-                        WorkDownloadSummary(complete, active, paused, pct.coerceIn(0f, 1f))
+                            else {
+                                val raw =
+                                    trackStates
+                                        .map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }
+                                        .sum() / (detail.tracks.size * 100f)
+                                ((raw.coerceIn(0f, 1f) * 100f).toInt()) / 100f
+                            }
+                        WorkDownloadSummary(complete, active, paused, pct)
                     }
                     .distinctUntilChanged()
             }
@@ -380,11 +383,12 @@ internal fun WorkDetailScreen(
             }
         }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             state = listState,
             modifier =
-                Modifier.fillMaxSize()
+                Modifier.widthIn(max = 760.dp)
+                    .fillMaxSize()
                     .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
         ) {
             item(key = "detail-header", contentType = "header") {
@@ -438,17 +442,15 @@ internal fun WorkDetailScreen(
                 )
             }
             stickyHeader(key = "detail-tabs", contentType = "tabs") {
+                val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 val stickyClearance by
                     animateDpAsState(
-                        targetValue = if (headerCollapsed) 52.dp else 0.dp,
+                        targetValue = if (headerCollapsed) statusBarTop + 52.dp else 0.dp,
                         animationSpec = tween(if (reduced) 0 else 160),
                         label = "sticky-clearance",
                     )
                 Column(
-                    Modifier.fillMaxWidth()
-                        .background(bg)
-                        .then(if (headerCollapsed) Modifier.statusBarsPadding() else Modifier)
-                        .padding(top = stickyClearance),
+                    Modifier.fillMaxWidth().background(bg).padding(top = stickyClearance),
                 ) {
                     WorkContentTabs(
                         tab = tab,

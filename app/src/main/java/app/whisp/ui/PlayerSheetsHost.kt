@@ -121,8 +121,10 @@ internal fun PlayerSheetsHost(
             onDismiss = { sheets.queue = false },
             detail = detail,
             onSwitchSectionTrack = { targetTrackId ->
-                val savedPos = graph.library.savedTrackPosition(targetTrackId)
-                playback.playWork(detail, targetTrackId, startPosition = savedPos)
+                scope.launch {
+                    val savedPos = graph.library.loadSavedTrackPosition(targetTrackId)
+                    playback.playWork(detail, targetTrackId, startPosition = savedPos)
+                }
             },
         )
     }
@@ -293,13 +295,15 @@ internal fun PlayerSheetsHost(
             },
             onSearchWork = { q -> playback.subtitles.searchWorkSubtitles(detail, q) },
             onJumpTrack = { targetTrack, cue ->
-                val offset = graph.library.subtitleOffsetFor(targetTrack.id)
-                onFollowSignal()
-                playback.playWork(
-                    detail,
-                    targetTrack.id,
-                    startPosition = (cue.startMs + offset).coerceAtLeast(0L),
-                )
+                scope.launch {
+                    val offset = graph.library.loadSubtitleOffset(targetTrack.id)
+                    onFollowSignal()
+                    playback.playWork(
+                        detail,
+                        targetTrack.id,
+                        startPosition = (cue.startMs + offset).coerceAtLeast(0L),
+                    )
+                }
             },
             onDismiss = { sheets.subtitleSearch = false },
         )

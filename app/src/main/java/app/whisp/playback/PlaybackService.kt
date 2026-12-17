@@ -202,7 +202,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (::runtime.isInitialized) runtime.saveProgress(immediate = true)
         if (::player.isInitialized && !player.playWhenReady && !player.isPlaying) {
-            graph.playback.releaseControllerIfIdle(requireNoActiveUi = false)
+            graph.playback.releaseControllerIfIdle(requireNoActiveUi = false, ignoreLoop = true)
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -216,7 +216,7 @@ class PlaybackService : MediaLibraryService() {
         if (::player.isInitialized) player.release()
         session = null
         invalidateSessionState = null
-        WhispWidgetProvider.requestUpdate(this)
+        WhispWidgetProvider.requestUpdate(applicationContext)
         super.onDestroy()
     }
 }

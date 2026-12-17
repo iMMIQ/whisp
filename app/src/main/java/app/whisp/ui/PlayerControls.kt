@@ -650,7 +650,7 @@ internal fun PlayerControls(
                 IconAction(
                     if (detail.work.favorite) WhispIcons.Filled.Favorite
                     else WhispIcons.Outlined.FavoriteBorder,
-                    stringResource(R.string.action_favorite),
+                    if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
                     if (detail.work.favorite) Rose else Muted,
                     feedback = true,
                     action = actions.onToggleFavorite,
@@ -763,7 +763,7 @@ internal fun PlayerControls(
             Box(contentAlignment = Alignment.Center) {
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
-                val scale by
+                val scaleState =
                     animateFloatAsState(
                         if (pressed && !reduced) .92f else 1f,
                         if (reduced) snap()
@@ -822,8 +822,9 @@ internal fun PlayerControls(
                             if (playing) WhispIcons.Filled.Pause else WhispIcons.Filled.PlayArrow,
                             playControlLabel(state),
                             Modifier.size(32.dp).graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
+                                val s = scaleState.value
+                                scaleX = s
+                                scaleY = s
                             },
                         )
                     }
@@ -867,6 +868,7 @@ internal fun PlayerControls(
                 if (state.shuffleEnabled) Rose else Muted,
                 enabled = opening == null && hasQueue,
                 haptic = HapticKind.Tick,
+                stateDescription = if (state.shuffleEnabled) "随机播放已开启" else null,
                 action = actions.onOpenQueue,
             )
             IconAction(
@@ -882,6 +884,12 @@ internal fun PlayerControls(
                 stringResource(R.string.action_fragments),
                 if (state.loopStart >= 0 || markA >= 0) Rose else Muted,
                 haptic = HapticKind.Tick,
+                stateDescription =
+                    when {
+                        state.loopStart >= 0 -> "片段循环已开启"
+                        markA >= 0 -> "已标记起点"
+                        else -> null
+                    },
                 action = actions.onOpenFragments,
             )
             IconAction(
@@ -889,6 +897,8 @@ internal fun PlayerControls(
                 stringResource(R.string.action_sleep_timer),
                 if (state.timerEnd > 0 || state.timerStopAfterTrack) Rose else Muted,
                 haptic = HapticKind.Tick,
+                stateDescription =
+                    if (state.timerEnd > 0 || state.timerStopAfterTrack) "定时停止已开启" else null,
                 action = actions.onOpenTimer,
             )
             IconAction(
@@ -896,6 +906,9 @@ internal fun PlayerControls(
                 stringResource(R.string.action_more_playback),
                 if (abs(state.speed - 1f) > 0.01f || settings.hasDspEffects) Rose else Muted,
                 haptic = HapticKind.Tick,
+                stateDescription =
+                    if (abs(state.speed - 1f) > 0.01f || settings.hasDspEffects) "已启用倍速或音效调节"
+                    else null,
                 action = actions.onOpenMore,
             )
         }

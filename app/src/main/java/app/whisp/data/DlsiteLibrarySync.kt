@@ -34,6 +34,7 @@ internal class DlsiteLibrarySync(
         sourceId: String,
         full: Boolean = false,
         client: DlsiteAccountClient? = null,
+        enrich: Boolean = true,
     ) {
         val activeClient = client ?: sources.dlsiteAccount(sourceId)
         val source =
@@ -59,10 +60,12 @@ internal class DlsiteLibrarySync(
             sources.requireDlsiteClient(sourceId, activeClient)
             library.database.withTransaction {
                 val latest = library.dao.source(sourceId) ?: throw CancellationException("来源已移除")
+                val syncedWorknos = synced.works.map { it.workno }
                 val existingByWorkno =
-                    library.dao.dlsitePurchasesForSource(sourceId).associate {
-                        it.workno to decodeOwnedWork(it.snapshot)
-                    }
+                    chunkedQuery(syncedWorknos) {
+                            library.dao.dlsitePurchasesByWorknos(sourceId, it)
+                        }
+                        .associate { it.workno to decodeOwnedWork(it.snapshot) }
                 library.dao.putDlsitePurchases(
                     synced.works.map {
                         val old = existingByWorkno[it.workno]
@@ -89,10 +92,10 @@ internal class DlsiteLibrarySync(
                 library.dao.putSource(latest.copy(lastScan = synced.completedAt, error = null))
             }
         }
-        enrichCatalog(sourceId, activeClient)
+        if (enrich) enrichCatalog(sourceId, activeClient)
     }
 
-    private suspend fun enrichCatalog(sourceId: String, client: DlsiteAccountClient) =
+    internal suspend fun enrichCatalog(sourceId: String, client: DlsiteAccountClient) =
         coroutineScope {
             val now = System.currentTimeMillis()
             val pending =
@@ -288,42 +291,61 @@ internal class DlsiteLibrarySync(
                 val coverUrl = metadata.coverUrl.toHttpUrlOrNull() ?: error("封面地址无效")
                 val bytes = client.fetchBytes(coverUrl.toString())
                 images.putCachedBytes(coverId, bytes)
+                val keepCustomPre =
+                    old.coverId?.let { File(library.customArtworkDir, it).isFile } == true
+                val offlineTarget = File(library.offlineDir, coverId)
+                val wroteNewOfflineCover =
+                    if (old.offlineAttachments && !keepCustomPre && !offlineTarget.isFile) {
+                        atomicFile(offlineTarget, bytes)
+                        true
+                    } else false
                 var supersededOfflineCover: String? = null
-                library.database.withTransaction {
-                    val latest = library.dao.work(id) ?: error("作品已删除")
-                    val keepCustom =
-                        latest.coverId?.let { File(library.customArtworkDir, it).isFile } == true
-                    if (latest.offlineAttachments && !keepCustom) {
-                        atomicFile(File(library.offlineDir, coverId), bytes)
-                        if (latest.coverId != null && latest.coverId != coverId) {
+                try {
+                    library.database.withTransaction {
+                        val latest = library.dao.work(id) ?: error("作品已删除")
+                        val keepCustom =
+                            latest.coverId?.let { File(library.customArtworkDir, it).isFile } ==
+                                true
+                        if (
+                            latest.offlineAttachments &&
+                                !keepCustom &&
+                                latest.coverId != null &&
+                                latest.coverId != coverId
+                        ) {
                             supersededOfflineCover = latest.coverId
                         }
-                    }
-                    val previous = decodeDlsiteDetails(library.dao.dlsiteMetadata(id)?.snapshot)
-                    val mergedDetails = metadata.details.preserving(previous)
-                    library.dao.putWorks(
-                        listOf(
-                            latest.copy(
-                                title = metadata.title,
-                                originalTitle = metadata.title,
-                                artist = metadata.artist,
-                                originalArtist = metadata.artist,
-                                series = metadata.series,
-                                coverUrl = metadata.coverUrl,
-                                coverId = if (keepCustom) latest.coverId else coverId,
-                                searchMetadata = buildSearchMetadata(mergedDetails),
+                        val previous = decodeDlsiteDetails(library.dao.dlsiteMetadata(id)?.snapshot)
+                        val mergedDetails = metadata.details.preserving(previous)
+                        library.dao.putWorks(
+                            listOf(
+                                latest.copy(
+                                    title = metadata.title,
+                                    originalTitle = metadata.title,
+                                    artist = metadata.artist,
+                                    originalArtist = metadata.artist,
+                                    series = metadata.series,
+                                    coverUrl = metadata.coverUrl,
+                                    coverId = if (keepCustom) latest.coverId else coverId,
+                                    searchMetadata = buildSearchMetadata(mergedDetails),
+                                ),
                             ),
-                        ),
-                    )
-                    library.dao.putDlsiteMetadata(
-                        DlsiteMetadataEntity(id, mergedDetails.encode()),
-                    )
+                        )
+                        library.dao.putDlsiteMetadata(
+                            DlsiteMetadataEntity(id, mergedDetails.encode()),
+                        )
+                    }
+                } catch (t: Throwable) {
+                    if (wroteNewOfflineCover && !library.dao.otherOfflineCover(coverId, id)) {
+                        offlineTarget.delete()
+                    }
+                    throw t
                 }
                 supersededOfflineCover?.let { previousCover ->
                     if (!library.dao.otherOfflineCover(previousCover, id)) {
                         File(library.offlineDir, previousCover).delete()
                     }
                 }
+                library.invalidateResumeWork(id)
                 library.storageChanged()
             }
         }

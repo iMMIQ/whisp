@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -336,7 +335,8 @@ internal fun AsmrServerSheet(
                             if (existing == null) onSaved(targetId)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("asmr-login-submit"),
+                    modifier =
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("asmr-login-submit"),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(WhispIcons.AutoMirrored.Outlined.Login, null, Modifier.size(18.dp))
@@ -368,7 +368,7 @@ internal fun AsmrServerSheet(
                 )
             }
 
-            AnimatedVisibility(visible = showAdvanced) {
+            WhispExpandVisibility(visible = showAdvanced) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     WhispTextField(name, { name = it }, label = "名称", enabled = !busy)
                     WhispTextField(

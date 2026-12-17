@@ -121,17 +121,26 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         // Clear stale filter / envelope history when an effect is toggled off or re-enabled, and
         // smoothly ramp across the night-dynamics makeup step to avoid mid-playback clicks.
         val nightActive = nightStrength > 0
+        fun makeupFor(strength: Int): Float =
+            when (strength) {
+                1 -> 1.22f
+                3 -> 1.65f
+                else -> 1.42f
+            }
         if (hasProcessedFrames && nightActive != prevNightActive) {
             val transitionStrength = if (nightActive) nightStrength else prevNightStrength
-            val makeup =
-                when (transitionStrength) {
-                    1 -> 1.22f
-                    3 -> 1.65f
-                    else -> 1.42f
-                }
+            val makeup = makeupFor(transitionStrength)
             smoothedGainLinear =
                 (if (nightActive) smoothedGainLinear / makeup else smoothedGainLinear * makeup)
                     .coerceIn(0.25f, 4f)
+        } else if (
+            hasProcessedFrames &&
+                nightActive &&
+                prevNightActive &&
+                nightStrength != prevNightStrength
+        ) {
+            val ratio = makeupFor(prevNightStrength) / makeupFor(nightStrength)
+            smoothedGainLinear = (smoothedGainLinear * ratio).coerceIn(0.25f, 4f)
         }
         if (!nightActive || !prevNightActive) dspState[0] = 0f
         prevNightActive = nightActive
@@ -376,9 +385,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
                 multiFrameScratch[1] = tmp
             }
             if (mono && channels > 1) {
-                var rawSum = 0f
-                for (c in 0 until channels) rawSum += multiFrameScratch[c]
-                val avg = rawSum / channels
+                var avg = 0f
+                val invChannels = 1f / channels
+                for (c in 0 until channels) avg += multiFrameScratch[c] * invChannels
+                avg = sanitizeFloat(avg)
                 for (c in 0 until channels) multiFrameScratch[c] = avg
             }
             var peak = 0f
@@ -438,7 +448,7 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             var i = 0
             if (mono) {
                 while (i < sampleCount) {
-                    val m = ((samples[i].toInt() + samples[i + 1].toInt()) / 2).toShort()
+                    val m = Math.floorDiv(samples[i].toInt() + samples[i + 1].toInt(), 2).toShort()
                     samples[i] = m
                     samples[i + 1] = m
                     i += 2
@@ -489,7 +499,7 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             var l = sanitizeFloat(floats[i])
             var r = sanitizeFloat(floats[i + 1])
             if (mono) {
-                val m = (l + r) * 0.5f
+                val m = sanitizeFloat(l * 0.5f + r * 0.5f)
                 l = m
                 r = m
             } else if (swap) {
@@ -582,7 +592,8 @@ class WhispAudioProcessor : BaseAudioProcessor() {
 
     private fun sanitizeFloat(sample: Float): Float = if (sample.isFinite()) sample else 0f
 
-    private fun flushDenormal(value: Float): Float = if (abs(value) < 1e-20f) 0f else value
+    private fun flushDenormal(value: Float): Float =
+        if (!value.isFinite() || abs(value) < 1e-20f) 0f else value
 
     private fun softClip(sample: Float): Float {
         val clean = sanitizeFloat(sample)

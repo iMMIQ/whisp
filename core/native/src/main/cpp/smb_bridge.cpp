@@ -24,6 +24,8 @@ struct SmbOps {
         if (strstr(err, "STATUS_LOGON_FAILURE") || strstr(err, "LOGON_FAILURE") ||
             strstr(err, "WRONG_PASSWORD"))
             message = "SMB：账号或密码不正确";
+        else if (strstr(err, "Encryption required") || strstr(err, "no encryption"))
+            message = "SMB：服务器不支持 SMB3 加密，请检查 NAS 配置或在来源设置中允许未加密共享";
         else if (code == -EACCES || code == -EPERM || strstr(err, "STATUS_ACCESS_DENIED") ||
                  strstr(err, "ACCESS_DENIED"))
             message = "SMB：没有共享或目录的读取权限";

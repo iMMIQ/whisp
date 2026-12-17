@@ -318,9 +318,12 @@ internal fun SubtitleSearchSheet(
                         cue.secondaryText?.contains(q, ignoreCase = true) == true
                 }
         }
-    LaunchedEffect(searchAllTracks, query, onSearchWork) {
+    val currentOnSearchWork by rememberUpdatedState(onSearchWork)
+    val hasWorkSearch = onSearchWork != null
+    LaunchedEffect(searchAllTracks, query, hasWorkSearch) {
         val q = query.trim()
-        if (!searchAllTracks || onSearchWork == null || q.isEmpty()) {
+        val searchFn = currentOnSearchWork
+        if (!searchAllTracks || searchFn == null || q.isEmpty()) {
             workMatches = emptyList()
             workSearchError = null
             searchingWork = false
@@ -329,7 +332,7 @@ internal fun SubtitleSearchSheet(
         searchingWork = true
         workSearchError = null
         delay(220L)
-        val result = runCatching { onSearchWork(q) }
+        val result = runCatching { searchFn(q) }
         workMatches = result.getOrDefault(emptyList())
         workSearchError =
             result.exceptionOrNull()?.let {

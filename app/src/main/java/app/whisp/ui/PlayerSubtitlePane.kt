@@ -152,7 +152,10 @@ internal fun PlayerSubtitles(
             subtitles.embeddedSubtitle.isNotBlank() &&
             activeTrackId == track.id
     ) {
-        Box(modifier.testTag("subtitle-pane").padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier.testTag("subtitle-pane").verticalScroll(rememberScrollState()).padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 subtitles.embeddedSubtitle,
                 color = Cream,

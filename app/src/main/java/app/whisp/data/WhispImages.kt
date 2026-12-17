@@ -161,21 +161,26 @@ class WhispImages(
     suspend fun purgeBatch(workAssets: List<Pair<String, Set<String>>>) =
         withContext(Dispatchers.IO) {
             if (workAssets.isEmpty()) return@withContext
+            val excludedWorks = workAssets.mapTo(HashSet(workAssets.size)) { it.first }
+            val allAssets = LinkedHashSet<String>()
+            workAssets.forEach { (_, assets) -> allAssets.addAll(assets) }
+            if (allAssets.isEmpty()) return@withContext
+            val coverRefs =
+                chunkedQuery(allAssets.toList()) { dao.referencedCoverWorks(it) }
+                    .filter { it.workId !in excludedWorks }
+            val keptOffline = HashSet<String>()
+            val keptAny = HashSet<String>()
+            for (ref in coverRefs) {
+                keptAny += ref.coverId
+                if (ref.offlineAttachments) keptOffline += ref.coverId
+            }
             val removedIds = HashSet<String>()
-            for ((workId, assets) in workAssets) {
-                if (assets.isEmpty()) continue
-                val assetList = assets.toList()
-                val keptOffline =
-                    chunkedQuery(assetList) { dao.referencedOfflineCovers(it, workId) }.toHashSet()
-                val keptAny =
-                    chunkedQuery(assetList) { dao.referencedCovers(it, workId) }.toHashSet()
-                for (asset in assetList) {
-                    if (asset !in keptOffline) File(offlineDir, asset).delete()
-                    if (asset !in keptAny) {
-                        File(customArtworkDir, asset).delete()
-                        diskCache.remove("img:$asset")
-                        removedIds += asset
-                    }
+            for (asset in allAssets) {
+                if (asset !in keptOffline) File(offlineDir, asset).delete()
+                if (asset !in keptAny) {
+                    File(customArtworkDir, asset).delete()
+                    diskCache.remove("img:$asset")
+                    removedIds += asset
                 }
             }
             evictMemoryKeys(removedIds)

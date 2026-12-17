@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -166,18 +167,20 @@ internal fun AttachmentDialog(
             }
         }
         decoded.chunks?.let { parts ->
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 550.dp),
-                contentPadding = PaddingValues(24.dp),
-            ) {
-                itemsIndexed(parts, key = { idx, _ -> idx }) { _, chunk ->
-                    Text(
-                        chunk,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Cream,
-                        lineHeight = 28.sp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            SelectionContainer {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 550.dp),
+                    contentPadding = PaddingValues(24.dp),
+                ) {
+                    itemsIndexed(parts, key = { idx, _ -> idx }) { _, chunk ->
+                        Text(
+                            chunk,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Cream,
+                            lineHeight = 28.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }

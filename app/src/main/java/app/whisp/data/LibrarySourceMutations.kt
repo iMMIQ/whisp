@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.data
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Source registration, connection validation, and ASMR.ONE mirror/session configuration. */
 internal class LibrarySourceMutations(
+    private val database: LibraryDatabase,
     private val dao: LibraryDao,
     private val sources: SourceRegistry,
 ) {
@@ -132,36 +134,43 @@ internal class LibrarySourceMutations(
         root: String,
         token: String? = null,
     ): Boolean {
-        val existing = requireAsmrSource(sourceId)
         val url = AsmrOneClient.normalizeRootUrl(root)
         val normalized = url.toString()
-        val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
-        val sameCluster = oldHost.isNotEmpty() && AsmrOneClient.sameTrustCluster(oldHost, url.host)
-        val hadAuth = existing.secret.isNotBlank() || existing.username.isNotBlank()
-        val clearedAuth = !sameCluster && token == null && hadAuth
-        val nextSecret =
-            when {
-                token != null && token.isBlank() -> ""
-                token != null -> sources.secrets.encrypt(token.trim())
-                sameCluster -> existing.secret
-                else -> ""
-            }
-        val nextUsername =
-            when {
-                token != null -> ""
-                sameCluster -> existing.username
-                else -> ""
-            }
-        dao.putSource(
-            existing.copy(
-                name = name.trim().ifBlank { url.host },
-                root = normalized,
-                username = nextUsername,
-                secret = nextSecret,
-                error = null,
-            ),
-        )
+        val encryptedToken =
+            if (token != null && token.isNotBlank()) sources.secrets.encrypt(token.trim()) else null
+        val clearedAuth = database.withTransaction {
+            val existing = requireAsmrSource(sourceId)
+            val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
+            val sameCluster =
+                oldHost.isNotEmpty() && AsmrOneClient.sameTrustCluster(oldHost, url.host)
+            val hadAuth = existing.secret.isNotBlank() || existing.username.isNotBlank()
+            val cleared = !sameCluster && token == null && hadAuth
+            val nextSecret =
+                when {
+                    token != null && token.isBlank() -> ""
+                    encryptedToken != null -> encryptedToken
+                    sameCluster -> existing.secret
+                    else -> ""
+                }
+            val nextUsername =
+                when {
+                    token != null -> ""
+                    sameCluster -> existing.username
+                    else -> ""
+                }
+            dao.putSource(
+                existing.copy(
+                    name = name.trim().ifBlank { url.host },
+                    root = normalized,
+                    username = nextUsername,
+                    secret = nextSecret,
+                    error = null,
+                ),
+            )
+            cleared
+        }
         sources.secrets.evict(sourceId)
+        sources.evictAsmrClient(sourceId)
         return clearedAuth
     }
 
@@ -183,16 +192,19 @@ internal class LibrarySourceMutations(
                 AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
             }
         val encrypted = sources.secrets.encrypt(session.token)
-        val latest = requireAsmrSource(sourceId)
-        dao.putSource(
-            latest.copy(
-                root = targetUrl.toString(),
-                username = session.username,
-                secret = encrypted,
-                error = null,
-            ),
-        )
+        database.withTransaction {
+            val latest = requireAsmrSource(sourceId)
+            dao.putSource(
+                latest.copy(
+                    root = targetUrl.toString(),
+                    username = session.username,
+                    secret = encrypted,
+                    error = null,
+                ),
+            )
+        }
         sources.secrets.evict(sourceId)
+        sources.evictAsmrClient(sourceId)
         return session
     }
 
@@ -203,23 +215,28 @@ internal class LibrarySourceMutations(
             session.username.isNotBlank() &&
                 (existing.username != session.username || existing.error != null)
         ) {
-            val latest = dao.source(sourceId)
-            if (
-                latest != null &&
-                    latest.kindType == SourceKind.ASMRONE &&
-                    latest.secret == existing.secret &&
-                    latest.root == existing.root
-            ) {
-                dao.putSource(latest.copy(username = session.username, error = null))
+            database.withTransaction {
+                val latest = dao.source(sourceId)
+                if (
+                    latest != null &&
+                        latest.kindType == SourceKind.ASMRONE &&
+                        latest.secret == existing.secret &&
+                        latest.root == existing.root
+                ) {
+                    dao.putSource(latest.copy(username = session.username, error = null))
+                }
             }
         }
         return session
     }
 
     suspend fun logoutAsmrOne(sourceId: String) {
-        val existing = dao.source(sourceId) ?: return
-        require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
-        dao.putSource(existing.copy(username = "", secret = "", error = null))
+        database.withTransaction {
+            val existing = dao.source(sourceId) ?: return@withTransaction
+            require(existing.kindType == SourceKind.ASMRONE) { "来源类型不匹配" }
+            dao.putSource(existing.copy(username = "", secret = "", error = null))
+        }
         sources.secrets.evict(sourceId)
+        sources.evictAsmrClient(sourceId)
     }
 }

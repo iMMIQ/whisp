@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -179,14 +180,15 @@ internal fun PdfViewerDialog(
     var loading by remember(attachment.id) { mutableStateOf(true) }
     var error by remember(attachment.id) { mutableStateOf<String?>(null) }
     var nightInvert by rememberSaveable { mutableStateOf(true) }
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panX by remember { mutableFloatStateOf(0f) }
+    val zoomScaleState = remember { mutableFloatStateOf(1f) }
+    val panXState = remember { mutableFloatStateOf(0f) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val listState = rememberLazyListState()
+    // Quantize render width to discrete tiers (1x / 2x) so pinch gestures never thrash
+    // PdfRenderer or evict cached pages on intermediate touch frames.
+    val zoomTier by remember { derivedStateOf { if (zoomScaleState.floatValue >= 1.45f) 2 else 1 } }
     val effectiveRenderWidthPx =
-        remember(targetWidthPx, zoomScale) {
-            (targetWidthPx * zoomScale.coerceIn(1f, 2f)).toInt().coerceIn(720, 2048)
-        }
+        remember(targetWidthPx, zoomTier) { (targetWidthPx * zoomTier).coerceIn(720, 2048) }
 
     LaunchedEffect(attachment.id) {
         loading = true
@@ -266,19 +268,13 @@ internal fun PdfViewerDialog(
                         }
                     }
                 }
-                if (zoomScale > 1.02f) {
-                    TextButton(
-                        onClick = {
-                            zoomScale = 1f
-                            panX = 0f
-                        },
-                    ) {
-                        Text(
-                            "${(zoomScale * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelMedium.tnum,
-                        )
-                    }
-                }
+                PdfZoomResetButton(
+                    zoomScaleState = zoomScaleState,
+                    onReset = {
+                        zoomScaleState.floatValue = 1f
+                        panXState.floatValue = 0f
+                    },
+                )
                 IconAction(
                     if (nightInvert) WhispIcons.Outlined.DarkMode
                     else WhispIcons.Outlined.LightMode,
@@ -293,30 +289,32 @@ internal fun PdfViewerDialog(
             Box(
                 Modifier.weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
                     .onSizeChanged { viewportSize = it }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onDoubleTap = {
-                                if (zoomScale > 1.05f) {
-                                    zoomScale = 1f
-                                    panX = 0f
+                                if (zoomScaleState.floatValue > 1.05f) {
+                                    zoomScaleState.floatValue = 1f
+                                    panXState.floatValue = 0f
                                 } else {
-                                    zoomScale = 2.0f
-                                    panX = 0f
+                                    zoomScaleState.floatValue = 2.0f
+                                    panXState.floatValue = 0f
                                 }
                             },
                         )
                     }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, _ ->
-                            val nextZoom = (zoomScale * zoom).coerceIn(1f, 3f)
-                            zoomScale = nextZoom
+                            val nextZoom = (zoomScaleState.floatValue * zoom).coerceIn(1f, 3f)
+                            zoomScaleState.floatValue = nextZoom
                             if (nextZoom <= 1.02f) {
-                                panX = 0f
+                                panXState.floatValue = 0f
                             } else {
                                 val maxPanX =
                                     ((viewportSize.width * (nextZoom - 1f)) / 2f).coerceAtLeast(0f)
-                                panX = (panX + pan.x).coerceIn(-maxPanX, maxPanX)
+                                panXState.floatValue =
+                                    (panXState.floatValue + pan.x).coerceIn(-maxPanX, maxPanX)
                             }
                         }
                     },
@@ -351,9 +349,10 @@ internal fun PdfViewerDialog(
                                 state = listState,
                                 modifier =
                                     Modifier.fillMaxSize().graphicsLayer {
-                                        scaleX = zoomScale
-                                        scaleY = zoomScale
-                                        translationX = panX
+                                        val s = zoomScaleState.floatValue
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX = panXState.floatValue
                                     },
                                 contentPadding =
                                     PaddingValues(horizontal = 12.dp, vertical = 14.dp),
@@ -376,6 +375,22 @@ internal fun PdfViewerDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PdfZoomResetButton(zoomScaleState: FloatState, onReset: () -> Unit) {
+    val pct by
+        remember(zoomScaleState) {
+            derivedStateOf {
+                val s = zoomScaleState.floatValue
+                if (s > 1.02f) (s * 100).toInt() else 0
+            }
+        }
+    if (pct > 0) {
+        TextButton(onClick = onReset) {
+            Text("$pct%", style = MaterialTheme.typography.labelMedium.tnum)
         }
     }
 }

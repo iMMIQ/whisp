@@ -212,21 +212,20 @@ class SubtitleLoader(
     }
 
     fun load(id: String?, force: Boolean = false, allowDeferred: Boolean = true) {
-        val selection = id?.let { library.subtitleSelectionFor(it) }
         if (
             !force &&
                 id != null &&
                 id == currentTrackId &&
-                selection == lastSelection &&
                 (job?.isActive == true || (allowDeferred && deferredTrackId == id))
         ) {
             return
         }
+        val trackChanged = id != currentTrackId
         job?.cancel()
         deferredTrackId = null
         currentTrackId = id
         activeTrackIdFlow.value = id
-        lastSelection = selection
+        if (trackChanged) lastSelection = null
         cues.value = emptyList()
         displayCues.value = emptyList()
         activePrimaryId.value = null
@@ -243,7 +242,7 @@ class SubtitleLoader(
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val track = library.track(id) ?: return@launch
-                    val effectiveSelection = selection ?: library.loadSubtitleSelection(id)
+                    val effectiveSelection = library.loadSubtitleSelection(id)
                     lastSelection = effectiveSelection
                     val (primaryId, secondaryId) = resolveSubtitleIds(track, effectiveSelection)
                     if (currentTrackId == id) {

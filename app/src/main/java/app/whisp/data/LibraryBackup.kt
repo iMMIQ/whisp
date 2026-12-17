@@ -22,8 +22,8 @@ import kotlinx.serialization.json.encodeToStream
 
 private val backupJson = Json {
     ignoreUnknownKeys = true
-    prettyPrint = true
-    encodeDefaults = true
+    prettyPrint = false
+    encodeDefaults = false
 }
 
 @Serializable
@@ -168,6 +168,9 @@ object LibraryBackup {
                 java.io.ByteArrayOutputStream().also { buf ->
                     backupJson.encodeToStream(snapshot, buf)
                 }
+            if (payload.size() > MAX_BACKUP_BYTES) {
+                error("备份体积超出上限（${MAX_BACKUP_BYTES / (1024 * 1024)} MiB）")
+            }
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 payload.writeTo(out)
                 out.flush()
@@ -184,35 +187,56 @@ object LibraryBackup {
             val settings = settingsStore.settingsUpdates.first()
             val deviceProfiles = settingsStore.currentDeviceAudioProfiles()
             val sleepAnchor = settingsStore.currentSleepStartAnchor()
-            val allWorks = library.dao.allWorks()
-            val rjByWorkId = allWorks.associate { it.id to it.rj }
-            val rawProgress = library.dao.allProgress()
-            val rawBookmarks = library.dao.allBookmarks()
-            val rawTrackStates = library.dao.allTrackStates()
-            val rawPlaylists = library.dao.allPlaylists()
-            val rawPlaylistItems = library.dao.allPlaylistItems()
+            val (
+                allWorks,
+                rawProgress,
+                rawBookmarks,
+                rawTrackStates,
+                rawPlaylists,
+                rawPlaylistItems,
+                tracksById,
+                attachmentsById,
+            ) = library.database.withTransaction {
+                val works = library.dao.allWorks()
+                val progress = library.dao.allProgress()
+                val bookmarks = library.dao.allBookmarks()
+                val trackStates = library.dao.allTrackStates()
+                val playlists = library.dao.allPlaylists()
+                val playlistItems = library.dao.allPlaylistItems()
 
-            val referencedTrackIds = buildSet {
-                rawProgress.forEach { add(it.trackId) }
-                rawBookmarks.forEach { add(it.trackId) }
-                rawTrackStates.forEach { add(it.trackId) }
-                rawPlaylistItems.forEach { add(it.trackId) }
-            }
-                .toList()
-            val tracksById =
-                chunkedQuery(referencedTrackIds) { library.dao.tracksByIds(it) }
-                    .associateBy { it.id }
-
-            val referencedAttachmentIds = buildSet {
-                rawTrackStates.forEach { state ->
-                    state.primarySubtitleId?.let(::add)
-                    state.secondarySubtitleId?.let(::add)
+                val referencedTrackIds = buildSet {
+                    progress.forEach { add(it.trackId) }
+                    bookmarks.forEach { add(it.trackId) }
+                    trackStates.forEach { add(it.trackId) }
+                    playlistItems.forEach { add(it.trackId) }
                 }
+                    .toList()
+                val tracks =
+                    chunkedQuery(referencedTrackIds) { library.dao.tracksByIds(it) }
+                        .associateBy { it.id }
+
+                val referencedAttachmentIds = buildSet {
+                    trackStates.forEach { state ->
+                        state.primarySubtitleId?.let(::add)
+                        state.secondarySubtitleId?.let(::add)
+                    }
+                }
+                    .toList()
+                val attachments =
+                    chunkedQuery(referencedAttachmentIds) { library.dao.attachmentsByIds(it) }
+                        .associateBy { it.id }
+                ExportReadBundle(
+                    works = works,
+                    progress = progress,
+                    bookmarks = bookmarks,
+                    trackStates = trackStates,
+                    playlists = playlists,
+                    playlistItems = playlistItems,
+                    tracksById = tracks,
+                    attachmentsById = attachments,
+                )
             }
-                .toList()
-            val attachmentsById =
-                chunkedQuery(referencedAttachmentIds) { library.dao.attachmentsByIds(it) }
-                    .associateBy { it.id }
+            val rjByWorkId = allWorks.associate { it.id to it.rj }
 
             val customizedWorks =
                 allWorks
@@ -330,6 +354,7 @@ object LibraryBackup {
                 var restoredProgress = 0
                 var restoredBookmarks = 0
                 var restoredPlaylists = 0
+                library.flushPlaybackProgress()
                 library.database.withTransaction {
                     val existingWorks = library.dao.allWorks()
                     val byId = existingWorks.associateBy { it.id }.toMutableMap()
@@ -458,8 +483,8 @@ object LibraryBackup {
                         if (updated != current) {
                             byId[current.id] = updated
                             dirtyWorks[current.id] = updated
+                            restoredWorks++
                         }
-                        restoredWorks++
                     }
                     dirtyWorks.values.chunked(500).forEach { library.dao.putWorks(it) }
 
@@ -487,6 +512,8 @@ object LibraryBackup {
                         library.dao.saveProgressBatch(it)
                     }
 
+                    val existingBookmarksById =
+                        library.dao.allBookmarks().associateBy { it.id }.toMutableMap()
                     val dirtyBookmarks = ArrayList<BookmarkEntity>(snapshot.bookmarks.size)
                     for (entry in snapshot.bookmarks) {
                         val target = resolveWork(entry.workId, entry.rj) ?: continue
@@ -495,10 +522,22 @@ object LibraryBackup {
                                 ?: continue
                         val posMs = entry.positionMs.coerceAtLeast(0L)
                         val validEndMs = entry.endMs?.takeIf { it > posMs }
+                        val candidateId = entry.id.trim().takeIf(String::isNotEmpty)
+                        val existingOwner = candidateId?.let(existingBookmarksById::get)
                         val bookmarkId =
-                            entry.id.trim().takeIf(String::isNotEmpty)
-                                ?: stableId("bm|${target.id}|$resolvedTrackId|$posMs")
-                        dirtyBookmarks +=
+                            if (
+                                candidateId != null &&
+                                    (existingOwner == null ||
+                                        (existingOwner.workId == target.id &&
+                                            existingOwner.trackId == resolvedTrackId))
+                            ) {
+                                candidateId
+                            } else {
+                                stableId(
+                                    "bm|${target.id}|$resolvedTrackId|$posMs|${validEndMs ?: -1}|${candidateId.orEmpty()}",
+                                )
+                            }
+                        val entity =
                             BookmarkEntity(
                                 id = bookmarkId,
                                 workId = target.id,
@@ -507,6 +546,8 @@ object LibraryBackup {
                                 title = entry.title.trim().take(200),
                                 endMs = validEndMs,
                             )
+                        existingBookmarksById[bookmarkId] = entity
+                        dirtyBookmarks += entity
                         restoredBookmarks++
                     }
                     dirtyBookmarks.chunked(500).forEach { library.dao.saveBookmarks(it) }
@@ -596,15 +637,16 @@ object LibraryBackup {
                         val resolvedItems =
                             pl.items
                                 .sortedBy { it.position }
-                                .mapNotNull { item ->
+                                .mapIndexedNotNull { idx, item ->
                                     val target =
-                                        resolveWork(item.workId, item.rj) ?: return@mapNotNull null
+                                        resolveWork(item.workId, item.rj)
+                                            ?: return@mapIndexedNotNull null
                                     val resolvedTrackId =
                                         resolveTrackId(
                                             target.id,
                                             item.trackId,
                                             item.trackRelativePath,
-                                        ) ?: return@mapNotNull null
+                                        ) ?: return@mapIndexedNotNull null
                                     val startMs = item.startMs?.coerceAtLeast(0L)
                                     val endMs =
                                         item.endMs?.takeIf { end ->
@@ -616,7 +658,7 @@ object LibraryBackup {
                                             rawId
                                         } else {
                                             stableId(
-                                                    "pli|$playlistId|$resolvedTrackId|${item.position}|${startMs ?: -1}|${endMs ?: -1}",
+                                                    "pli|$playlistId|$idx|$resolvedTrackId|${item.position}|${startMs ?: -1}|${endMs ?: -1}",
                                                 )
                                                 .also { seenPlaylistItemIds.add(it) }
                                         }
@@ -674,6 +716,7 @@ object LibraryBackup {
                     restoredPlaylists,
                 )
             }
+        library.clearResumeWorkCache()
         settingsStore.restoreBackup(
             settings = snapshot.settings,
             deviceProfiles = snapshot.deviceAudioProfiles,
@@ -682,6 +725,17 @@ object LibraryBackup {
         return summary
     }
 }
+
+private data class ExportReadBundle(
+    val works: List<WorkEntity>,
+    val progress: List<ProgressEntity>,
+    val bookmarks: List<BookmarkEntity>,
+    val trackStates: List<TrackStateEntity>,
+    val playlists: List<PlaylistEntity>,
+    val playlistItems: List<PlaylistItemEntity>,
+    val tracksById: Map<String, TrackEntity>,
+    val attachmentsById: Map<String, AttachmentEntity>,
+)
 
 class AutoBackupWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
@@ -694,6 +748,9 @@ class AutoBackupWorker(context: Context, params: WorkerParameters) :
             Result.success()
         } catch (e: CancellationException) {
             throw e
+        } catch (_: SecurityException) {
+            graph.messages.tryEmit("自动备份文件权限已失效，请在设置中重新选择")
+            Result.failure()
         } catch (_: Exception) {
             if (runAttemptCount >= 2) Result.failure() else Result.retry()
         }

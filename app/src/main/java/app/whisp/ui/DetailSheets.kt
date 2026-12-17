@@ -2,7 +2,9 @@
 package app.whisp.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,48 +29,52 @@ internal fun DetailDownloadSectionPickerSheet(
     onDismiss: () -> Unit,
 ) {
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
-        Text(
-            "选择离线下载版本",
-            style = MaterialTheme.typography.headlineSmall,
-            color = Cream,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-        )
-        Text(
-            "多版本作品可只下载指定格式以节省存储空间",
-            style = MaterialTheme.typography.bodySmall,
-            color = Muted,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
-        )
-        sections.forEach { section ->
-            val sizeLabel =
-                formatBytesCompact(section.totalBytes).takeIf { section.totalBytes > 0L }
-            val sub =
-                if (sizeLabel != null) "${section.tracks.size} 曲 · $sizeLabel"
-                else "${section.tracks.size} 曲"
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
+        ) {
+            Text(
+                "选择离线下载版本",
+                style = MaterialTheme.typography.headlineSmall,
+                color = Cream,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+            )
+            Text(
+                "多版本作品可只下载指定格式以节省存储空间",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+            )
+            sections.forEach { section ->
+                val sizeLabel =
+                    formatBytesCompact(section.totalBytes).takeIf { section.totalBytes > 0L }
+                val sub =
+                    if (sizeLabel != null) "${section.tracks.size} 曲 · $sizeLabel"
+                    else "${section.tracks.size} 曲"
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Download,
+                    title = section.title,
+                    subtitle = sub,
+                    onClick = {
+                        dismiss()
+                        onDownloadSection(section)
+                    },
+                )
+            }
+            val totalTrackBytes = detail.tracks.sumOf { it.size.coerceAtLeast(0L) }
+            val allSize = formatBytesCompact(totalTrackBytes).takeIf { totalTrackBytes > 0L }
             WhispSheetRow(
-                icon = WhispIcons.Outlined.Download,
-                title = section.title,
-                subtitle = sub,
+                icon = WhispIcons.Outlined.FileDownload,
+                title = "下载全部版本",
+                subtitle =
+                    if (allSize != null) "${detail.tracks.size} 曲 · $allSize"
+                    else "${detail.tracks.size} 曲",
                 onClick = {
                     dismiss()
-                    onDownloadSection(section)
+                    onDownloadAll()
                 },
             )
+            Spacer(Modifier.height(8.dp))
         }
-        val totalTrackBytes = detail.tracks.sumOf { it.size.coerceAtLeast(0L) }
-        val allSize = formatBytesCompact(totalTrackBytes).takeIf { totalTrackBytes > 0L }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.FileDownload,
-            title = "下载全部版本",
-            subtitle =
-                if (allSize != null) "${detail.tracks.size} 曲 · $allSize"
-                else "${detail.tracks.size} 曲",
-            onClick = {
-                dismiss()
-                onDownloadAll()
-            },
-        )
-        Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
 
@@ -85,61 +91,66 @@ internal fun DetailTrackMenuSheet(
     onDismiss: () -> Unit,
 ) {
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
-        Text(
-            targetTrack.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = Cream,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-        )
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.PlayArrow,
-            title = "下一首播放",
-            subtitle = "插入到当前播放曲目之后",
-            onClick = {
-                dismiss()
-                onPlayNext()
-            },
-        )
-        WhispSheetRow(
-            icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
-            title = "加入播放队列末尾",
-            onClick = {
-                dismiss()
-                onAddToQueue()
-            },
-        )
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.BookmarkAdd,
-            title = "加入自定义歌单",
-            onClick = {
-                dismiss()
-                onAddToPlaylist()
-            },
-        )
-        if (isTrackOffline) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
+        ) {
+            Text(
+                targetTrack.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = Cream,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+            )
             WhispSheetRow(
-                icon = WhispIcons.Outlined.DeleteOutline,
-                title = "移除此曲离线副本",
-                tint = MaterialTheme.colorScheme.error,
+                icon = WhispIcons.Outlined.PlayArrow,
+                title = "下一首播放",
+                subtitle = "插入到当前播放曲目之后",
                 onClick = {
                     dismiss()
-                    onRemoveOffline()
+                    onPlayNext()
                 },
             )
-        } else {
             WhispSheetRow(
-                icon = WhispIcons.Outlined.Download,
-                title = "仅离线下载此曲",
-                subtitle = formatBytesCompact(targetTrack.size).takeIf { targetTrack.size > 0L },
+                icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                title = "加入播放队列末尾",
                 onClick = {
                     dismiss()
-                    onDownloadTrack()
+                    onAddToQueue()
                 },
             )
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.BookmarkAdd,
+                title = "加入自定义歌单",
+                onClick = {
+                    dismiss()
+                    onAddToPlaylist()
+                },
+            )
+            if (isTrackOffline) {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.DeleteOutline,
+                    title = "移除此曲离线副本",
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = {
+                        dismiss()
+                        onRemoveOffline()
+                    },
+                )
+            } else {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Download,
+                    title = "仅离线下载此曲",
+                    subtitle =
+                        formatBytesCompact(targetTrack.size).takeIf { targetTrack.size > 0L },
+                    onClick = {
+                        dismiss()
+                        onDownloadTrack()
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
 
@@ -153,58 +164,62 @@ internal fun DetailDownloadManageSheet(
 ) {
     val (offline, downloading, downloadPaused, downloadProgress) = summary
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
-        Text(
-            when {
-                offline -> "已离线保存"
-                downloadPaused -> "下载已暂停 · ${(downloadProgress * 100).toInt()}%"
-                else -> "离线下载中 · ${(downloadProgress * 100).toInt()}%"
-            },
-            style = MaterialTheme.typography.headlineSmall,
-            color = Cream,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
-        )
-        if (downloading || downloadPaused) {
-            LinearProgressIndicator(
-                progress = { downloadProgress },
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 4.dp)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                color = Rose,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
+        ) {
+            Text(
+                when {
+                    offline -> "已离线保存"
+                    downloadPaused -> "下载已暂停 · ${(downloadProgress * 100).toInt()}%"
+                    else -> "离线下载中 · ${(downloadProgress * 100).toInt()}%"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+                color = Cream,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
             )
-        }
-        if (downloading) {
+            if (downloading || downloadPaused) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress },
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 4.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    color = Rose,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
+            }
+            if (downloading) {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Pause,
+                    title = "暂停下载",
+                    onClick = {
+                        onPause()
+                        dismiss()
+                    },
+                )
+            } else if (downloadPaused) {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.PlayArrow,
+                    title = "继续下载",
+                    onClick = {
+                        onResume()
+                        dismiss()
+                    },
+                )
+            }
             WhispSheetRow(
-                icon = WhispIcons.Outlined.Pause,
-                title = "暂停下载",
+                icon = WhispIcons.Outlined.DeleteOutline,
+                title = "移除离线副本",
+                subtitle = "清理此作品已下载的本地音频与附件",
+                tint = MaterialTheme.colorScheme.error,
                 onClick = {
-                    onPause()
                     dismiss()
+                    onRequestRemove()
                 },
             )
-        } else if (downloadPaused) {
-            WhispSheetRow(
-                icon = WhispIcons.Outlined.PlayArrow,
-                title = "继续下载",
-                onClick = {
-                    onResume()
-                    dismiss()
-                },
-            )
+            Spacer(Modifier.height(8.dp))
         }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.DeleteOutline,
-            title = "移除离线副本",
-            subtitle = "清理此作品已下载的本地音频与附件",
-            tint = MaterialTheme.colorScheme.error,
-            onClick = {
-                dismiss()
-                onRequestRemove()
-            },
-        )
-        Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
 

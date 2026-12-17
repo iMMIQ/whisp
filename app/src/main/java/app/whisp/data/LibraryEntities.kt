@@ -115,7 +115,7 @@ data class DlsiteMetadataEntity(@PrimaryKey val workId: String, val snapshot: St
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index("sourceId")],
+    indices = [Index(value = ["sourceId", "purchasedAt", "workno"])],
 )
 data class DlsitePurchaseEntity(
     val sourceId: String,
@@ -197,7 +197,7 @@ data class TrackStateEntity(
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index("workId"), Index(value = ["workId", "kind"])],
+    indices = [Index(value = ["workId", "kind"])],
 )
 data class AttachmentEntity(
     @PrimaryKey val id: String,
@@ -331,6 +331,8 @@ data class WorkDetails(
 )
 
 data class TrackWorkPair(val id: String, val workId: String)
+
+data class WorkCoverRef(val workId: String, val coverId: String, val offlineAttachments: Boolean)
 
 data class TrackSummary(
     val id: String,

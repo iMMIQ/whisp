@@ -38,6 +38,93 @@ import kotlinx.coroutines.withContext
 
 private class RouteRef(var value: WhispRoute)
 
+@Stable
+private class RootEntryHostState {
+    var bottomPadding by mutableStateOf(0.dp)
+    var activeRoute by mutableStateOf<WhispRoute>(WhispRoute.Library)
+    var sharedTransitionActive by mutableStateOf(false)
+    var miniTransition by mutableStateOf(false)
+    var useNavRail by mutableStateOf(false)
+    var background by mutableStateOf(androidx.compose.ui.graphics.Color.Black)
+    var currentWork by mutableStateOf<WorkDetails?>(null)
+    var currentTrack by mutableStateOf<TrackEntity?>(null)
+    var asmrSourceId by mutableStateOf<String?>(null)
+}
+
+@Composable
+private fun WhispRouteFrame(
+    destination: WhispRoute,
+    host: RootEntryHostState,
+    content: @Composable () -> Unit,
+) {
+    var bottom by remember { mutableStateOf(host.bottomPadding) }
+    if (
+        destination == host.activeRoute &&
+            destination !is WhispRoute.Player &&
+            !host.sharedTransitionActive
+    ) {
+        SideEffect { bottom = host.bottomPadding }
+    }
+    CompositionLocalProvider(
+        LocalArtworkVisibility provides LocalNavAnimatedContentScope.current,
+        LocalShareArtwork provides (!host.miniTransition || destination is WhispRoute.Player),
+    ) {
+        val bottomModifier =
+            when {
+                destination is WhispRoute.Player -> Modifier
+                bottom > 0.dp -> Modifier.padding(bottom = bottom)
+                else -> Modifier.navigationBarsPadding()
+            }
+        val cutoutModifier =
+            if (destination !is WhispRoute.Player) {
+                Modifier.windowInsetsPadding(
+                    WindowInsets.displayCutout.only(
+                        if (host.useNavRail) WindowInsetsSides.End
+                        else WindowInsetsSides.Horizontal,
+                    ),
+                )
+            } else Modifier
+        Box(
+            Modifier.fillMaxSize()
+                .background(host.background)
+                .then(cutoutModifier)
+                .then(bottomModifier),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun WhispDetailFrame(
+    graph: AppGraph,
+    navigator: WhispNavigator,
+    host: RootEntryHostState,
+    destination: WhispRoute,
+    target: WorkDetailTarget,
+    openWork: ((String) -> Unit)? = null,
+) {
+    val asmrSourceId = host.asmrSourceId
+    val openFacetFilter: ((AsmrFacet) -> Unit)? =
+        remember(asmrSourceId, navigator) {
+            asmrSourceId?.let { sourceId ->
+                { facet: AsmrFacet ->
+                    navigator.push(WhispRoute.AsmrOne(sourceId, facet.kind, facet.name))
+                }
+            }
+        }
+    WhispRouteFrame(destination, host) {
+        WorkDetailScreen(
+            graph = graph,
+            target = target,
+            back = { navigator.pop(destination) },
+            player = { navigator.push(WhispRoute.Player, destination) },
+            filter = openFacetFilter,
+            openWork = openWork,
+        )
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -220,273 +307,227 @@ fun WhispRoot(
                                 }
                             },
                         ) { padding ->
+                            val entryHost = remember { RootEntryHostState() }
+                            entryHost.bottomPadding = padding.calculateBottomPadding()
+                            entryHost.activeRoute = route
+                            entryHost.sharedTransitionActive = shared.isTransitionActive
+                            entryHost.miniTransition = miniTransition
+                            entryHost.useNavRail = useNavRail
+                            entryHost.background = bg
+                            entryHost.currentWork = current
+                            entryHost.currentTrack = currentTrack
+                            entryHost.asmrSourceId =
+                                sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
                             val navEntryProvider =
-                                entryProvider<NavKey> {
-                                    @Composable
-                                    fun RouteFrame(
-                                        destination: WhispRoute,
-                                        content: @Composable () -> Unit,
-                                    ) {
-                                        var bottom by remember {
-                                            mutableStateOf(padding.calculateBottomPadding())
-                                        }
-                                        if (
-                                            destination == route &&
-                                                destination !is WhispRoute.Player &&
-                                                !shared.isTransitionActive
-                                        ) {
-                                            SideEffect { bottom = padding.calculateBottomPadding() }
-                                        }
-                                        CompositionLocalProvider(
-                                            LocalArtworkVisibility provides
-                                                LocalNavAnimatedContentScope.current,
-                                            LocalShareArtwork provides
-                                                (!miniTransition ||
-                                                    destination is WhispRoute.Player),
-                                        ) {
-                                            val bottomModifier =
-                                                when {
-                                                    destination is WhispRoute.Player -> Modifier
-                                                    bottom > 0.dp ->
-                                                        Modifier.padding(bottom = bottom)
-                                                    else -> Modifier.navigationBarsPadding()
-                                                }
-                                            val cutoutModifier =
-                                                if (
-                                                    destination !is WhispRoute.Player && !useNavRail
-                                                ) {
-                                                    Modifier.windowInsetsPadding(
-                                                        WindowInsets.displayCutout.only(
-                                                            WindowInsetsSides.Horizontal,
-                                                        ),
-                                                    )
-                                                } else Modifier
-                                            Box(
-                                                Modifier.fillMaxSize()
-                                                    .background(bg)
-                                                    .then(cutoutModifier)
-                                                    .then(bottomModifier),
-                                            ) {
-                                                content()
-                                            }
-                                        }
-                                    }
-                                    val asmrSource = sources.firstOrNull {
-                                        it.kindType == SourceKind.ASMRONE
-                                    }
-                                    val openFacetFilter: ((AsmrFacet) -> Unit)? =
-                                        asmrSource?.let { source ->
-                                            { facet: AsmrFacet ->
-                                                navigator.push(
-                                                    WhispRoute.AsmrOne(
-                                                        source.id,
-                                                        facet.kind,
-                                                        facet.name,
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    @Composable
-                                    fun DetailFrame(
-                                        destination: WhispRoute,
-                                        target: WorkDetailTarget,
-                                        openWork: ((String) -> Unit)? = null,
-                                    ) {
-                                        RouteFrame(destination) {
-                                            WorkDetailScreen(
-                                                graph = graph,
-                                                target = target,
-                                                back = { navigator.pop(destination) },
-                                                player = {
-                                                    navigator.push(WhispRoute.Player, destination)
-                                                },
-                                                filter = openFacetFilter,
-                                                openWork = openWork,
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.Library> { destination ->
-                                        RouteFrame(destination) {
-                                            LibraryPage(
-                                                graph = graph,
-                                                activeMiniWorkId = current?.work?.id,
-                                                reselectTick = navigator.tabReselects[0],
-                                                open = {
-                                                    navigator.push(
-                                                        WhispRoute.Detail(it),
-                                                        destination,
-                                                    )
-                                                },
-                                                resumePlay = { workId ->
-                                                    scope.launch {
-                                                        val details =
-                                                            withContext(Dispatchers.IO) {
-                                                                graph.library.workDetails(workId)
-                                                            }
-                                                        if (details != null) {
-                                                            graph.playback.playWork(details)
-                                                            navigator.push(
-                                                                WhispRoute.Player,
-                                                                destination,
-                                                            )
-                                                        } else {
-                                                            navigator.push(
-                                                                WhispRoute.Detail(workId),
-                                                                destination,
-                                                            )
-                                                        }
-                                                    }
-                                                },
-                                                sources = { navigator.activeTabIndex = 1 },
-                                                openPlayer = {
-                                                    navigator.push(WhispRoute.Player, destination)
-                                                },
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.Detail> { destination ->
-                                        DetailFrame(
-                                            destination,
-                                            WorkDetailTarget.Library(destination.workId),
-                                        ) {
-                                            navigator.push(WhispRoute.Detail(it), destination)
-                                        }
-                                    }
-                                    entry<WhispRoute.Player> { destination ->
-                                        RouteFrame(destination) {
-                                            PlayerPage(
-                                                detail = current,
-                                                track = currentTrack,
-                                                graph = graph,
-                                                back = { navigator.pop(destination) },
-                                                openDetail = navigator::openDetailFromPlayer,
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.Sources> { destination ->
-                                        RouteFrame(destination) {
-                                            SourcesPage(
-                                                graph = graph,
-                                                reselectTick = navigator.tabReselects[1],
-                                                online = {
-                                                    navigator.push(
-                                                        WhispRoute.AsmrOne(it),
-                                                        destination,
-                                                    )
-                                                },
-                                                dlsite = {
-                                                    navigator.push(
-                                                        WhispRoute.Dlsite(it),
-                                                        destination,
-                                                    )
-                                                },
-                                                storage = {
-                                                    navigator.push(WhispRoute.Storage, destination)
-                                                },
-                                                openWork = {
-                                                    navigator.push(
-                                                        WhispRoute.Detail(it),
-                                                        destination,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.Settings> { destination ->
-                                        RouteFrame(destination) {
-                                            SettingsPage(
-                                                graph = graph,
-                                                openStorage = {
-                                                    navigator.push(WhispRoute.Storage, destination)
-                                                },
-                                                reselectTick = navigator.tabReselects[2],
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.Dlsite> { destination ->
-                                        RouteFrame(destination) {
-                                            DlsiteLibraryPage(
-                                                graph = graph,
-                                                sourceId = destination.sourceId,
-                                                back = { navigator.pop(destination) },
-                                                openOwned = { workno ->
-                                                    navigator.push(
-                                                        WhispRoute.DlsiteWork(
-                                                            destination.sourceId,
-                                                            workno,
-                                                        ),
-                                                        destination,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.DlsiteWork> { destination ->
-                                        DetailFrame(
-                                            destination,
-                                            WorkDetailTarget.DlsiteOwned(
-                                                destination.sourceId,
-                                                destination.workno,
-                                            ),
-                                        )
-                                    }
-                                    entry<WhispRoute.AsmrOne> { destination ->
-                                        RouteFrame(destination) {
-                                            val initialFacet =
-                                                if (
-                                                    destination.facetKind != null &&
-                                                        destination.facetName != null
-                                                )
-                                                    AsmrFacet(
-                                                        destination.facetKind,
-                                                        destination.facetName,
-                                                    )
-                                                else null
-                                            val scopeKey = initialFacet?.let {
-                                                "${destination.sourceId}|${it.kind}|${it.name}"
-                                            }
-                                            AsmrOnePage(
-                                                graph = graph,
-                                                sourceId = destination.sourceId,
-                                                initialFacet = initialFacet,
-                                                catalogScopeKey = scopeKey,
-                                                back = { navigator.pop(destination) },
-                                                open = { work ->
-                                                    navigator.push(
-                                                        WhispRoute.AsmrPreview(
-                                                            destination.sourceId,
-                                                            work.id,
-                                                        ),
-                                                        destination,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                    entry<WhispRoute.AsmrPreview> { destination ->
-                                        DetailFrame(
-                                            destination,
-                                            WorkDetailTarget.AsmrPreview(
-                                                destination.sourceId,
-                                                destination.workId,
-                                            ),
-                                        )
-                                    }
-                                    entry<WhispRoute.Storage> { destination ->
-                                        RouteFrame(destination) {
-                                            StoragePage(
-                                                graph = graph,
-                                                backLabel =
-                                                    if (navigator.activeTabIndex == 2)
-                                                        stringResource(
-                                                            R.string.action_back_settings,
+                                remember(graph, navigator, scope, entryHost) {
+                                    entryProvider<NavKey> {
+                                        entry<WhispRoute.Library> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                LibraryPage(
+                                                    graph = graph,
+                                                    activeMiniWorkId =
+                                                        entryHost.currentWork?.work?.id,
+                                                    reselectTick = navigator.tabReselects[0],
+                                                    open = {
+                                                        navigator.push(
+                                                            WhispRoute.Detail(it),
+                                                            destination,
                                                         )
-                                                    else
-                                                        stringResource(
-                                                            R.string.action_back_sources,
-                                                        ),
-                                                back = { navigator.pop(destination) },
+                                                    },
+                                                    resumePlay = { workId ->
+                                                        scope.launch {
+                                                            val details =
+                                                                withContext(Dispatchers.IO) {
+                                                                    graph.library.workDetails(
+                                                                        workId,
+                                                                    )
+                                                                }
+                                                            if (details != null) {
+                                                                graph.playback.playWork(details)
+                                                                navigator.push(
+                                                                    WhispRoute.Player,
+                                                                    destination,
+                                                                )
+                                                            } else {
+                                                                navigator.push(
+                                                                    WhispRoute.Detail(workId),
+                                                                    destination,
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                    sources = { navigator.activeTabIndex = 1 },
+                                                    openPlayer = {
+                                                        navigator.push(
+                                                            WhispRoute.Player,
+                                                            destination,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        entry<WhispRoute.Detail> { destination ->
+                                            WhispDetailFrame(
+                                                graph = graph,
+                                                navigator = navigator,
+                                                host = entryHost,
+                                                destination = destination,
+                                                target =
+                                                    WorkDetailTarget.Library(destination.workId),
+                                            ) {
+                                                navigator.push(WhispRoute.Detail(it), destination)
+                                            }
+                                        }
+                                        entry<WhispRoute.Player> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                PlayerPage(
+                                                    detail = entryHost.currentWork,
+                                                    track = entryHost.currentTrack,
+                                                    graph = graph,
+                                                    back = { navigator.pop(destination) },
+                                                    openDetail = navigator::openDetailFromPlayer,
+                                                )
+                                            }
+                                        }
+                                        entry<WhispRoute.Sources> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                SourcesPage(
+                                                    graph = graph,
+                                                    reselectTick = navigator.tabReselects[1],
+                                                    online = {
+                                                        navigator.push(
+                                                            WhispRoute.AsmrOne(it),
+                                                            destination,
+                                                        )
+                                                    },
+                                                    dlsite = {
+                                                        navigator.push(
+                                                            WhispRoute.Dlsite(it),
+                                                            destination,
+                                                        )
+                                                    },
+                                                    storage = {
+                                                        navigator.push(
+                                                            WhispRoute.Storage,
+                                                            destination,
+                                                        )
+                                                    },
+                                                    openWork = {
+                                                        navigator.push(
+                                                            WhispRoute.Detail(it),
+                                                            destination,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        entry<WhispRoute.Settings> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                SettingsPage(
+                                                    graph = graph,
+                                                    openStorage = {
+                                                        navigator.push(
+                                                            WhispRoute.Storage,
+                                                            destination,
+                                                        )
+                                                    },
+                                                    reselectTick = navigator.tabReselects[2],
+                                                )
+                                            }
+                                        }
+                                        entry<WhispRoute.Dlsite> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                DlsiteLibraryPage(
+                                                    graph = graph,
+                                                    sourceId = destination.sourceId,
+                                                    back = { navigator.pop(destination) },
+                                                    openOwned = { workno ->
+                                                        navigator.push(
+                                                            WhispRoute.DlsiteWork(
+                                                                destination.sourceId,
+                                                                workno,
+                                                            ),
+                                                            destination,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        entry<WhispRoute.DlsiteWork> { destination ->
+                                            WhispDetailFrame(
+                                                graph = graph,
+                                                navigator = navigator,
+                                                host = entryHost,
+                                                destination = destination,
+                                                target =
+                                                    WorkDetailTarget.DlsiteOwned(
+                                                        destination.sourceId,
+                                                        destination.workno,
+                                                    ),
                                             )
+                                        }
+                                        entry<WhispRoute.AsmrOne> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                val initialFacet =
+                                                    if (
+                                                        destination.facetKind != null &&
+                                                            destination.facetName != null
+                                                    )
+                                                        AsmrFacet(
+                                                            destination.facetKind,
+                                                            destination.facetName,
+                                                        )
+                                                    else null
+                                                val scopeKey = initialFacet?.let {
+                                                    "${destination.sourceId}|${it.kind}|${it.name}"
+                                                }
+                                                AsmrOnePage(
+                                                    graph = graph,
+                                                    sourceId = destination.sourceId,
+                                                    initialFacet = initialFacet,
+                                                    catalogScopeKey = scopeKey,
+                                                    back = { navigator.pop(destination) },
+                                                    open = { work ->
+                                                        navigator.push(
+                                                            WhispRoute.AsmrPreview(
+                                                                destination.sourceId,
+                                                                work.id,
+                                                            ),
+                                                            destination,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        entry<WhispRoute.AsmrPreview> { destination ->
+                                            WhispDetailFrame(
+                                                graph = graph,
+                                                navigator = navigator,
+                                                host = entryHost,
+                                                destination = destination,
+                                                target =
+                                                    WorkDetailTarget.AsmrPreview(
+                                                        destination.sourceId,
+                                                        destination.workId,
+                                                    ),
+                                            )
+                                        }
+                                        entry<WhispRoute.Storage> { destination ->
+                                            WhispRouteFrame(destination, entryHost) {
+                                                StoragePage(
+                                                    graph = graph,
+                                                    backLabel =
+                                                        if (navigator.activeTabIndex == 2)
+                                                            stringResource(
+                                                                R.string.action_back_settings,
+                                                            )
+                                                        else
+                                                            stringResource(
+                                                                R.string.action_back_sources,
+                                                            ),
+                                                    back = { navigator.pop(destination) },
+                                                )
+                                            }
                                         }
                                     }
                                 }

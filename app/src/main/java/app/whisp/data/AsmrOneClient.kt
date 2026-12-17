@@ -634,20 +634,9 @@ class AsmrOneClient(
                                 ?: if (node.type == "video") "mp4" else "mp3"
                         "$path.$ext"
                     } else path
-                var uniquePath = filePath
-                if (!paths.add(uniquePath)) {
-                    val dir = filePath.substringBeforeLast('/', "")
-                    val fileName = filePath.substringAfterLast('/')
-                    val dot = fileName.lastIndexOf('.')
-                    val base = if (dot > 0) fileName.substring(0, dot) else fileName
-                    val extSuffix = if (dot > 0) fileName.substring(dot) else ""
-                    var suffix = 2
-                    do {
-                        val nextName = "${base}_$suffix$extSuffix"
-                        uniquePath = if (dir.isEmpty()) nextName else "$dir/$nextName"
-                        suffix++
-                    } while (!paths.add(uniquePath))
-                }
+                val dir = filePath.substringBeforeLast('/', "")
+                val fileName = filePath.substringAfterLast('/')
+                val (uniquePath, _) = LibraryIndexer.uniqueRelativePath(dir, fileName, paths)
                 files +=
                     FileEntry(
                         uniquePath,

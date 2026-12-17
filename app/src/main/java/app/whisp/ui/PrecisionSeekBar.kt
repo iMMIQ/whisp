@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -20,6 +21,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -138,11 +144,11 @@ internal fun PrecisionSeekBar(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMedium,
             )
-    val trackStrokeDp by
+    val trackStrokeDpState =
         animateFloatAsState(if (isDragging) 6f else 4f, motionSpec, label = "seek-stroke")
-    val thumbRadiusDp by
+    val thumbRadiusDpState =
         animateFloatAsState(if (isDragging) 8.5f else 5.5f, motionSpec, label = "seek-thumb")
-    val haloRadiusDp by
+    val haloRadiusDpState =
         animateFloatAsState(if (isDragging) 16f else 0f, motionSpec, label = "seek-halo")
 
     fun clear() {
@@ -232,6 +238,24 @@ internal fun PrecisionSeekBar(
         Canvas(
             Modifier.fillMaxSize()
                 .testTag("seek-bar")
+                .focusable(enabled = enabled)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (!enabled || duration <= 0L || keyEvent.type != KeyEventType.KeyDown) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val step = (duration / 40L).coerceIn(5_000L, 15_000L)
+                    when (keyEvent.key) {
+                        Key.DirectionLeft -> {
+                            seek((positionLookup() - step).coerceIn(0L, duration))
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            seek((positionLookup() + step).coerceIn(0L, duration))
+                            true
+                        }
+                        else -> false
+                    }
+                }
                 .semantics {
                     contentDescription = "播放进度"
                     stateDescription = "${clock(semanticPositionMs)} / ${clock(duration)}"
@@ -324,7 +348,7 @@ internal fun PrecisionSeekBar(
             fun x(time: Long) =
                 pad + ((time - start).toFloat() / span).coerceIn(0f, 1f) * usableWidth
             val y = size.height * 0.54f
-            val trackStroke = trackStrokeDp.dp.toPx()
+            val trackStroke = trackStrokeDpState.value.dp.toPx()
             val tint = if (enabled) Rose else Muted.copy(alpha = .35f)
 
             // Base track
@@ -422,10 +446,11 @@ internal fun PrecisionSeekBar(
             val value = preview ?: positionProvider()
             val thumbX = x(value)
             drawLine(tint, Offset(pad, y), Offset(thumbX, y), trackStroke, StrokeCap.Round)
-            if (haloRadiusDp > 0.5f) {
-                drawCircle(Rose.copy(alpha = 0.22f), haloRadiusDp.dp.toPx(), Offset(thumbX, y))
+            val haloRadius = haloRadiusDpState.value
+            if (haloRadius > 0.5f) {
+                drawCircle(Rose.copy(alpha = 0.22f), haloRadius.dp.toPx(), Offset(thumbX, y))
             }
-            drawCircle(tint, thumbRadiusDp.dp.toPx(), Offset(thumbX, y))
+            drawCircle(tint, thumbRadiusDpState.value.dp.toPx(), Offset(thumbX, y))
         }
     }
 }

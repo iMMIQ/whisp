@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,7 +104,13 @@ internal fun CoverTitleMeta(
         textAlign = TextAlign.Center,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpenWorkDetail),
+        modifier =
+            Modifier.clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "查看作品详情",
+                    onClick = onOpenWorkDetail,
+                ),
     )
     if (work.artist.isNotBlank()) {
         Text(
@@ -292,7 +299,11 @@ internal fun PlayerCover(
                                 bottom = 10.dp,
                             )
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenWorkDetail),
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "查看作品详情",
+                                onClick = onOpenWorkDetail,
+                            ),
                 )
                 if (showVideo) {
                     CompositionLocalProvider(LocalCoverControls provides true) {
@@ -372,7 +383,7 @@ internal fun CoverFocusPane(
                 IconAction(
                     if (detail.work.favorite) WhispIcons.Filled.Favorite
                     else WhispIcons.Outlined.FavoriteBorder,
-                    stringResource(R.string.action_favorite),
+                    if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
                     if (detail.work.favorite) Rose else Muted,
                     feedback = true,
                     action = onToggleFavorite,

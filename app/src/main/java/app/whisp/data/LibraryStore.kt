@@ -52,7 +52,7 @@ class LibraryStore(
     val dao: LibraryDao = database.library()
     private val workLocks = KeyedMutex<String>()
     private val playlistStore = LibraryPlaylistStore(database, dao)
-    private val sourceMutations = LibrarySourceMutations(dao, sources)
+    private val sourceMutations = LibrarySourceMutations(database, dao, sources)
 
     val sourceList: StateFlow<List<SourceEntity>> by lazy {
         dao.observeSources().stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -320,6 +320,34 @@ class LibraryStore(
                                             likePattern = like,
                                             sort = sort,
                                         )
+                                    } else if (sort == LibrarySort.ADDED_DESC) {
+                                        dao.pagingWorksAddedDesc(
+                                            hasOrphanOffline = hasOrphan,
+                                            orphanOfflineIds = orphanList,
+                                            favoriteOnly = filter.favoriteOnly,
+                                            offlineOnly = filter.offlineOnly,
+                                            series = filter.series,
+                                            sourceId = filter.sourceId,
+                                            artistFilter = artistLike,
+                                            tagFilter = tagLike,
+                                            hasSubtitlesOnly = filter.hasSubtitlesOnly,
+                                            ftsQuery = fts,
+                                            likePattern = like,
+                                        )
+                                    } else if (sort == LibrarySort.ADDED_ASC) {
+                                        dao.pagingWorksAddedAsc(
+                                            hasOrphanOffline = hasOrphan,
+                                            orphanOfflineIds = orphanList,
+                                            favoriteOnly = filter.favoriteOnly,
+                                            offlineOnly = filter.offlineOnly,
+                                            series = filter.series,
+                                            sourceId = filter.sourceId,
+                                            artistFilter = artistLike,
+                                            tagFilter = tagLike,
+                                            hasSubtitlesOnly = filter.hasSubtitlesOnly,
+                                            ftsQuery = fts,
+                                            likePattern = like,
+                                        )
                                     } else {
                                         dao.pagingWorksWithoutProgress(
                                             hasOrphanOffline = hasOrphan,
@@ -392,15 +420,6 @@ class LibraryStore(
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
     }
 
-    // Subscribed only while UI/subtitles actively observe track state rather than eagerly at cold
-    // start.
-    val trackStates: StateFlow<Map<String, TrackStateEntity>> by lazy {
-        dao.observeTrackStates()
-            .map { list -> list.associateBy { it.trackId } }
-            .distinctUntilChanged()
-            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
-    }
-
     val bookmarks: StateFlow<List<BookmarkEntity>> by lazy {
         dao.observeBookmarks().stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
     }
@@ -436,6 +455,9 @@ class LibraryStore(
 
     fun observeLatestProgress(): Flow<ProgressEntity?> = dao.observeLatestProgress()
 
+    fun observeRecentProgress(limit: Int = 2): Flow<List<ProgressEntity>> =
+        dao.observeRecentProgress(limit)
+
     fun observeProgress(workId: String): Flow<ProgressEntity?> = dao.observeProgressForWork(workId)
 
     fun observeBookmarks(workId: String): Flow<List<BookmarkEntity>> =
@@ -451,6 +473,7 @@ class LibraryStore(
     suspend fun progress(workId: String): ProgressEntity? = dao.progress(workId)
 
     suspend fun latestDetails(): WorkDetails? {
+        flushPlaybackProgress()
         val latest = dao.latestProgress() ?: return null
         return dao.details(latest.workId)
     }
@@ -469,18 +492,14 @@ class LibraryStore(
             }
         }
 
-    fun subtitleOffsetFor(trackId: String?): Long =
-        trackId?.let { trackStates.value[it]?.subtitleOffsetMs } ?: 0L
-
-    fun subtitleSelectionFor(trackId: String?): TrackSubtitleSelection? = trackId?.let {
-        trackStates.value[it]?.subtitleSelectionOrNull()
-    }
+    suspend fun loadSubtitleOffset(trackId: String): Long =
+        withContext(Dispatchers.IO) { dao.trackState(trackId)?.subtitleOffsetMs ?: 0L }
 
     suspend fun loadSubtitleSelection(trackId: String): TrackSubtitleSelection? =
         withContext(Dispatchers.IO) { dao.trackState(trackId)?.subtitleSelectionOrNull() }
 
-    fun savedTrackPosition(trackId: String?): Long =
-        trackId?.let { trackStates.value[it]?.positionMs } ?: 0L
+    suspend fun loadSavedTrackPosition(trackId: String): Long =
+        withContext(Dispatchers.IO) { dao.trackState(trackId)?.positionMs ?: 0L }
 
     fun observeTrackState(trackId: String): Flow<TrackStateEntity?> = dao.observeTrackState(trackId)
 
@@ -767,6 +786,7 @@ internal fun parseUserTags(raw: String): List<String> =
     else raw.split(',', '，', '、').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
 private val ftsAsciiWordQuery = Regex("^[A-Za-z0-9\\s_-]+$")
+private val ftsDigitsOnly = Regex("^\\d+$")
 private val ftsTokenSplit = Regex("[\\s_-]+")
 
 internal fun escapeLikePattern(raw: String): String =
@@ -782,6 +802,9 @@ internal fun escapeLikePattern(raw: String): String =
 internal fun buildFtsQueryOrNull(query: String): String? {
     val trimmed = query.trim()
     if (trimmed.isEmpty() || !ftsAsciiWordQuery.matches(trimmed)) return null
+    // Pure numeric queries (e.g. "012345" for RJ012345) fall back to LIKE substring matching
+    // because FTS4 prefix queries only match token starts.
+    if (ftsDigitsOnly.matches(trimmed)) return null
     val tokens = ftsTokenSplit.split(trimmed).filter { it.isNotEmpty() }
     // Fall back to LIKE when any token is 1 character (e.g. "Track 1") rather than silently
     // dropping it and matching unrelated works.

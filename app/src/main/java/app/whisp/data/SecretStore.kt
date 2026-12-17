@@ -22,6 +22,7 @@ open class SecretStore {
     private val alias = "whisp-source-credentials"
     @Volatile private var cachedKey: SecretKey? = null
     private val cache = lruMap<String, CachedSecret>(32)
+    private var cacheGeneration = 0L
 
     @Synchronized
     private fun key(forceReload: Boolean = false): SecretKey {
@@ -119,24 +120,36 @@ open class SecretStore {
     fun decryptCached(source: SourceEntity): String {
         if (source.secret.isEmpty()) return ""
         val hash = source.secret.encodeUtf8().sha256().hex()
-        synchronized(cache) {
-            cache[source.id]
-                ?.takeIf { it.ciphertextHash == hash }
-                ?.let {
-                    return it.plaintext
-                }
-        }
+        val gen =
+            synchronized(cache) {
+                cache[source.id]
+                    ?.takeIf { it.ciphertextHash == hash }
+                    ?.let {
+                        return it.plaintext
+                    }
+                cacheGeneration
+            }
         val plaintext = decrypt(source.secret)
-        synchronized(cache) { cache[source.id] = CachedSecret(hash, plaintext) }
+        synchronized(cache) {
+            if (cacheGeneration == gen) {
+                cache[source.id] = CachedSecret(hash, plaintext)
+            }
+        }
         return plaintext
     }
 
     fun evict(sourceId: String) {
-        synchronized(cache) { cache.remove(sourceId) }
+        synchronized(cache) {
+            cacheGeneration++
+            cache.remove(sourceId)
+        }
     }
 
     /** Clears all decrypted credentials from heap (e.g. when App Lock engages). */
     fun clearCache() {
-        synchronized(cache) { cache.clear() }
+        synchronized(cache) {
+            cacheGeneration++
+            cache.clear()
+        }
     }
 }

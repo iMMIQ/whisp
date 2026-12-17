@@ -27,7 +27,9 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,7 +71,13 @@ internal fun WhispNavRail(activeTabIndex: Int, onSelect: (Int) -> Unit) {
     val haptics = rememberWhispHaptics()
     val tabs = rememberNavTabs()
     Row(
-        Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding().displayCutoutPadding(),
+        Modifier.fillMaxHeight()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Start),
+            )
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
     ) {
         NavigationRail(
             containerColor = MaterialTheme.colorScheme.background,
@@ -324,6 +332,30 @@ internal fun MiniPlayer(
                         MiniDragAxis.None -> Unit
                     }
                 }
+            }
+            .semantics {
+                val actions = buildList {
+                    if (currentState.trackId != null && currentState.hasNext) {
+                        add(
+                            CustomAccessibilityAction("下一曲") {
+                                playback.next()
+                                true
+                            },
+                        )
+                    }
+                    if (
+                        currentState.trackId != null &&
+                            (currentState.hasPrevious || playback.currentPosition() > 3000L)
+                    ) {
+                        add(
+                            CustomAccessibilityAction("上一曲") {
+                                playback.previous()
+                                true
+                            },
+                        )
+                    }
+                }
+                if (actions.isNotEmpty()) customActions = actions
             }
             .clickable(onClickLabel = "展开播放器", onClick = onClick),
     ) {

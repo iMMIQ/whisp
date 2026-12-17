@@ -334,9 +334,13 @@ class DlsiteLoginActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(SESSION_READY, ready)
-        browser?.let { view ->
-            val state = Bundle()
-            if (view.saveState(state) != null) outState.putBundle(BROWSER_STATE, state)
+        // Only preserve WebView navigation state across in-process configuration changes (e.g.
+        // rotation), never across process death where Android persists Activity Bundles to disk.
+        if (isChangingConfigurations) {
+            browser?.let { view ->
+                val state = Bundle()
+                if (view.saveState(state) != null) outState.putBundle(BROWSER_STATE, state)
+            }
         }
         super.onSaveInstanceState(outState)
     }

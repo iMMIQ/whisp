@@ -16,9 +16,11 @@
 
 namespace {
 struct FakeNfsState {
+    int version_status = 0;
     int mount_status = 0;
     int open_status = 0;
     int fstat_status = 0;
+    std::string error_msg;
     uint64_t file_mode = S_IFREG | 0444;
     uint64_t file_size = 64;
     int pread_calls = 0;
@@ -252,7 +254,7 @@ void nfs_set_mountport(nfs_context *, int) {}
 void nfs_set_readonly(nfs_context *, int) {}
 void nfs_set_auto_traverse_mounts(nfs_context *, int) {}
 void nfs_set_readmax(nfs_context *, size_t) {}
-int nfs_set_version(nfs_context *, int) { return 0; }
+int nfs_set_version(nfs_context *, int) { return g_nfs.version_status; }
 int nfs_mount(nfs_context *, const char *, const char *) { return g_nfs.mount_status; }
 int nfs_umount(nfs_context *) {
     g_nfs.umount_calls++;
@@ -292,6 +294,7 @@ int nfs_close(nfs_context *, nfsfh *fh) {
     delete fh;
     return 0;
 }
+char *nfs_get_error(nfs_context *) { return const_cast<char *>(g_nfs.error_msg.c_str()); }
 }
 
 int main() {
@@ -336,6 +339,39 @@ int main() {
     assert(ptr == 0);
     assert(g_jni.has_exception);
     assert(g_jni.calls_while_exception_pending == 0);
+
+    // 1b. Invalid NFS version maps to protocol config error (not access denied).
+    g_jni.reset();
+    g_nfs.version_status = -1;
+    g_nfs.error_msg = "Unsupported NFS version";
+    ptr = Java_app_whisp_data_NfsNative_connect(&env, nullptr, make_bytes("nas.example"),
+                                                make_bytes("/media"), 99, 65534, 65534, 2049, 0);
+    assert(ptr == 0);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("协议") != std::string::npos);
+    g_nfs.version_status = 0;
+
+    // 1c. Generic libnfs -1 error (DNS failure) must not be misclassified as access denied.
+    g_jni.reset();
+    g_nfs.mount_status = -1;
+    g_nfs.error_msg = "Failed to resolve host";
+    ptr = Java_app_whisp_data_NfsNative_connect(&env, nullptr, make_bytes("bad.example"),
+                                                make_bytes("/media"), 4, 65534, 65534, 2049, 0);
+    assert(ptr == 0);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("连接失败") != std::string::npos);
+
+    // 1d. Explicit NFS permission error still reports access denied.
+    g_jni.reset();
+    g_nfs.mount_status = -EPERM;
+    g_nfs.error_msg = "mount failed with NFS3ERR_PERM";
+    ptr = Java_app_whisp_data_NfsNative_connect(&env, nullptr, make_bytes("nas.example"),
+                                                make_bytes("/media"), 3, 65534, 65534, 2049, 0);
+    assert(ptr == 0);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("访问被拒绝") != std::string::npos);
+    g_nfs.mount_status = 0;
+    g_nfs.error_msg.clear();
 
     // 2. Null pointer in entries/open must bail out before reading path array.
     g_jni.reset();
@@ -427,7 +463,7 @@ int main() {
     Java_app_whisp_data_NfsNative_close(&env, nullptr, ptr);
     assert(g_nfs.last_autoreconnect == 0);
     assert(g_nfs.umount_calls == 1);
-    assert(g_nfs.destroy_calls == 1);
+    assert(g_nfs.destroy_calls == 4);
     assert(g_jni.calls_while_exception_pending == 0);
 
     g_jni.cleanup();

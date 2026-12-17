@@ -231,10 +231,21 @@ internal class AsmrLibrarySync(
         val client = sources.asmrClient(source)
         val previous = library.dao.work(work.workId)
         if (previous?.offlineAttachments == true) {
-            work.coverId?.let { cover ->
-                val target = File(library.offlineDir, cover)
-                if (!target.isFile)
-                    atomicFile(target, client.bytes(work.coverUrl!!, 16 * 1024 * 1024))
+            val hasCustomCover =
+                previous.coverId?.let { File(library.customArtworkDir, it).isFile } == true
+            val coverId = work.coverId
+            val coverUrl = work.coverUrl
+            if (!hasCustomCover && coverId != null && coverUrl != null) {
+                val target = File(library.offlineDir, coverId)
+                if (!target.isFile) {
+                    try {
+                        atomicFile(target, client.bytes(coverUrl, 16 * 1024 * 1024))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Best-effort cover caching while syncing metadata.
+                    }
+                }
             }
         }
         currentCoroutineContext().ensureActive()
@@ -256,6 +267,7 @@ internal class AsmrLibrarySync(
             withContext(Dispatchers.Main.immediate) { detachTracks(obsoleteTracks.toSet()) }
         }
         merger.removeObsoleteDownloads(obsoleteTracks)
+        library.invalidateResumeWork(work.workId)
         library.storageChanged()
         return work.workId
     }

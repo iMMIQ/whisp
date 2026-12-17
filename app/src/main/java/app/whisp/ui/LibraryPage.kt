@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,7 +53,9 @@ internal fun LibraryPage(
     val seriesSummaries by graph.library.seriesSummaries.collectAsStateWithLifecycle()
     val playlists by graph.library.playlists.collectAsStateWithLifecycle()
     val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
-    val progressList by graph.library.progress.collectAsStateWithLifecycle()
+    val recentProgressList by
+        remember(graph) { graph.library.observeRecentProgress(limit = 2) }
+            .collectAsStateWithLifecycle(initialValue = emptyList())
     val progressSummariesState = graph.library.workProgressSummaries.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(LibraryTab.ALL) }
@@ -198,7 +202,14 @@ internal fun LibraryPage(
 
     // Resolve only the single continue-listening banner work instead of loading all works in RAM.
     val latestResumeCandidate =
-        remember(progressList, tab, series, debouncedQuery, hasAdvancedFilter, activeMiniWorkId) {
+        remember(
+            recentProgressList,
+            tab,
+            series,
+            debouncedQuery,
+            hasAdvancedFilter,
+            activeMiniWorkId,
+        ) {
             if (
                 tab != LibraryTab.ALL ||
                     series != null ||
@@ -207,8 +218,8 @@ internal fun LibraryPage(
             )
                 null
             else
-                progressList.firstOrNull { it.workId != activeMiniWorkId }
-                    ?: progressList.firstOrNull()?.takeIf { activeMiniWorkId == null }
+                recentProgressList.firstOrNull { it.workId != activeMiniWorkId }
+                    ?: recentProgressList.firstOrNull()?.takeIf { activeMiniWorkId == null }
         }
     val initialResume =
         remember(latestResumeCandidate) {
@@ -236,6 +247,7 @@ internal fun LibraryPage(
                     color = Cream,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
             }
             val showWorkListControls =

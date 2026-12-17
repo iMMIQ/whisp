@@ -30,6 +30,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -86,7 +91,7 @@ internal fun VideoOutput(
     val view = LocalView.current
     val reportBounds = LocalVideoBoundsReporter.current
     val suppressedByPip = LocalPipMode.current && !pipOverlay
-    val effectiveActive = active && !suppressedByPip
+    val effectiveActive = active && !suppressedByPip && !LocalAppLocked.current
     var started by remember { mutableStateOf(false) }
     val owner = remember { Any() }
     val attached = if (effectiveActive) player else null
@@ -301,7 +306,34 @@ internal fun FullScreenVideo(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { keyEvent ->
+            if (keyEvent.type != KeyEventType.KeyDown || locked) return@onPreviewKeyEvent false
+            when (keyEvent.key) {
+                Key.Spacebar,
+                Key.MediaPlayPause -> {
+                    if (active) playback.togglePlay()
+                    interaction++
+                    true
+                }
+                Key.DirectionLeft -> {
+                    if (active) playback.skip(-skipSeconds * 1000L)
+                    interaction++
+                    true
+                }
+                Key.DirectionRight -> {
+                    if (active) playback.skip(skipSeconds * 1000L)
+                    interaction++
+                    true
+                }
+                Key.Escape -> {
+                    exit()
+                    true
+                }
+                else -> false
+            }
+        },
+    ) {
         VideoOutput(
             playback = playback,
             trackId = trackId,
@@ -599,7 +631,7 @@ internal fun FullScreenVideo(
                 }
                 if (!isLargeScreen) {
                     IconAction(
-                        WhispIcons.Outlined.Replay,
+                        WhispIcons.Outlined.ScreenRotation,
                         if (wantLandscape) "切换竖屏" else "切换横屏",
                         haptic = HapticKind.Tick,
                     ) {

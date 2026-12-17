@@ -130,7 +130,11 @@ class SmbClient(
             list = SmbSession::list,
         ) { parent, entry, files, enqueue ->
             if (entry.name == "." || entry.name == "..") return@walk
-            require(SmbAddress.safeSegments(entry.name).size == 1) { "目录项名称无效" }
+            val validName = runCatching {
+                SmbAddress.safeSegments(entry.name).size == 1
+            }
+                .getOrDefault(false)
+            if (!validName) return@walk
             val path = if (parent.isEmpty()) entry.name else "$parent/${entry.name}"
             files +=
                 FileEntry(

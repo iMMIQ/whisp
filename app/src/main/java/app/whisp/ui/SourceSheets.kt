@@ -142,70 +142,74 @@ internal fun SourceActionsSheet(
 ) {
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
         ) {
-            Text(source.name, style = MaterialTheme.typography.headlineSmall, color = Cream)
-            if (source.kindType != SourceKind.DLSITE) {
-                Text(source.root, color = Muted, fontSize = 13.sp)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(source.name, style = MaterialTheme.typography.headlineSmall, color = Cream)
+                if (source.kindType != SourceKind.DLSITE) {
+                    Text(source.root, color = Muted, fontSize = 13.sp)
+                }
+                source.error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
-            source.error?.let {
-                Text(
-                    it,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            val kind = source.kindType
+            if (kind == SourceKind.ASMRONE || kind == SourceKind.DLSITE) {
+                WhispSheetRow(icon = WhispIcons.Outlined.Explore, title = "浏览") {
+                    dismiss()
+                    if (kind == SourceKind.ASMRONE) onBrowseOnline(source.id)
+                    else onBrowseDlsite(source.id)
+                }
             }
-        }
-        val kind = source.kindType
-        if (kind == SourceKind.ASMRONE || kind == SourceKind.DLSITE) {
-            WhispSheetRow(icon = WhispIcons.Outlined.Explore, title = "浏览") {
-                dismiss()
-                if (kind == SourceKind.ASMRONE) onBrowseOnline(source.id)
-                else onBrowseDlsite(source.id)
-            }
-        }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.Refresh,
-            title =
-                when (kind) {
-                    SourceKind.ASMRONE -> "更新已加入作品"
-                    SourceKind.DLSITE -> "同步已购作品"
-                    else -> "刷新"
-                },
-            subtitle =
-                if (kind != SourceKind.ASMRONE && kind != SourceKind.DLSITE) "重新扫描此来源的音频与字幕"
-                else null,
-        ) {
-            onScan(source.id)
-            dismiss()
-        }
-        if (kind == SourceKind.ASMRONE) {
             WhispSheetRow(
-                icon = WhispIcons.Outlined.Tune,
-                title = "节点切换与账号登录",
+                icon = WhispIcons.Outlined.Refresh,
+                title =
+                    when (kind) {
+                        SourceKind.ASMRONE -> "更新已加入作品"
+                        SourceKind.DLSITE -> "同步已购作品"
+                        else -> "刷新"
+                    },
                 subtitle =
-                    if (source.username.isNotBlank()) "${source.root} · ${source.username}"
-                    else source.root,
+                    if (kind != SourceKind.ASMRONE && kind != SourceKind.DLSITE) "重新扫描此来源的音频与字幕"
+                    else null,
+            ) {
+                onScan(source.id)
+                dismiss()
+            }
+            if (kind == SourceKind.ASMRONE) {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Tune,
+                    title = "节点切换与账号登录",
+                    subtitle =
+                        if (source.username.isNotBlank()) "${source.root} · ${source.username}"
+                        else source.root,
+                ) {
+                    dismiss()
+                    onEditAsmr(source.id)
+                }
+            } else if (kind == SourceKind.DLSITE) {
+                WhispSheetRow(icon = WhispIcons.AutoMirrored.Outlined.Login, title = "重新登录") {
+                    dismiss()
+                    onReloginDlsite(source.id)
+                }
+            }
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.DeleteOutline,
+                title = if (kind == SourceKind.DLSITE) "退出账号" else "移除来源",
+                tint = MaterialTheme.colorScheme.error,
             ) {
                 dismiss()
-                onEditAsmr(source.id)
+                onRequestRemove(source)
             }
-        } else if (kind == SourceKind.DLSITE) {
-            WhispSheetRow(icon = WhispIcons.AutoMirrored.Outlined.Login, title = "重新登录") {
-                dismiss()
-                onReloginDlsite(source.id)
-            }
+            Spacer(Modifier.height(8.dp))
         }
-        WhispSheetRow(
-            icon = WhispIcons.Outlined.DeleteOutline,
-            title = if (kind == SourceKind.DLSITE) "退出账号" else "移除来源",
-            tint = MaterialTheme.colorScheme.error,
-        ) {
-            dismiss()
-            onRequestRemove(source)
-        }
-        Spacer(Modifier.navigationBarsPadding().height(8.dp))
     }
 }
 

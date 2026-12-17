@@ -13,6 +13,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -81,7 +82,35 @@ class SourceRegistry(
     }
 
     private val webDavMediaHttp: OkHttpClient by lazy {
-        http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        http
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val initial = chain.request()
+                val rootHeader = initial.header(WEBDAV_ROOT_HEADER)
+                val rootUrl = rootHeader?.toHttpUrlOrNull()
+                var currentReq =
+                    if (rootHeader != null) {
+                        initial.newBuilder().removeHeader(WEBDAV_ROOT_HEADER).build()
+                    } else initial
+                var response = chain.proceed(currentReq)
+                var hops = 0
+                while (response.isRedirect && rootUrl != null && hops < 5) {
+                    val location = response.header("Location")?.trim() ?: break
+                    val nextUrl = currentReq.url.resolve(location)
+                    if (nextUrl == null || !WebDavClient.insideRoot(nextUrl, rootUrl)) {
+                        response.close()
+                        throw IOException("文件重定向超出来源根目录")
+                    }
+                    response.close()
+                    currentReq = currentReq.newBuilder().url(nextUrl).build()
+                    response = chain.proceed(currentReq)
+                    hops++
+                }
+                response
+            }
+            .build()
     }
 
     fun asmrClient(source: SourceEntity): AsmrOneClient {
@@ -108,32 +137,38 @@ class SourceRegistry(
         lateinit var session: DlsiteSession
         var persistJob: kotlinx.coroutines.Job? = null
         session =
-            DlsiteSession(secrets.decryptCached(source)) { snapshot ->
-                synchronized(dlsitePersistLock) {
-                    persistJob?.cancel()
-                    persistJob = scope.launch {
-                        kotlinx.coroutines.delay(300L)
-                        dlsiteCookieWrites.withLock {
-                            dao.source(sourceId)
-                                ?.takeIf {
-                                    it.kindType == SourceKind.DLSITE &&
-                                        dlsiteClients[sourceId]?.session === session
-                                }
-                                ?.let {
-                                    runCatching {
-                                        dao.updateSourceSecret(it.id, secrets.encrypt(snapshot))
-                                        secrets.evict(it.id)
+            try {
+                DlsiteSession(secrets.decryptCached(source)) { snapshot ->
+                    synchronized(dlsitePersistLock) {
+                        persistJob?.cancel()
+                        persistJob = scope.launch {
+                            kotlinx.coroutines.delay(300L)
+                            dlsiteCookieWrites.withLock {
+                                dao.source(sourceId)
+                                    ?.takeIf {
+                                        it.kindType == SourceKind.DLSITE &&
+                                            dlsiteClients[sourceId]?.session === session
                                     }
-                                        .onFailure { err ->
-                                            Log.w(
-                                                "WhispDlsite",
-                                                "Cookie persist deferred: ${err.javaClass.simpleName}",
-                                            )
+                                    ?.let {
+                                        runCatching {
+                                            dao.updateSourceSecret(it.id, secrets.encrypt(snapshot))
+                                            secrets.evict(it.id)
                                         }
-                                }
+                                            .onFailure { err ->
+                                                Log.w(
+                                                    "WhispDlsite",
+                                                    "Cookie persist deferred: ${err.javaClass.simpleName}",
+                                                )
+                                            }
+                                    }
+                            }
                         }
                     }
                 }
+            } catch (e: kotlinx.serialization.SerializationException) {
+                throw DlsiteLoginRequired().apply { initCause(e) }
+            } catch (e: IllegalArgumentException) {
+                throw DlsiteLoginRequired().apply { initCause(e) }
             }
         val created = DlsiteAccountClient(session, http, diagnostic = dlsiteDiagnostics::record)
         dlsiteClients.putIfAbsent(sourceId, created) ?: created
@@ -141,6 +176,21 @@ class SourceRegistry(
 
     fun requireDlsiteClient(sourceId: String, client: DlsiteAccountClient) {
         if (dlsiteClients[sourceId] !== client) throw CancellationException("DLsite 会话已更新")
+    }
+
+    fun evictAsmrClient(sourceId: String) {
+        asmrClients.remove(sourceId)
+    }
+
+    /** Clears in-memory decrypted sessions/tokens when App Lock engages. */
+    fun clearSensitiveCaches() {
+        asmrClients.clear()
+        val clientsToClose = ArrayList<DlsiteAccountClient>()
+        dlsiteClients.keys.toList().forEach { id ->
+            dlsiteClients.remove(id)?.let(clientsToClose::add)
+        }
+        clientsToClose.forEach { runCatching { it.close() } }
+        scope.launch(Dispatchers.IO) { runCatching { smb.closeIdle() } }
     }
 
     suspend fun evictSource(sourceId: String) {
@@ -363,7 +413,7 @@ class SourceRegistry(
                                 ) {
                                     "Bearer ${secrets.decryptCached(source)}"
                                 } else null
-                            parsed.toString() to auth
+                            Triple(parsed.toString(), auth, null)
                         }
                     }
                     .createDataSource()
@@ -385,7 +435,7 @@ class SourceRegistry(
                                         Charsets.UTF_8,
                                     )
                                 } else null
-                            raw to auth
+                            Triple(raw, auth, root.toString())
                         }
                     }
                     .createDataSource()
@@ -458,23 +508,35 @@ class SourceRegistry(
     private fun resolveAssetSpec(
         spec: androidx.media3.datasource.DataSpec,
         expected: SourceKind,
-        resolve: (SourceEntity, String) -> Pair<String, String?>,
+        resolve: (SourceEntity, String) -> Triple<String, String?, String?>,
     ): androidx.media3.datasource.DataSpec {
         val asset = spec.uri.lastPathSegment ?: throw IOException("文件标识无效")
         val sourceId = spec.uri.authority ?: throw IOException("来源未关联")
-        val (targetUri, authHeader) =
-            runBlockingIoInterruptible {
-                val source = dao.source(sourceId) ?: throw IOException("来源已移除")
-                require(source.kindType == expected) { "来源类型不匹配" }
-                val raw =
-                    dao.track(asset)?.uri
-                        ?: dao.attachment(asset)?.uri
-                        ?: throw IOException("文件已移除")
-                resolve(source, raw)
+        val (targetUri, authHeader, davRoot) =
+            try {
+                runBlockingIoInterruptible {
+                    val source = dao.source(sourceId) ?: throw IOException("来源已移除")
+                    if (source.kindType != expected) throw IOException("来源类型不匹配")
+                    val raw =
+                        dao.track(asset)?.uri
+                            ?: dao.attachment(asset)?.uri
+                            ?: throw IOException("文件已移除")
+                    resolve(source, raw)
+                }
+            } catch (e: IOException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw java.io.InterruptedIOException("音频资源加载已取消").apply { initCause(e) }
+            } catch (e: Exception) {
+                throw IOException(e.message ?: "音频资源解析失败", e)
             }
         val next = spec.withUri(targetUri.toUri())
-        return if (authHeader != null) {
-            next.withRequestHeaders(spec.httpRequestHeaders + mapOf("Authorization" to authHeader))
+        val extraHeaders = buildMap {
+            if (authHeader != null) put("Authorization", authHeader)
+            if (davRoot != null) put(WEBDAV_ROOT_HEADER, davRoot)
+        }
+        return if (extraHeaders.isNotEmpty()) {
+            next.withRequestHeaders(spec.httpRequestHeaders + extraHeaders)
         } else next
     }
 
@@ -484,5 +546,9 @@ class SourceRegistry(
             runBlockingIoInterruptible { dao.source(sourceId) } ?: throw IOException("来源已移除")
         require(source.kindType == expected) { "来源类型不匹配" }
         return source
+    }
+
+    companion object {
+        private const val WEBDAV_ROOT_HEADER = "X-Whisp-Internal-WebDav-Root"
     }
 }

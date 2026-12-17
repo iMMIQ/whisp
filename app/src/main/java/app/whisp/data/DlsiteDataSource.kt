@@ -44,6 +44,12 @@ internal class DlsiteDataSource(
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("DLsite 音频连接已中断").apply { initCause(e) }
+            } catch (e: CancellationException) {
+                throw InterruptedIOException("DLsite 音频连接已取消").apply { initCause(e) }
+            } catch (e: IOException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException("DLsite 音频资源解析失败", e)
             }
         account = resource.client
         for (attempt in 0..1) {
@@ -59,6 +65,12 @@ internal class DlsiteDataSource(
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw InterruptedIOException("DLsite 音频连接已中断").apply { initCause(e) }
+                } catch (e: CancellationException) {
+                    throw InterruptedIOException("DLsite 音频连接已取消").apply { initCause(e) }
+                } catch (e: IOException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw IOException("DLsite 签名地址获取失败", e)
                 }
             val upstream =
                 attachActive(

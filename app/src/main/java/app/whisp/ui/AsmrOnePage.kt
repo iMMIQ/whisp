@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -22,6 +18,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +51,7 @@ internal fun AsmrOnePage(
 
     var text by rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf(query.text) }
     var editing by remember { mutableStateOf(false) }
-    var filters by remember { mutableStateOf(false) }
+    var filters by rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf(false) }
     var showServerSheet by rememberSaveable(sourceId) { mutableStateOf(false) }
     var showPlaylistPicker by rememberSaveable(sourceId) { mutableStateOf(false) }
     var reviewTarget by remember { mutableStateOf<AsmrWork?>(null) }
@@ -143,14 +141,22 @@ internal fun AsmrOnePage(
             }
         }
     val suggestedHistory =
-        if (editing)
-            history.filter { text.isBlank() || it.contains(text, ignoreCase = true) }.take(4)
-        else emptyList()
+        remember(editing, history, text) {
+            if (editing)
+                history.filter { text.isBlank() || it.contains(text, ignoreCase = true) }.take(4)
+            else emptyList()
+        }
     val suggestedFacets =
-        if (editing && text.isNotBlank())
-            facets.filter { it.name.contains(text, true) && it !in query.facets }.take(4)
-        else emptyList()
+        remember(editing, facets, text, query.facets) {
+            if (editing && text.isNotBlank())
+                facets.filter { it.name.contains(text, true) && it !in query.facets }.take(4)
+            else emptyList()
+        }
     val showSuggestions = editing && (suggestedHistory.isNotEmpty() || suggestedFacets.isNotEmpty())
+    BackHandler(enabled = showSuggestions) {
+        focus.clearFocus()
+        editing = false
+    }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
@@ -178,6 +184,7 @@ internal fun AsmrOnePage(
                     color = Cream,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
                 val authSummary =
                     when {
@@ -247,12 +254,10 @@ internal fun AsmrOnePage(
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
-                AnimatedVisibility(
+                WhispExpandVisibility(
                     visible =
                         query.mode == AsmrQueryMode.CATALOG &&
                             (query.facets.isNotEmpty() || query.subtitlesOnly),
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
                 ) {
                     LazyRow(
                         Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -304,11 +309,7 @@ internal fun AsmrOnePage(
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
-                AnimatedVisibility(
-                    visible = query.isReviews || query.isPlaylist,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
+                WhispExpandVisibility(visible = query.isReviews || query.isPlaylist) {
                     LazyRow(
                         Modifier.fillMaxWidth().padding(bottom = 4.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp),

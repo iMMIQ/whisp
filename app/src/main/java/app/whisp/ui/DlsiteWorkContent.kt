@@ -380,7 +380,7 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
         )
         if (click != null) {
             Row(
-                Modifier.heightIn(min = 44.dp)
+                Modifier.heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Rose.copy(alpha = 0.12f))
                     .border(0.5.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(10.dp))

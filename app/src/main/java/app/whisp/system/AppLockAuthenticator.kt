@@ -44,31 +44,39 @@ object AppLockAuthenticator {
                 @Suppress("DEPRECATION") builder.setDeviceCredentialAllowed(true)
             }
             val signal = CancellationSignal()
-            builder
-                .build()
-                .authenticate(
-                    signal,
-                    ContextCompat.getMainExecutor(context),
-                    object : BiometricPrompt.AuthenticationCallback() {
-                        override fun onAuthenticationSucceeded(
-                            result: BiometricPrompt.AuthenticationResult?,
-                        ) = onSuccess()
+            val launched = runCatching {
+                builder
+                    .build()
+                    .authenticate(
+                        signal,
+                        ContextCompat.getMainExecutor(context),
+                        object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(
+                                result: BiometricPrompt.AuthenticationResult?,
+                            ) = onSuccess()
 
-                        override fun onAuthenticationError(
-                            errorCode: Int,
-                            errString: CharSequence?,
-                        ) {
-                            if (
-                                errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
-                                    errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                            override fun onAuthenticationError(
+                                errorCode: Int,
+                                errString: CharSequence?,
                             ) {
-                                onCancel()
-                            } else {
-                                onError(errString?.toString().orEmpty().ifBlank { "身份验证未完成" })
+                                if (
+                                    errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                                        errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                ) {
+                                    onCancel()
+                                } else {
+                                    onError(
+                                        errString?.toString().orEmpty().ifBlank { "身份验证未完成" },
+                                    )
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+            }
+            if (launched.isFailure) {
+                onError("当前设备暂时无法拉起生物识别验证，请重试")
+                return null
+            }
             return signal
         }
         @Suppress("DEPRECATION")

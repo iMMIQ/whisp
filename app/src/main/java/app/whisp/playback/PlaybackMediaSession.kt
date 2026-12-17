@@ -27,6 +27,7 @@ import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,9 +100,23 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     .build()
             }
 
+            private var pendingPlayJob: Job? = null
+            private var pendingPlayFuture: SettableFuture<Void>? = null
+
+            private fun cancelPendingPlay() {
+                pendingPlayJob?.cancel()
+                pendingPlayJob = null
+                pendingPlayFuture?.let { pending ->
+                    if (!pending.isDone) pending.set(null)
+                }
+                pendingPlayFuture = null
+            }
+
             override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+                cancelPendingPlay()
                 if (playWhenReady) {
                     val future = SettableFuture.create<Void>()
+                    pendingPlayFuture = future
                     val job =
                         scope.launch(Dispatchers.Main.immediate) {
                             try {
@@ -124,11 +139,17 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                                 player.playWhenReady = true
                                 future.set(null)
                             } catch (e: CancellationException) {
-                                future.cancel(false)
+                                if (!future.isDone) future.cancel(false)
                             } catch (e: Throwable) {
                                 future.setException(e)
+                            } finally {
+                                if (pendingPlayFuture === future) {
+                                    pendingPlayFuture = null
+                                    pendingPlayJob = null
+                                }
                             }
                         }
+                    pendingPlayJob = job
                     future.addListener({ if (future.isCancelled) job.cancel() }, Runnable::run)
                     return future
                 }
@@ -254,6 +275,7 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                         val detail = pickedTrack?.let { graph.library.dao.details(it.workId) }
                         if (pickedTrack != null && detail != null) {
                             val edition = graph.settings.settingsUpdates.first().editionPreference
+                            graph.library.flushPlaybackProgress()
                             val saved = graph.library.progress(detail.work.id)
                             val raw =
                                 TrackSections.queue(
@@ -447,13 +469,20 @@ internal suspend fun refreshSessionArtworkVisibility(
             }
             player.replaceMediaItems(0, items.size, updated)
         } else {
-            for ((index, old) in items.withIndex()) {
-                if (
-                    index < player.mediaItemCount &&
-                        player.getMediaItemAt(index).mediaId == old.mediaId
-                ) {
-                    val current = player.getMediaItemAt(index)
-                    val metadata = resolveUpdatedMetadata(current) ?: continue
+            for (index in 0 until player.mediaItemCount) {
+                val current = player.getMediaItemAt(index)
+                val metadata =
+                    resolveUpdatedMetadata(current)
+                        ?: if (hide) {
+                            MediaMetadata.Builder()
+                                .setTitle("正在收听")
+                                .setIsBrowsable(false)
+                                .setIsPlayable(true)
+                                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                                .setExtras(current.mediaMetadata.extras)
+                                .build()
+                        } else null
+                if (metadata != null) {
                     player.replaceMediaItem(
                         index,
                         current.buildUpon().setMediaMetadata(metadata).build(),
@@ -464,7 +493,11 @@ internal suspend fun refreshSessionArtworkVisibility(
     }
     val hasRecent = withContext(Dispatchers.IO) { graph.library.dao.latestProgress() != null }
     session?.notifyChildrenChanged(PlaybackService.RECENT_ROOT, if (hasRecent) 1 else 0, null)
-    session?.notifyChildrenChanged(ResumeCatalog.ROOT, if (hide) 1 else 3, null)
+    session?.notifyChildrenChanged(
+        ResumeCatalog.ROOT,
+        if (hide) (if (hasRecent) 1 else 0) else 3,
+        null,
+    )
 }
 
 internal fun <T> CoroutineScope.ioResult(block: suspend () -> T): ListenableFuture<T> {

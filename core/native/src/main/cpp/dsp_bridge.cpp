@@ -33,7 +33,7 @@ inline NightParams night_params_for(int32_t strength) {
 
 inline float sanitize_float(float v) { return isfinite(v) ? v : 0.0f; }
 
-inline float flush_denormal(float v) { return (fabsf(v) < 1e-20f) ? 0.0f : v; }
+inline float flush_denormal(float v) { return (!isfinite(v) || fabsf(v) < 1e-20f) ? 0.0f : v; }
 
 inline float clampf(float v, float lo, float hi) {
     v = sanitize_float(v);
@@ -158,7 +158,7 @@ template <> struct SampleTraits<int16_t> {
             float32x4_t l = vmulq_f32(vcvtq_f32_s32(vmovl_s16(lr.val[0])), inv);
             float32x4_t r = vmulq_f32(vcvtq_f32_s32(vmovl_s16(lr.val[1])), inv);
             if (mono) {
-                float32x4_t m = vmulq_n_f32(vaddq_f32(l, r), 0.5f);
+                float32x4_t m = vaddq_f32(vmulq_n_f32(l, 0.5f), vmulq_n_f32(r, 0.5f));
                 l = m;
                 r = m;
             } else if (swap) {
@@ -191,7 +191,7 @@ template <> struct SampleTraits<float> {
     static inline float to_float(float s) { return sanitize_float(s); }
     static inline float from_float(float s) { return sanitize_float(s); }
     static inline float avg(float a, float b) {
-        return (sanitize_float(a) + sanitize_float(b)) * 0.5f;
+        return sanitize_float(a) * 0.5f + sanitize_float(b) * 0.5f;
     }
 
     static inline int32_t fast_mono_neon(const float *in, float *out, int32_t frames) {
@@ -201,7 +201,7 @@ template <> struct SampleTraits<float> {
             float32x4x2_t lr = vld2q_f32(in + i * 2);
             float32x4_t l = sanitize_float_neon(lr.val[0]);
             float32x4_t r = sanitize_float_neon(lr.val[1]);
-            float32x4_t m = vmulq_n_f32(vaddq_f32(l, r), 0.5f);
+            float32x4_t m = vaddq_f32(vmulq_n_f32(l, 0.5f), vmulq_n_f32(r, 0.5f));
             float32x4x2_t out_lr = {{ m, m }};
             vst2q_f32(out + i * 2, out_lr);
         }
@@ -240,7 +240,7 @@ template <> struct SampleTraits<float> {
             float32x4_t l = sanitize_float_neon(lr.val[0]);
             float32x4_t r = sanitize_float_neon(lr.val[1]);
             if (mono) {
-                float32x4_t m = vmulq_n_f32(vaddq_f32(l, r), 0.5f);
+                float32x4_t m = vaddq_f32(vmulq_n_f32(l, 0.5f), vmulq_n_f32(r, 0.5f));
                 l = m;
                 r = m;
             } else if (swap) {
@@ -289,8 +289,10 @@ void process_stereo_impl(const Sample *in, Sample *out, int32_t frames, bool swa
         }
         if (swap) {
             for (int32_t i = Traits::fast_swap_neon(in, out, frames); i < frames; ++i) {
-                out[i * 2] = Traits::passthrough(in[i * 2 + 1]);
-                out[i * 2 + 1] = Traits::passthrough(in[i * 2]);
+                const Sample l = Traits::passthrough(in[i * 2]);
+                const Sample r = Traits::passthrough(in[i * 2 + 1]);
+                out[i * 2] = r;
+                out[i * 2 + 1] = l;
             }
             return;
         }
@@ -312,7 +314,7 @@ void process_stereo_impl(const Sample *in, Sample *out, int32_t frames, bool swa
             float l = Traits::to_float(in[i * 2]);
             float r = Traits::to_float(in[i * 2 + 1]);
             if (mono) {
-                l = r = (l + r) * 0.5f;
+                l = r = l * 0.5f + r * 0.5f;
             } else if (swap) {
                 const float tmp = l;
                 l = r;
@@ -333,7 +335,7 @@ void process_stereo_impl(const Sample *in, Sample *out, int32_t frames, bool swa
         float l = Traits::to_float(in[i * 2]);
         float r = Traits::to_float(in[i * 2 + 1]);
         if (mono) {
-            l = r = (l + r) * 0.5f;
+            l = r = l * 0.5f + r * 0.5f;
         } else if (swap) {
             const float tmp = l;
             l = r;

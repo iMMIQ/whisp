@@ -282,7 +282,7 @@ internal fun PlaylistDetailSheet(
                         dismiss()
                         onPlay()
                     },
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(WhispIcons.Filled.PlayArrow, null, Modifier.size(18.dp))
@@ -296,7 +296,7 @@ internal fun PlaylistDetailSheet(
                         dismiss()
                         onPlay()
                     },
-                    modifier = Modifier.height(46.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(WhispIcons.Outlined.Shuffle, null, Modifier.size(18.dp))

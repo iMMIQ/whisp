@@ -23,7 +23,7 @@ data class QueuePosition(val index: Int, val positionMs: Long)
 
 /** Keep directory editions separate: equal names do not prove equal recordings. */
 object TrackSections {
-    private val bonusFolder = Regex("附赠|特典|おまけ|omake|bonus|extra", RegexOption.IGNORE_CASE)
+    internal val bonusFolder = Regex("附赠|特典|おまけ|omake|bonus|extra", RegexOption.IGNORE_CASE)
     private val losslessHint = Regex("(?i)\\b(wav|flac|lossless|hi-?res)\\b|无损")
     private val compactHint = Regex("(?i)\\b(mp3|aac|opus|m4a|ogg)\\b")
 

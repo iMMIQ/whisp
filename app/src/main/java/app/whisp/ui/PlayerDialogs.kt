@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -488,27 +489,29 @@ internal fun SleepTimerDialog(
     onJumpToStartAnchor: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    val remainingMin = rememberRemainingTimerMinutes(timerEnd)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var remainingMsNow by
         remember(timerEnd) {
             mutableLongStateOf(
-                if (timerEnd > 0L)
-                    (timerEnd - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                if (timerEnd > 0L) (timerEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 else 0L,
             )
         }
-    LaunchedEffect(timerEnd) {
+    LaunchedEffect(timerEnd, lifecycle) {
         if (timerEnd <= 0L) {
             remainingMsNow = 0L
             return@LaunchedEffect
         }
-        while (true) {
-            val left = (timerEnd - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            remainingMsNow = left
-            if (left <= 0L) break
-            kotlinx.coroutines.delay(if (left <= 65_000L) 1_000L else 15_000L)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val left = (timerEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                remainingMsNow = left
+                if (left <= 0L) break
+                delay(if (left <= 65_000L) 1_000L else 15_000L)
+            }
         }
     }
+    val remainingMin = SleepTimer.remainingMinutes(timerEnd, timerEnd - remainingMsNow)
     val hasActiveTimer = remainingMin > 0 || remainingMsNow > 0L || stopAfterTrack
     var submitted by remember { mutableStateOf(false) }
     var customMinutesText by remember { mutableStateOf("") }
@@ -548,7 +551,7 @@ internal fun SleepTimerDialog(
                                 onExtendMinutes(mins)
                                 haptics.tick()
                             },
-                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text("+$mins 分钟", style = MaterialTheme.typography.labelLarge.tnum)
@@ -667,7 +670,7 @@ internal fun SleepTimerDialog(
                         onJumpToStartAnchor()
                         dismiss()
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(WhispIcons.Outlined.History, null, Modifier.size(18.dp))
@@ -698,7 +701,7 @@ internal fun SleepTimerDialog(
                         haptics.tick()
                         dismiss()
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text("取消定时", color = MaterialTheme.colorScheme.error)
@@ -716,11 +719,13 @@ internal fun SaveBookmarkDialog(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var title by remember(draft) { mutableStateOf(draft.title) }
+    var title by
+        rememberSaveable(draft.trackId, draft.position, draft.end) { mutableStateOf(draft.title) }
     var submitted by remember(draft) { mutableStateOf(false) }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
             Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .navigationBarsPadding()
                 .imePadding(),
@@ -868,7 +873,10 @@ internal fun PreciseSeekDialog(
     val haptics = rememberWhispHaptics()
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp).navigationBarsPadding(),
+            Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

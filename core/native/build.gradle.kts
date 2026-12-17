@@ -18,11 +18,17 @@ require(buildAbis.isNotEmpty() && buildAbis.all { it in supportedAbis }) {
 
 val useCcache = providers.gradleProperty("ccache").isPresent
 val libnfsSourceDir =
-    providers.gradleProperty("libnfsSourceDir").orNull?.let(::file)
-        ?: rootProject.file("third_party/libnfs").takeIf { it.isDirectory }
+    providers.gradleProperty("libnfsSourceDir").orNull?.let { path ->
+        rootProject.file(path).also {
+            require(it.isDirectory) { "libnfsSourceDir does not exist: ${it.path}" }
+        }
+    } ?: rootProject.file("third_party/libnfs").takeIf { it.isDirectory }
 val libsmb2SourceDir =
-    providers.gradleProperty("libsmb2SourceDir").orNull?.let(::file)
-        ?: rootProject.file("third_party/libsmb2").takeIf { it.isDirectory }
+    providers.gradleProperty("libsmb2SourceDir").orNull?.let { path ->
+        rootProject.file(path).also {
+            require(it.isDirectory) { "libsmb2SourceDir does not exist: ${it.path}" }
+        }
+    } ?: rootProject.file("third_party/libsmb2").takeIf { it.isDirectory }
 
 android {
     namespace = "app.whisp.core.nativebridge"

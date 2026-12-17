@@ -54,7 +54,11 @@ class NfsClient(
             if (entry.name == "." || entry.name == ".." || (entry.type != 1 && entry.type != 2)) {
                 return@walk
             }
-            require(NfsAddress.safeSegments(entry.name).size == 1) { "目录项名称无效" }
+            val validName = runCatching {
+                NfsAddress.safeSegments(entry.name).size == 1
+            }
+                .getOrDefault(false)
+            if (!validName) return@walk
             val path = if (parent.isEmpty()) entry.name else "$parent/${entry.name}"
             val directory = entry.type == 2
             files +=

@@ -163,21 +163,35 @@ class DlsiteAccountClient(
         return DlsiteAccount(stableId("dlsite-account|$identity"))
     }
 
+    private fun parseJsonObject(raw: String, errorMsg: String): JsonObject {
+        val parsed =
+            try {
+                Json.parseToJsonElement(raw)
+            } catch (e: kotlinx.serialization.SerializationException) {
+                throw IOException(errorMsg, e)
+            }
+        return parsed as? JsonObject ?: throw IOException(errorMsg)
+    }
+
     suspend fun purchases(lastScan: Long = 0): DlsitePurchaseSync {
         latestServerDateMs.set(0L)
         authorize()
         val started = System.currentTimeMillis()
         val last = (lastScan / 1000).coerceAtLeast(0)
-        val count = json("api/v4/content/count?last=$last").jsonObject
+        val count =
+            json("api/v4/content/count?last=$last") as? JsonObject
+                ?: throw IOException("DLsite 购买库格式错误")
         val pageSize = (count.int("page_limit").takeIf { it > 0 } ?: 100).coerceIn(1, 200)
         val sales =
-            if (count.int("user") > 0) json("api/v4/content/sales?last=$last").jsonArray
+            if (count.int("user") > 0)
+                json("api/v4/content/sales?last=$last") as? JsonArray
+                    ?: throw IOException("DLsite 购买库格式错误")
             else JsonArray(emptyList())
         require(sales.size <= 100_000) { "购买库过大" }
         val dates =
             sales
                 .mapNotNull { element ->
-                    val item = element.jsonObject
+                    val item = element as? JsonObject ?: return@mapNotNull null
                     item.string("workno").takeIf(::validWorkno)?.let {
                         it to date(item["sales_date"])
                     }
@@ -186,18 +200,22 @@ class DlsiteAccountClient(
         val result = mutableListOf<DlsiteOwnedWork>()
         for (ids in dates.keys.chunked(pageSize)) {
             val works =
-                json("api/v4/content/works", Json.encodeToString(WorknosRequest(ids)))
-                    .jsonObject["works"]
-                    ?.jsonArray ?: throw IOException("DLsite 购买库格式错误")
-            works.forEach { parseOwned(it.jsonObject, dates)?.let(result::add) }
+                (json("api/v4/content/works", Json.encodeToString(WorknosRequest(ids)))
+                        as? JsonObject)
+                    ?.get("works") as? JsonArray ?: throw IOException("DLsite 购买库格式错误")
+            works.forEach { entry ->
+                (entry as? JsonObject)?.let { parseOwned(it, dates)?.let(result::add) }
+            }
         }
         val production = count.int("production")
         require(production <= 100_000) { "购买库过大" }
         for (page in 1..((production + pageSize - 1) / pageSize)) {
             val works =
-                json("api/v4/content/products?page=$page&last=$last").jsonObject["works"]
+                (json("api/v4/content/products?page=$page&last=$last") as? JsonObject)?.get("works")
                     as? JsonArray ?: throw IOException("DLsite 购买库格式错误")
-            works.forEach { parseOwned(it.jsonObject, dates)?.let(result::add) }
+            works.forEach { entry ->
+                (entry as? JsonObject)?.let { parseOwned(it, dates)?.let(result::add) }
+            }
         }
         val serverTime = latestServerDateMs.get()
         val completedAt = if (serverTime > 0) minOf(started, serverTime) else started
@@ -206,7 +224,8 @@ class DlsiteAccountClient(
 
     suspend fun work(workno: String): DlsiteOwnedWork {
         require(validWorkno(workno))
-        val item = json("api/v4/work/$workno").jsonObject
+        val item =
+            json("api/v4/work/$workno") as? JsonObject ?: throw IOException("DLsite 作品数据格式错误")
         require(item.string("workno") == workno) { "DLsite 作品编号不匹配" }
         if (
             (item["sales_date"] == null || item["sales_date"] == JsonNull) &&
@@ -221,7 +240,7 @@ class DlsiteAccountClient(
         return DlsiteFileTree.index(
             work,
             sourceId,
-            Json.parseToJsonElement(tree.toString(Charsets.UTF_8)).jsonObject,
+            parseJsonObject(tree.toString(Charsets.UTF_8), "DLsite 文件目录格式错误"),
         )
     }
 
@@ -238,18 +257,18 @@ class DlsiteAccountClient(
                         .build()
                 try {
                     val data =
-                        Json.parseToJsonElement(
-                                http
-                                    .onlineBytes(
-                                        Request.Builder()
-                                            .url(endpoint)
-                                            .header("Referer", root.toString())
-                                            .build(),
-                                        128 * 1024,
-                                    )
-                                    .toString(Charsets.UTF_8),
-                            )
-                            .jsonObject
+                        parseJsonObject(
+                            http
+                                .onlineBytes(
+                                    Request.Builder()
+                                        .url(endpoint)
+                                        .header("Referer", root.toString())
+                                        .build(),
+                                    128 * 1024,
+                                )
+                                .toString(Charsets.UTF_8),
+                            "DLsite 签名响应格式错误",
+                        )
                     val nextExpiry =
                         date(data["expires"]).takeIf { it > System.currentTimeMillis() }
                             ?: (System.currentTimeMillis() + 5 * 60_000)

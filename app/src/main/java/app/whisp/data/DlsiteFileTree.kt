@@ -7,7 +7,7 @@ import kotlinx.serialization.json.*
 object DlsiteFileTree {
     private val safeNamePattern = Regex("[A-Za-z0-9_.-]{1,200}")
     private val illegalPathChars = Regex("[\\\\/\\u0000]")
-    private val bonusPattern = Regex("特典|おまけ|omake|bonus|附赠", RegexOption.IGNORE_CASE)
+    private val bonusPattern = TrackSections.bonusFolder
 
     fun index(work: DlsiteOwnedWork, sourceId: String, tree: JsonObject): IndexedLibrary {
         val entity = work.entity(sourceId)
@@ -71,20 +71,7 @@ object DlsiteFileTree {
                 if (node.str("type") == "hidden") return@forEach
                 val hash = node.str("hashname")
                 val file = files[hash] as? JsonObject ?: return@forEach
-                var uniquePath = path
-                var uniqueName = name
-                if (!seen.add(uniquePath)) {
-                    val dot = name.lastIndexOf('.')
-                    val base = if (dot > 0) name.substring(0, dot) else name
-                    val extSuffix = if (dot > 0) name.substring(dot) else ""
-                    var suffix = 2
-                    do {
-                        uniqueName = "${base}_$suffix$extSuffix"
-                        uniquePath =
-                            listOf(parent, uniqueName).filter(String::isNotBlank).joinToString("/")
-                        suffix++
-                    } while (!seen.add(uniquePath))
-                }
+                val (uniquePath, uniqueName) = LibraryIndexer.uniqueRelativePath(parent, name, seen)
                 if (file.str("type") == "audio") {
                     val audio = file["audio"] as? JsonObject ?: return@forEach
                     val optimized = audio["optimized"] as? JsonObject ?: return@forEach

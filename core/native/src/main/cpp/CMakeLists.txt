@@ -2,6 +2,15 @@
 cmake_minimum_required(VERSION 3.31)
 project(whisp_native LANGUAGES C CXX)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_compile_options(
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}/_deps/libnfs-src=/whisp/third_party/libnfs"
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}/_deps/libsmb2-src=/whisp/third_party/libsmb2")
+if(DEFINED FETCHCONTENT_SOURCE_DIR_LIBNFS AND NOT "${FETCHCONTENT_SOURCE_DIR_LIBNFS}" STREQUAL "")
+    add_compile_options("-ffile-prefix-map=${FETCHCONTENT_SOURCE_DIR_LIBNFS}=/whisp/third_party/libnfs")
+endif()
+if(DEFINED FETCHCONTENT_SOURCE_DIR_LIBSMB2 AND NOT "${FETCHCONTENT_SOURCE_DIR_LIBSMB2}" STREQUAL "")
+    add_compile_options("-ffile-prefix-map=${FETCHCONTENT_SOURCE_DIR_LIBSMB2}=/whisp/third_party/libsmb2")
+endif()
 add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/whisp/source"
                     "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/whisp/build")
 if(ANDROID)

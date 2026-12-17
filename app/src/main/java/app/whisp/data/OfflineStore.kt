@@ -48,6 +48,8 @@ class OfflineStore(
         media.addOnDownloadRemovedListener { id -> pendingRemovedDownloads.remove(id) }
     }
 
+    internal fun pendingRemovedSnapshot(): Set<String> = pendingRemovedDownloads.toSet()
+
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
     }
@@ -94,8 +96,9 @@ class OfflineStore(
                     detail.tracks.filter { it.id in wanted }
                 }
             require(targets.isNotEmpty()) { "作品没有可下载音轨" }
+            val resolvedUris = library.resolveTrackUris(targets, detail.work)
             val requests = targets.map { track ->
-                val uri = library.resolveTrackUri(track, detail.work)
+                val uri = resolvedUris[track.id] ?: library.resolveTrackUri(track, detail.work)
                 DownloadRequest.Builder(track.id, uri.toUri())
                     .setMimeType(MediaFormats.videoMimeType(track.fileName))
                     .setCustomCacheKey(track.id)
@@ -104,7 +107,7 @@ class OfflineStore(
             for (request in requests) {
                 pendingRemovedDownloads.remove(request.id)
             }
-            onMain {
+            withContext(Dispatchers.Main.immediate) {
                 for (request in requests) {
                     media.downloadManager.addDownload(request)
                 }
@@ -136,13 +139,19 @@ class OfflineStore(
             }
             if (!remainingOffline) {
                 library.dao.attachmentsReady(workId, false)
+                detail.attachments
+                    .filterNot {
+                        it.relativePath.startsWith("_external/") ||
+                            it.relativePath.startsWith("_linked/")
+                    }
+                    .forEach { File(library.offlineDir, it.id).delete() }
+                detail.work.coverId?.let {
+                    if (!library.dao.otherOfflineCover(it, workId)) {
+                        File(library.offlineDir, it).delete()
+                    }
+                }
                 if (detail.work.sourceId == null) {
                     detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
-                    detail.work.coverId?.let {
-                        if (!library.dao.otherOfflineCover(it, workId)) {
-                            File(library.offlineDir, it).delete()
-                        }
-                    }
                     val trackIds = detail.tracks.map { it.id }.toSet()
                     if (trackIds.isNotEmpty()) {
                         withContext(Dispatchers.Main.immediate) { detachTracks(trackIds) }
@@ -155,6 +164,7 @@ class OfflineStore(
                                 listOfNotNull(detail.work.coverId))
                             .toSet(),
                     )
+                    library.invalidateResumeWork(workId)
                 }
             } else if (detail.work.sourceId == null) {
                 library.database.withTransaction {
@@ -363,6 +373,7 @@ class OfflineStore(
                             File(library.offlineDir, previous).delete()
                         }
                     }
+                library.invalidateResumeWork(work.id)
                 library.storageChanged()
             }
         }

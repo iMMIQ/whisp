@@ -127,8 +127,8 @@ internal fun SettingsPage(
                     error("所选位置不支持持久化读写权限，请改选系统本地存储或兼容文档提供方")
                 }
                 val targetStr = uri.toString()
-                graph.settings.update { it.copy(autoBackupUri = targetStr) }
                 LibraryBackup.writeToUri(context, targetStr, graph.library, graph.settings)
+                graph.settings.update { it.copy(autoBackupUri = targetStr) }
                 LibraryBackup.scheduleAutoBackup(context, enabled = true)
                 "已开启每日自动备份并完成首次同步"
             }
@@ -628,6 +628,11 @@ internal fun SettingsPage(
                     )
                     Text(
                         "本地数据仅保存在当前设备，凭据经 Android Keystore 加密，已禁用系统云备份。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                    Text(
+                        "原生网络组件使用 libnfs 8.0.0（LGPL-2.1-or-later / BSD）与 libsmb2 7.0.0（LGPL-2.1-or-later），完整许可声明见安装包 assets/licenses/。",
                         style = MaterialTheme.typography.bodySmall,
                         color = Muted,
                     )

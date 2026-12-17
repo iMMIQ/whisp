@@ -50,7 +50,7 @@ jobs:
         run: |
           python3 -m pip install "black==${BLACK_VERSION}"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format-19 ccache cmake g++
+          sudo apt-get install -y --no-install-recommends clang-format-19 ccache cmake g++ g++-aarch64-linux-gnu qemu-user
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-${ANDROID_COMPILE_SDK}" \
             "build-tools;${ANDROID_BUILD_TOOLS}" \
@@ -59,11 +59,15 @@ jobs:
       - name: Check and build
         run: |
           ./gradlew -Pccache -Pabis=x86_64 qualityCheck :app:assembleDebugAndroidTest :benchmark:assembleBenchmark
+          aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            -I"${JAVA_HOME}/include" -I"${JAVA_HOME}/include/linux" \
+            core/native/src/main/cpp/dsp_bridge_test.cpp -lm -o build/dsp_bridge_test_arm64
+          qemu-aarch64 -L /usr/aarch64-linux-gnu ./build/dsp_bridge_test_arm64
           ./gradlew -Pccache -Pabis=x86_64 -PsmokeTest :app:assembleSmoke :app:assembleSmokeAndroidTest
           ./gradlew -Pccache -PsplitApks :app:assembleRelease
       - name: Upload test and lint reports on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: quality-failure-reports
           if-no-files-found: ignore

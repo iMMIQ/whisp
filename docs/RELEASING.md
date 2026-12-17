@@ -60,11 +60,16 @@ python3 tools/check-public-content.py
 
 为满足 LGPL 分发义务（详见 [docs/NATIVE.md](NATIVE.md)）：
 
-1. 打包对应提交的完整项目源码归档，并在归档内 `third_party/libnfs/` 与 `third_party/libsmb2/` 分别放入固定提交与校验值一致的完整 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 源码。
-2. 为所有 APK 与源码归档生成 `SHA256SUMS` 校验文件：
+1. 使用配套打包脚本生成确定性源码归档（自动从 `CMakeLists.txt` 读取并校验固定提交的 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 源码，并输出至 `third_party/`）：
 
 ```sh
-sha256sum app/build/outputs/apk/release/*.apk <source-archive>.zip > SHA256SUMS
+python3 tools/package-release-source.py --version <version> --output-dir <release-dir>
+```
+
+2. 为所有 APK 与配套源码归档合并生成 `SHA256SUMS` 校验文件：
+
+```sh
+sha256sum app/build/outputs/apk/release/*.apk <release-dir>/whisp-<version>-source.tar.gz > SHA256SUMS
 ```
 
 3. 编写清晰的版本说明（包含新特性、修复项、已知限制与升级注意事项）。

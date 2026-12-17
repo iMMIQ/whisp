@@ -3,25 +3,40 @@
 """Assemble a deterministic LGPL companion source archive with pinned libnfs/libsmb2 sources."""
 
 import argparse
+import gzip
 import hashlib
+import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-UPSTREAM_SOURCES = {
-    "libnfs": (
-        "https://codeload.github.com/sahlberg/libnfs/tar.gz/5b1bc60260b5ddac34900c5315010b88b73e7edd",
-        "80b67a8905f7e2051245c6fadc1c4beb7a6481da278e7664fee146e3bbe4b0f1",
-    ),
-    "libsmb2": (
-        "https://codeload.github.com/sahlberg/libsmb2/tar.gz/62a861a043fadb69ee375464efb17e94099f8f76",
-        "b5a55dd1597f1de81f927015cf4cb865fe58ea48d80a0a6006f74c94eb915e29",
-    ),
-}
+CMAKE_LISTS = ROOT / "core" / "native" / "src" / "main" / "cpp" / "CMakeLists.txt"
+FETCHCONTENT_PATTERN = re.compile(
+    r"FetchContent_Declare\(\s*(libnfs|libsmb2)\b"
+    r".*?\bURL\s+(\S+)"
+    r".*?\bURL_HASH\s+SHA256=([0-9a-fA-F]{64})\b",
+    re.S,
+)
+
+
+def load_upstream_sources(cmake_path: Path = CMAKE_LISTS) -> dict[str, tuple[str, str]]:
+    text = cmake_path.read_text(encoding="utf-8")
+    sources = {
+        match.group(1): (match.group(2), match.group(3).lower())
+        for match in FETCHCONTENT_PATTERN.finditer(text)
+    }
+    missing = {"libnfs", "libsmb2"} - sources.keys()
+    if missing:
+        raise RuntimeError(
+            f"Missing pinned upstream sources in {cmake_path}: {', '.join(sorted(missing))}"
+        )
+    return {name: sources[name] for name in ("libnfs", "libsmb2")}
 
 
 def sha256_file(path: Path) -> str:
@@ -50,12 +65,13 @@ def extract_single_root(archive: Path, target_dir: Path) -> None:
             raise RuntimeError(f"Empty tarball: {archive}")
         prefix = members[0].name.split("/", 1)[0]
         target_dir.mkdir(parents=True, exist_ok=True)
+        resolved_target = target_dir.resolve()
         for member in members:
             rel = member.name[len(prefix) :].lstrip("/")
             if not rel:
                 continue
             out = (target_dir / rel).resolve()
-            if target_dir.resolve() not in out.parents and out != target_dir.resolve():
+            if resolved_target not in out.parents and out != resolved_target:
                 raise RuntimeError(f"Unsafe tar entry: {member.name}")
             if member.isdir():
                 out.mkdir(parents=True, exist_ok=True)
@@ -65,6 +81,66 @@ def extract_single_root(archive: Path, target_dir: Path) -> None:
                 if src is not None:
                     with src, out.open("wb") as dst:
                         shutil.copyfileobj(src, dst)
+                    mode = 0o755 if (member.mode & 0o111) else 0o644
+                    os.chmod(out, mode)
+
+
+def commit_timestamp(ref: str) -> int:
+    raw = subprocess.check_output(
+        ["git", "-C", str(ROOT), "show", "-s", "--format=%ct", ref],
+        text=True,
+    ).strip()
+    return int(raw)
+
+
+def write_deterministic_targz(stage: Path, archive_path: Path, mtime: int) -> None:
+    entries: list[Path] = [stage]
+    for root, dirs, files in os.walk(stage):
+        dirs.sort()
+        files.sort()
+        root_path = Path(root)
+        for name in dirs:
+            entries.append(root_path / name)
+        for name in files:
+            entries.append(root_path / name)
+
+    entries.sort(key=lambda p: p.relative_to(stage.parent).as_posix())
+
+    with archive_path.open("wb") as raw_fh:
+        with gzip.GzipFile(
+            filename="",
+            mode="wb",
+            fileobj=raw_fh,
+            compresslevel=9,
+            mtime=0,
+        ) as gz_fh:
+            with tarfile.open(
+                fileobj=gz_fh,
+                mode="w",
+                format=tarfile.PAX_FORMAT,
+            ) as out_tf:
+                for path in entries:
+                    arcname = path.relative_to(stage.parent).as_posix()
+                    st = path.lstat()
+                    info = tarfile.TarInfo(name=arcname)
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mtime = mtime
+                    if stat.S_ISDIR(st.st_mode):
+                        info.type = tarfile.DIRTYPE
+                        info.mode = 0o755
+                        info.size = 0
+                        out_tf.addfile(info)
+                    elif stat.S_ISREG(st.st_mode):
+                        info.type = tarfile.REGTYPE
+                        info.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                        info.size = st.st_size
+                        with path.open("rb") as src:
+                            out_tf.addfile(info, src)
+                    else:
+                        raise RuntimeError(f"Unsupported non-regular entry: {arcname}")
 
 
 def main() -> None:
@@ -86,6 +162,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     archive_name = f"whisp-{args.version}-source.tar.gz"
     archive_path = out_dir / archive_name
+    upstream_sources = load_upstream_sources()
+    mtime = commit_timestamp(args.ref)
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp = Path(tmp_str)
@@ -109,12 +187,11 @@ def main() -> None:
             tf.extractall(stage, filter="data")
 
         third_party = stage / "third_party"
-        for name, (url, expected_sha) in UPSTREAM_SOURCES.items():
+        for name, (url, expected_sha) in upstream_sources.items():
             tarball = fetch_verified_tarball(name, url, expected_sha, tmp)
             extract_single_root(tarball, third_party / name)
 
-        with tarfile.open(archive_path, "w:gz") as out_tf:
-            out_tf.add(stage, arcname=stage.name)
+        write_deterministic_targz(stage, archive_path, mtime)
 
     digest = sha256_file(archive_path)
     sums_file = out_dir / "SHA256SUMS"

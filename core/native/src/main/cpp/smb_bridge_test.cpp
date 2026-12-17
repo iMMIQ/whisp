@@ -298,6 +298,18 @@ int main() {
     assert(g_smb.seal_value == 1);
     assert(!g_smb.password_is_set);
 
+    // 1b. SMB3 encryption rejection on SMB2-only server reports encryption hint rather than access
+    // denied.
+    g_jni.reset();
+    g_smb.connect_status = -EACCES;
+    g_smb.error_msg = "Encryption required but the server negotiated dialect 0x0210, which has no "
+                      "encryption";
+    assert(Java_app_whisp_data_SmbNative_connect(&env, nullptr, make_bytes("nas.example:445"),
+                                                 make_bytes("media"), make_bytes("u"),
+                                                 make_bytes(""), make_bytes("pw"), JNI_TRUE) == 0);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("加密") != std::string::npos);
+
     // 2. Successful connect, directory listing skipping symlinks/dots, open, array & direct read.
     g_jni.reset();
     g_smb.connect_status = 0;
