@@ -101,7 +101,18 @@ class SourceRegistry(
                                     dlsiteClients[sourceId]?.session === session
                             }
                             ?.let {
-                                dao.updateSourceSecret(it.id, secrets.encrypt(session.encode()))
+                                runCatching {
+                                    dao.updateSourceSecret(
+                                        it.id,
+                                        secrets.encrypt(session.encode()),
+                                    )
+                                }
+                                    .onFailure { err ->
+                                        Log.w(
+                                            "WhispDlsite",
+                                            "Cookie persist deferred: ${err.javaClass.simpleName}",
+                                        )
+                                    }
                             }
                     }
                 }
@@ -284,7 +295,13 @@ class SourceRegistry(
             SourceKind.NFS ->
                 nfs.open(source, rawUri).use { it.copyToSink(sink, limit, "NFS 文件读取中断") }
             SourceKind.WEBDAV ->
-                dav.copyToSink(rawUri, source, secrets.decryptCached(source), sink, limit)
+                dav.copyToSinkCancellable(
+                    rawUri,
+                    source,
+                    secrets.decryptCached(source),
+                    sink,
+                    limit,
+                )
             else -> throw IOException("不支持的来源类型")
         }
     }
@@ -321,7 +338,12 @@ class SourceRegistry(
                                 throw IOException("文件地址须使用 HTTPS")
                             }
                             val auth =
-                                if (source.secret.isNotBlank() && parsed.host == root.host) {
+                                if (
+                                    source.secret.isNotBlank() &&
+                                        parsed.scheme == root.scheme &&
+                                        parsed.host == root.host &&
+                                        parsed.port == root.port
+                                ) {
                                     "Bearer ${secrets.decryptCached(source)}"
                                 } else null
                             parsed.toString() to auth
@@ -368,15 +390,33 @@ class SourceRegistry(
                         }
                     }
                 }
-            else ->
+            else -> {
+                val safeFallbackHttp =
+                    http
+                        .newBuilder()
+                        .addNetworkInterceptor { chain ->
+                            val req = chain.request()
+                            if (
+                                req.header("Authorization") != null &&
+                                    headersProvider(req.url.toString())["Authorization"] == null
+                            ) {
+                                throw IOException("文件重定向超出来源根目录")
+                            }
+                            chain.proceed(req)
+                        }
+                        .build()
                 ResolvingDataSource.Factory(
-                        DefaultDataSource.Factory(context, OkHttpDataSource.Factory(http)),
+                        DefaultDataSource.Factory(
+                            context,
+                            OkHttpDataSource.Factory(safeFallbackHttp),
+                        ),
                     ) { spec ->
                         spec.withRequestHeaders(
                             spec.httpRequestHeaders + headersProvider(spec.uri.toString()),
                         )
                     }
                     .createDataSource()
+            }
         }
 
     private fun resolveAssetSpec(

@@ -52,7 +52,7 @@ data class SourceEntity(
                 onDelete = ForeignKey.SET_NULL,
             ),
         ],
-    indices = [Index("sourceId"), Index("coverId"), Index("addedAt"), Index("rj")],
+    indices = [Index("sourceId"), Index("coverId"), Index("addedAt"), Index("rj"), Index("series")],
 )
 data class WorkEntity(
     @PrimaryKey val id: String,
@@ -197,7 +197,7 @@ data class TrackStateEntity(
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index("workId")],
+    indices = [Index("workId"), Index(value = ["workId", "kind"])],
 )
 data class AttachmentEntity(
     @PrimaryKey val id: String,
@@ -304,6 +304,9 @@ data class PlaylistItemEntity(
     val label: String? = null,
     val addedAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "orphan_offline_cache")
+data class OrphanOfflineCacheEntity(@PrimaryKey val workId: String)
 
 data class PlaylistSummary(
     val id: String,

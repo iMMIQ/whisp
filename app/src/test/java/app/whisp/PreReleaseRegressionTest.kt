@@ -552,10 +552,16 @@ class PreReleaseRegressionTest {
                                 )
                                 .build(),
                         )
-                        try {
-                            sync.previewAsmrWork(srcId, 1L, dlsiteClient)
-                            fail("Expected DLsite 503 to fail previewAsmrWork")
-                        } catch (_: IOException) {}
+                        primary.enqueue(
+                            MockResponse.Builder()
+                                .code(200)
+                                .body(
+                                    """[{"type":"audio","title":"01.mp3","mediaStreamUrl":"${primary.url("/stream/01.mp3")}","size":1024,"duration":10.0}]""",
+                                )
+                                .build(),
+                        )
+                        val fallbackPreview = sync.previewAsmrWork(srcId, 1L, dlsiteClient)
+                        assertEquals("目录标题", fallbackPreview.work.title)
                         delay(50)
                         assertEquals(primaryRoot, db.library().source(srcId)!!.root)
                         assertEquals(backupCountBefore, backup.requestCount)

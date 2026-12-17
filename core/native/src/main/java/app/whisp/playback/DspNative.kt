@@ -31,7 +31,7 @@ object DspNative {
         attackCoeff: Float,
         releaseCoeff: Float,
         state: FloatArray,
-    )
+    ): Boolean
 
     external fun processPcmFloatStereo(
         input: ByteBuffer,
@@ -48,5 +48,33 @@ object DspNative {
         attackCoeff: Float,
         releaseCoeff: Float,
         state: FloatArray,
-    )
+    ): Boolean
+
+    external fun processPcm16Mono(
+        input: ByteBuffer,
+        inPos: Int,
+        output: ByteBuffer,
+        outPos: Int,
+        frames: Int,
+        nightStrength: Int,
+        gainLinear: Float,
+        highPassCoeff: Float,
+        attackCoeff: Float,
+        releaseCoeff: Float,
+        state: FloatArray,
+    ): Boolean
+
+    external fun processPcmFloatMono(
+        input: ByteBuffer,
+        inPos: Int,
+        output: ByteBuffer,
+        outPos: Int,
+        frames: Int,
+        nightStrength: Int,
+        gainLinear: Float,
+        highPassCoeff: Float,
+        attackCoeff: Float,
+        releaseCoeff: Float,
+        state: FloatArray,
+    ): Boolean
 }

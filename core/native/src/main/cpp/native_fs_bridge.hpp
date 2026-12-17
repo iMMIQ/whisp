@@ -419,6 +419,7 @@ template <typename Ops> inline void bridge_close(jlong pointer) {
     if (!pointer)
         return;
     auto *conn = reinterpret_cast<typename Ops::Conn *>(static_cast<intptr_t>(pointer));
+    Ops::prepare_close(conn->ctx);
     for (size_t i = 0; i < conn->file_count; ++i)
         Ops::close_file(conn->ctx, conn->files[i]);
     free(conn->files);

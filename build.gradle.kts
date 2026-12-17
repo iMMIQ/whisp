@@ -42,7 +42,16 @@ tasks.register<Exec>("pythonFormat") {
 }
 
 tasks.register<Exec>("pythonFormatCheck") {
+    inputs.dir("tools")
+    val marker = layout.buildDirectory.file("markers/pythonFormatCheck.ok")
+    outputs.file(marker)
     commandLine(blackExecutable.get(), "--required-version", "26.10.1", "--check", "tools")
+    doLast {
+        marker.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("ok\n")
+        }
+    }
 }
 
 tasks.register<Exec>("publicContentCheck") {
@@ -70,12 +79,23 @@ tasks.register<Exec>("cppFormat") {
 }
 
 tasks.register<Exec>("cppFormatCheck") {
+    inputs.files(cppFiles + ".clang-format")
+    val marker = layout.buildDirectory.file("markers/cppFormatCheck.ok")
+    outputs.file(marker)
     commandLine(listOf(clangFormatExecutable.get(), "--dry-run", "--Werror") + cppFiles)
+    doLast {
+        marker.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("ok\n")
+        }
+    }
 }
 
 val hostNativeBuildDir = layout.buildDirectory.dir("host-jni-test")
 
 tasks.register<Exec>("nativeHostTestConfigure") {
+    inputs.file("core/native/src/main/cpp/CMakeLists.txt")
+    outputs.file(hostNativeBuildDir.map { it.file("CMakeCache.txt") })
     commandLine(
         "cmake",
         "-S",
@@ -88,6 +108,12 @@ tasks.register<Exec>("nativeHostTestConfigure") {
 
 tasks.register<Exec>("nativeHostTestBuild") {
     dependsOn("nativeHostTestConfigure")
+    inputs.files(cppFiles + "core/native/src/main/cpp/CMakeLists.txt")
+    outputs.files(
+        hostNativeBuildDir.map { it.file("nfs_bridge_test") },
+        hostNativeBuildDir.map { it.file("smb_bridge_test") },
+        hostNativeBuildDir.map { it.file("dsp_bridge_test") },
+    )
     commandLine("cmake", "--build", hostNativeBuildDir.get().asFile.absolutePath)
 }
 
@@ -95,12 +121,25 @@ tasks.register<Exec>("nativeHostTest") {
     group = "verification"
     description = "Run host C++ JNI bridge tests (NFS, SMB2, NEON DSP) with ASan and UBSan."
     dependsOn("nativeHostTestBuild")
+    inputs.files(
+        hostNativeBuildDir.map { it.file("nfs_bridge_test") },
+        hostNativeBuildDir.map { it.file("smb_bridge_test") },
+        hostNativeBuildDir.map { it.file("dsp_bridge_test") },
+    )
+    val marker = layout.buildDirectory.file("markers/nativeHostTest.ok")
+    outputs.file(marker)
     commandLine(
         "ctest",
         "--test-dir",
         hostNativeBuildDir.get().asFile.absolutePath,
         "--output-on-failure",
     )
+    doLast {
+        marker.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("ok\n")
+        }
+    }
 }
 
 tasks.register("fmt") {

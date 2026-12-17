@@ -11,9 +11,14 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DiscoveredNasService(
     val name: String,
@@ -79,6 +84,16 @@ object LanDiscovery {
                 emitSnapshot()
             }
 
+            val legacyQueue =
+                if (Build.VERSION.SDK_INT < 34) Channel<NsdServiceInfo>(Channel.UNLIMITED) else null
+            val legacyWorker = legacyQueue?.let { queue ->
+                launch {
+                    for (serviceInfo in queue) {
+                        resolveLegacySingle(nsd, serviceInfo, ::record)
+                    }
+                }
+            }
+
             val discoveryListener =
                 object : NsdManager.DiscoveryListener {
                     override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
@@ -98,7 +113,7 @@ object LanDiscovery {
                         if (Build.VERSION.SDK_INT >= 34 && executor != null) {
                             resolveApi34(nsd, serviceInfo, executor, infoCallbacks, name, ::record)
                         } else {
-                            resolveLegacy(nsd, serviceInfo, ::record)
+                            legacyQueue?.trySend(serviceInfo)
                         }
                     }
 
@@ -128,6 +143,8 @@ object LanDiscovery {
             }
 
             awaitClose {
+                legacyQueue?.close()
+                legacyWorker?.cancel()
                 if (Build.VERSION.SDK_INT >= 34) {
                     unregisterApi34Callbacks(nsd, infoCallbacks)
                 }
@@ -184,23 +201,31 @@ object LanDiscovery {
     }
 
     @Suppress("DEPRECATION")
-    private fun resolveLegacy(
+    private suspend fun resolveLegacySingle(
         nsd: NsdManager,
         serviceInfo: NsdServiceInfo,
         onResolved: (NsdServiceInfo, String?) -> Unit,
     ) {
-        runCatching {
-            nsd.resolveService(
-                serviceInfo,
-                object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) = Unit
+        withTimeoutOrNull(4_000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val result = runCatching {
+                    nsd.resolveService(
+                        serviceInfo,
+                        object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) {
+                                if (cont.isActive) cont.resume(Unit)
+                            }
 
-                    override fun onServiceResolved(info: NsdServiceInfo) {
-                        val host = info.host?.hostAddress?.substringBefore('%')
-                        onResolved(info, host)
-                    }
-                },
-            )
+                            override fun onServiceResolved(info: NsdServiceInfo) {
+                                val host = info.host?.hostAddress?.substringBefore('%')
+                                onResolved(info, host)
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                        },
+                    )
+                }
+                if (result.isFailure && cont.isActive) cont.resume(Unit)
+            }
         }
     }
 }

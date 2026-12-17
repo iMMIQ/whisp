@@ -18,6 +18,8 @@ import app.whisp.data.WorkDetails
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 data class WorkSubtitleMatch(
@@ -49,10 +51,11 @@ class SubtitleLoader(
     private val attachmentCache = LruCache<String, List<Cue>>(24)
     private val trackAttachmentIndex =
         java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+    private val activeTrackIdFlow = MutableStateFlow<String?>(null)
     private var job: Job? = null
     private var prefetchJob: Job? = null
     private var deferredTrackId: String? = null
-    private var encoding: String = settings.settings.value.textEncoding
+    @Volatile private var encoding: String = settings.settings.value.textEncoding
     private var preferredPrimaryLang: String = settings.settings.value.preferredPrimarySubtitleLang
     private var preferredSecondaryLang: String =
         settings.settings.value.preferredSecondarySubtitleLang
@@ -80,15 +83,25 @@ class SubtitleLoader(
                     }
                 }
         }
+        @OptIn(ExperimentalCoroutinesApi::class)
         scope.launch {
-            library.trackStates.collect { states ->
-                val active = currentTrackId ?: return@collect
-                val next = states[active]?.subtitleSelectionOrNull()
-                if (next != lastSelection) {
-                    lastSelection = next
-                    load(active, force = true, allowDeferred = false)
+            activeTrackIdFlow
+                .flatMapLatest { trackId ->
+                    if (trackId == null) flowOf(null to null)
+                    else
+                        library
+                            .observeTrackState(trackId)
+                            .map { trackId to it?.subtitleSelectionOrNull() }
+                            .distinctUntilChanged()
                 }
-            }
+                .collect { (trackId, next) ->
+                    val active = currentTrackId ?: return@collect
+                    if (trackId != active) return@collect
+                    if (next != lastSelection) {
+                        lastSelection = next
+                        load(active, force = true, allowDeferred = false)
+                    }
+                }
         }
         scope.launch {
             cues.subscriptionCount.collect { count ->
@@ -212,6 +225,7 @@ class SubtitleLoader(
         job?.cancel()
         deferredTrackId = null
         currentTrackId = id
+        activeTrackIdFlow.value = id
         lastSelection = selection
         cues.value = emptyList()
         displayCues.value = emptyList()

@@ -20,6 +20,12 @@ interface LibraryDao {
     @Query("SELECT * FROM dlsite_purchases WHERE sourceId = :sourceId")
     suspend fun dlsitePurchasesForSource(sourceId: String): List<DlsitePurchaseEntity>
 
+    @Query("SELECT * FROM dlsite_purchases WHERE sourceId = :sourceId AND workno IN (:worknos)")
+    suspend fun dlsitePurchasesByWorknos(
+        sourceId: String,
+        worknos: List<String>,
+    ): List<DlsitePurchaseEntity>
+
     @Upsert suspend fun putDlsitePurchases(values: List<DlsitePurchaseEntity>)
 
     @Query("SELECT * FROM dlsite_metadata WHERE workId = :id")
@@ -48,12 +54,17 @@ interface LibraryDao {
 
     @Query("SELECT * FROM works ORDER BY addedAt DESC") fun observeWorks(): Flow<List<WorkEntity>>
 
+    @Query("DELETE FROM orphan_offline_cache") suspend fun clearOrphanOfflineCache()
+
+    @Upsert suspend fun putOrphanOfflineCache(items: List<OrphanOfflineCacheEntity>)
+
     @Query(
         """
         SELECT COUNT(*) FROM works w
         WHERE w.sourceId IS NOT NULL
            OR w.offlineAttachments = 1
            OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds))
+           OR w.id IN (SELECT workId FROM orphan_offline_cache)
         """,
     )
     fun observeVisibleWorkCount(
@@ -66,7 +77,12 @@ interface LibraryDao {
         SELECT w.series AS series, COUNT(*) AS workCount, MIN(w.coverId) AS coverId
         FROM works w
         WHERE w.series IS NOT NULL AND w.series != ''
-          AND (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)))
+          AND (
+              w.sourceId IS NOT NULL
+              OR w.offlineAttachments = 1
+              OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds))
+              OR w.id IN (SELECT workId FROM orphan_offline_cache)
+          )
         GROUP BY w.series
         ORDER BY w.series ASC
         """,
@@ -79,24 +95,38 @@ interface LibraryDao {
     @Query(
         """
         SELECT w.* FROM works w
-        WHERE w.rj IS NOT NULL AND UPPER(w.rj) = UPPER(:rj)
-          AND (w.sourceId IS NOT NULL OR w.offlineAttachments = 1)
+        WHERE w.rj = UPPER(:rj)
+          AND (
+              w.sourceId IS NOT NULL
+              OR w.offlineAttachments = 1
+              OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds))
+              OR w.id IN (SELECT workId FROM orphan_offline_cache)
+          )
         ORDER BY w.addedAt DESC
         """,
     )
-    fun observeWorksByRj(rj: String): Flow<List<WorkEntity>>
+    fun observeWorksByRj(
+        rj: String,
+        hasOrphanOffline: Boolean = false,
+        orphanOfflineIds: List<String> = listOf(""),
+    ): Flow<List<WorkEntity>>
 
     @Query(
         """
+        WITH orphan_ids(id) AS (
+            SELECT id FROM works WHERE :hasOrphanOffline = 1 AND id IN (:orphanOfflineIds)
+            UNION
+            SELECT workId FROM orphan_offline_cache
+        )
         SELECT w.* FROM works w
         LEFT JOIN progress p ON p.workId = w.id
-        WHERE (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)))
+        WHERE (w.sourceId IS NOT NULL OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
           AND (:favoriteOnly = 0 OR w.favorite = 1)
-          AND (:offlineOnly = 0 OR w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)))
+          AND (:offlineOnly = 0 OR w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids))
           AND (:series IS NULL OR w.series = :series)
           AND (:sourceId IS NULL OR w.sourceId = :sourceId)
-          AND (:artistFilter IS NULL OR w.artist LIKE :artistFilter OR w.searchMetadata LIKE :artistFilter)
-          AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter OR w.searchMetadata LIKE :tagFilter)
+          AND (:artistFilter IS NULL OR w.artist LIKE :artistFilter ESCAPE '\' OR w.searchMetadata LIKE :artistFilter ESCAPE '\')
+          AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
           AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
           AND (
               :listenFilter = 'all'
@@ -116,7 +146,16 @@ interface LibraryDao {
                               AND nt.bonus = lt.bonus
                               AND substr(nt.relativePath, 1, length(nt.relativePath) - length(nt.fileName))
                                   = substr(lt.relativePath, 1, length(lt.relativePath) - length(lt.fileName))
-                              AND (nt.`order` > lt.`order` OR (nt.`order` = lt.`order` AND nt.id > lt.id))
+                              AND (
+                                  nt.`order` > lt.`order`
+                                  OR (
+                                      nt.`order` = lt.`order`
+                                      AND (
+                                          nt.relativePath > lt.relativePath
+                                          OR (nt.relativePath = lt.relativePath AND nt.id > lt.id)
+                                      )
+                                  )
+                              )
                         )
                   )
               )
@@ -124,32 +163,32 @@ interface LibraryDao {
           AND (
               :ftsQuery IS NULL
               OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
-              OR EXISTS (
-                  SELECT 1 FROM tracks t
+              OR w.id IN (
+                  SELECT t.workId FROM tracks t
                   JOIN tracks_fts ON t.rowid = tracks_fts.docid
-                  WHERE t.workId = w.id AND tracks_fts MATCH :ftsQuery
+                  WHERE tracks_fts MATCH :ftsQuery
               )
-              OR EXISTS (
-                  SELECT 1 FROM attachments a
+              OR w.id IN (
+                  SELECT a.workId FROM attachments a
                   JOIN attachments_fts ON a.rowid = attachments_fts.docid
-                  WHERE a.workId = w.id AND attachments_fts MATCH :ftsQuery
+                  WHERE attachments_fts MATCH :ftsQuery
               )
           )
           AND (
               :likePattern IS NULL
-              OR w.title LIKE :likePattern
-              OR w.rj LIKE :likePattern
-              OR w.artist LIKE :likePattern
-              OR w.originalTitle LIKE :likePattern
-              OR w.searchMetadata LIKE :likePattern
-              OR w.userTags LIKE :likePattern
+              OR w.title LIKE :likePattern ESCAPE '\'
+              OR w.rj LIKE :likePattern ESCAPE '\'
+              OR w.artist LIKE :likePattern ESCAPE '\'
+              OR w.originalTitle LIKE :likePattern ESCAPE '\'
+              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+              OR w.userTags LIKE :likePattern ESCAPE '\'
               OR EXISTS (
                   SELECT 1 FROM tracks t
-                  WHERE t.workId = w.id AND (t.title LIKE :likePattern OR t.fileName LIKE :likePattern)
+                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
               )
               OR EXISTS (
                   SELECT 1 FROM attachments a
-                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern
+                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
               )
           )
         ORDER BY
@@ -157,7 +196,7 @@ interface LibraryDao {
           CASE WHEN :sort = 'recent' THEN COALESCE(p.updatedAt, 0) END DESC,
           CASE WHEN :sort = 'title_asc' THEN LOWER(w.title) END ASC,
           CASE WHEN :sort = 'title_desc' THEN LOWER(w.title) END DESC,
-          CASE WHEN :sort = 'offline_first' THEN (CASE WHEN w.offlineAttachments = 1 OR (:hasOrphanOffline = 1 AND w.id IN (:orphanOfflineIds)) THEN 1 ELSE 0 END) END DESC,
+          CASE WHEN :sort = 'offline_first' THEN (CASE WHEN w.offlineAttachments = 1 OR w.id IN (SELECT id FROM orphan_ids) THEN 1 ELSE 0 END) END DESC,
           w.addedAt DESC
         """,
     )
@@ -197,11 +236,14 @@ interface LibraryDao {
             SUM(CASE WHEN t.durationMs > 0 THEN 1 ELSE 0 END) AS knownDurationCount,
             SUM(CASE WHEN t.durationMs > 0 THEN t.durationMs ELSE 0 END) AS totalDurationMs,
             cur.durationMs AS currentTrackDurationMs,
-            SUM(CASE WHEN (t.`order` < cur.`order` OR (t.`order` = cur.`order` AND t.id < cur.id)) THEN 1 ELSE 0 END) AS trackIndex,
-            SUM(CASE WHEN (t.`order` < cur.`order` OR (t.`order` = cur.`order` AND t.id < cur.id)) AND t.durationMs > 0 THEN t.durationMs ELSE 0 END) AS beforeDurationMs
+            SUM(CASE WHEN (t.`order` < cur.`order` OR (t.`order` = cur.`order` AND (t.relativePath < cur.relativePath OR (t.relativePath = cur.relativePath AND t.id < cur.id)))) THEN 1 ELSE 0 END) AS trackIndex,
+            SUM(CASE WHEN (t.`order` < cur.`order` OR (t.`order` = cur.`order` AND (t.relativePath < cur.relativePath OR (t.relativePath = cur.relativePath AND t.id < cur.id)))) AND t.durationMs > 0 THEN t.durationMs ELSE 0 END) AS beforeDurationMs
         FROM progress p
         INNER JOIN tracks cur ON cur.id = p.trackId AND cur.workId = p.workId
         INNER JOIN tracks t ON t.workId = p.workId
+            AND t.bonus = cur.bonus
+            AND substr(t.relativePath, 1, length(t.relativePath) - length(t.fileName))
+                = substr(cur.relativePath, 1, length(cur.relativePath) - length(cur.fileName))
         GROUP BY p.workId
         ORDER BY p.updatedAt DESC
         """,
@@ -236,19 +278,19 @@ interface LibraryDao {
     @Query(
         """
         SELECT id FROM works
-        WHERE title LIKE :pattern
-           OR rj LIKE :pattern
-           OR artist LIKE :pattern
-           OR originalTitle LIKE :pattern
-           OR searchMetadata LIKE :pattern
-           OR userTags LIKE :pattern
+        WHERE title LIKE :pattern ESCAPE '\'
+           OR rj LIKE :pattern ESCAPE '\'
+           OR artist LIKE :pattern ESCAPE '\'
+           OR originalTitle LIKE :pattern ESCAPE '\'
+           OR searchMetadata LIKE :pattern ESCAPE '\'
+           OR userTags LIKE :pattern ESCAPE '\'
         UNION
         SELECT workId FROM tracks
-        WHERE title LIKE :pattern
-           OR fileName LIKE :pattern
+        WHERE title LIKE :pattern ESCAPE '\'
+           OR fileName LIKE :pattern ESCAPE '\'
         UNION
         SELECT workId FROM attachments
-        WHERE fileName LIKE :pattern
+        WHERE fileName LIKE :pattern ESCAPE '\'
         """,
     )
     suspend fun searchWorkIds(pattern: String): List<String>
@@ -266,7 +308,7 @@ interface LibraryDao {
 
     @Query("SELECT * FROM works") suspend fun allWorks(): List<WorkEntity>
 
-    @Query("SELECT * FROM works WHERE UPPER(rj) = UPPER(:rj) LIMIT 1")
+    @Query("SELECT * FROM works WHERE rj = UPPER(:rj) LIMIT 1")
     suspend fun workByRj(rj: String): WorkEntity?
 
     @Query("SELECT * FROM works WHERE favorite = 1 ORDER BY addedAt DESC LIMIT :limit")
@@ -274,6 +316,25 @@ interface LibraryDao {
 
     @Query("SELECT * FROM works WHERE offlineAttachments = 1 ORDER BY addedAt DESC LIMIT :limit")
     suspend fun offlineWorks(limit: Int): List<WorkEntity>
+
+    @Query(
+        "SELECT DISTINCT coverId FROM works WHERE coverId IN (:assetIds) AND offlineAttachments = 1 AND id != :excludingWork",
+    )
+    suspend fun referencedOfflineCovers(assetIds: List<String>, excludingWork: String): List<String>
+
+    @Query(
+        "SELECT DISTINCT coverId FROM works WHERE coverId IN (:assetIds) AND id != :excludingWork",
+    )
+    suspend fun referencedCovers(assetIds: List<String>, excludingWork: String): List<String>
+
+    @Query("DELETE FROM progress WHERE trackId IN (:trackIds)")
+    suspend fun deleteProgressForTracks(trackIds: List<String>)
+
+    @Query("DELETE FROM bookmarks WHERE trackId IN (:trackIds)")
+    suspend fun deleteBookmarksForTracks(trackIds: List<String>)
+
+    @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId")
+    suspend fun deletePlaylistItemsForPlaylist(playlistId: String)
 
     @Query(
         "SELECT EXISTS(SELECT 1 FROM works WHERE coverId = :assetId AND offlineAttachments = 1 AND id != :excludingWork)",
@@ -430,7 +491,7 @@ interface LibraryDao {
     @Query(
         """
         SELECT * FROM progress
-        WHERE EXISTS (SELECT 1 FROM tracks WHERE tracks.workId = progress.workId)
+        WHERE EXISTS (SELECT 1 FROM tracks WHERE tracks.id = progress.trackId AND tracks.workId = progress.workId)
         ORDER BY updatedAt DESC LIMIT :limit
         """,
     )
@@ -439,7 +500,7 @@ interface LibraryDao {
     @Query(
         """
         SELECT * FROM progress
-        WHERE EXISTS (SELECT 1 FROM tracks WHERE tracks.workId = progress.workId)
+        WHERE EXISTS (SELECT 1 FROM tracks WHERE tracks.id = progress.trackId AND tracks.workId = progress.workId)
         ORDER BY updatedAt DESC LIMIT 1
         """,
     )
@@ -549,8 +610,9 @@ interface LibraryDao {
             DlsitePurchaseEntity::class,
             PlaylistEntity::class,
             PlaylistItemEntity::class,
+            OrphanOfflineCacheEntity::class,
         ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class LibraryDatabase : RoomDatabase() {
@@ -632,6 +694,35 @@ abstract class LibraryDatabase : RoomDatabase() {
                     )
                     db.execSQL(
                         "CREATE INDEX IF NOT EXISTS `index_playlist_items_trackId` ON `playlist_items` (`trackId`)",
+                    )
+                }
+            }
+
+        /**
+         * Additive v2 -> v3 migration: adds series & attachment kind indices, normalizes RJ codes
+         * to uppercase so index_works_rj is usable, purges dangling track references, and adds the
+         * overflow cache table for unlimited orphan offline works.
+         */
+        val MIGRATION_2_3: Migration =
+            object : Migration(2, 3) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_works_series` ON `works` (`series`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_attachments_workId_kind` ON `attachments` (`workId`, `kind`)",
+                    )
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `orphan_offline_cache` (`workId` TEXT NOT NULL, PRIMARY KEY(`workId`))",
+                    )
+                    db.execSQL(
+                        "UPDATE `works` SET `rj` = UPPER(`rj`) WHERE `rj` IS NOT NULL AND `rj` != UPPER(`rj`)",
+                    )
+                    db.execSQL(
+                        "DELETE FROM `progress` WHERE NOT EXISTS (SELECT 1 FROM `tracks` WHERE `tracks`.`id` = `progress`.`trackId`)",
+                    )
+                    db.execSQL(
+                        "DELETE FROM `bookmarks` WHERE NOT EXISTS (SELECT 1 FROM `tracks` WHERE `tracks`.`id` = `bookmarks`.`trackId`)",
                     )
                 }
             }

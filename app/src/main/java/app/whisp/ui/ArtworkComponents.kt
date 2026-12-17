@@ -205,7 +205,12 @@ internal fun Artwork(
             .then(
                 if (requestData != null)
                     Modifier.semantics {
-                        stateDescription = if (loaded) "封面已加载" else "封面加载中"
+                        stateDescription =
+                            when {
+                                loaded -> "封面已加载"
+                                failed -> "封面加载失败"
+                                else -> "封面加载中"
+                            }
                     }
                 else Modifier,
             ),

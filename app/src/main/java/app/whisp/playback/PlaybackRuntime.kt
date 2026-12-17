@@ -33,11 +33,14 @@ internal interface PlaybackPlayerHost {
     fun createLoopMessageScheduler(): LoopMessageScheduler
 
     fun addAudioOffloadListener(onSleepingChanged: (Boolean) -> Unit)
+
+    fun removeAudioOffloadListener() {}
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class ExoPlaybackPlayerHost(private val exoPlayer: ExoPlayer) : PlaybackPlayerHost {
     override val player: Player = exoPlayer
+    private var offloadListener: ExoPlayer.AudioOffloadListener? = null
 
     override fun setAudioAttributes(attributes: AudioAttributes, handleAudioFocus: Boolean) {
         exoPlayer.setAudioAttributes(attributes, handleAudioFocus)
@@ -55,13 +58,20 @@ internal class ExoPlaybackPlayerHost(private val exoPlayer: ExoPlayer) : Playbac
         ExoLoopMessageScheduler(exoPlayer)
 
     override fun addAudioOffloadListener(onSleepingChanged: (Boolean) -> Unit) {
-        exoPlayer.addAudioOffloadListener(
+        removeAudioOffloadListener()
+        val listener =
             object : ExoPlayer.AudioOffloadListener {
                 override fun onSleepingForOffloadChanged(sleeping: Boolean) {
                     onSleepingChanged(sleeping)
                 }
-            },
-        )
+            }
+        offloadListener = listener
+        exoPlayer.addAudioOffloadListener(listener)
+    }
+
+    override fun removeAudioOffloadListener() {
+        offloadListener?.let(exoPlayer::removeAudioOffloadListener)
+        offloadListener = null
     }
 }
 
@@ -138,6 +148,9 @@ internal class PlaybackRuntime(
     private var idleCloseJob: Job? = null
     private var softFadeJob: Job? = null
     private var workVolumeJob: Job? = null
+    private var settingsJob: Job? = null
+    private var audioProfileJob: Job? = null
+    private var hideArtworkJob: Job? = null
     private var activeWorkId: String? = null
     private var sleepingForOffload: Boolean = false
     private var videoTrackEnabled: Boolean = false
@@ -145,7 +158,11 @@ internal class PlaybackRuntime(
     private var pendingAppliedProfile: DeviceAudioProfile? = null
     private var lastAppliedDeviceKey: String? = null
     private var lastAppliedGain: Float = 1f
+    private var softFadeInterrupted: Boolean = false
     private var pausedAtElapsedMs: Long = 0L
+    private var lastRememberedTrackId: String? = null
+    private var lastRememberedPosMs: Long = -1L
+    private var lastRememberedElapsedMs: Long = 0L
 
     private val currentSettings: Settings
         get() = settingsStore.settings.value
@@ -230,7 +247,12 @@ internal class PlaybackRuntime(
                 reconcileSessionPolicies()
             }
 
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                loop.onTimelineChanged()
+            }
+
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
                 loop.onEvents()
                 reconcileCheckpoint()
             }
@@ -360,6 +382,10 @@ internal class PlaybackRuntime(
         checkpointJob?.cancel()
         idleCloseJob?.cancel()
         workVolumeJob?.cancel()
+        settingsJob?.cancel()
+        audioProfileJob?.cancel()
+        hideArtworkJob?.cancel()
+        host.removeAudioOffloadListener()
         player.removeListener(playerListener)
         loop.release()
         timer.release()
@@ -378,16 +404,23 @@ internal class PlaybackRuntime(
         val wasRunning = softFadeJob?.isActive == true
         softFadeJob?.cancel()
         softFadeJob = null
-        if (restoreSteadyVolume && wasRunning && player.volume > 0.01f) {
-            player.volume = lastAppliedGain
+        if (wasRunning) {
+            if (restoreSteadyVolume && player.volume > 0.01f) {
+                softFadeInterrupted = false
+                player.volume = lastAppliedGain
+            } else if (!restoreSteadyVolume) {
+                softFadeInterrupted = true
+            }
         }
     }
 
     private fun startSoftResumeFadeIfEligible() {
+        val wasInterrupted = softFadeInterrupted || softFadeJob?.isActive == true
         cancelSoftFade(restoreSteadyVolume = false)
+        softFadeInterrupted = false
         timer.restorePendingVolumeIfNeeded()
         if (!currentSettings.softFadePause || timer.fading) return
-        val target = player.volume
+        val target = if (wasInterrupted) lastAppliedGain else player.volume
         // Respect external mute (e.g. integration tests or intentional 0 volume).
         if (target <= 0.01f) return
         player.volume =
@@ -413,7 +446,10 @@ internal class PlaybackRuntime(
                         ),
                     )
             }
-            if (!timer.fading) player.volume = lastAppliedGain.takeIf { target > 0.01f } ?: target
+            if (!timer.fading && player.playWhenReady) {
+                softFadeInterrupted = false
+                player.volume = lastAppliedGain.takeIf { target > 0.01f } ?: target
+            }
         }
     }
 
@@ -449,11 +485,17 @@ internal class PlaybackRuntime(
 
     private fun observeSettings() {
         var prev: Settings? = null
-        scope.launch {
+        settingsJob?.cancel()
+        settingsJob = scope.launch {
             settingsStore.settingsUpdates.collect { s ->
                 val old = prev
                 prev = s
-                if (abs(player.playbackParameters.speed - s.playbackSpeed) > 0.005f) {
+                val speedSettingChanged =
+                    old == null || abs(old.playbackSpeed - s.playbackSpeed) > 0.005f
+                if (
+                    speedSettingChanged &&
+                        abs(player.playbackParameters.speed - s.playbackSpeed) > 0.005f
+                ) {
                     player.setPlaybackSpeed(s.playbackSpeed)
                 }
                 val nextSkipMs = s.skipSeconds * 1000L
@@ -468,12 +510,16 @@ internal class PlaybackRuntime(
                 val gainChanged = abs(lastAppliedGain - s.volumeGain) > 0.005f
                 if (gainChanged) {
                     lastAppliedGain = s.volumeGain
+                    softFadeInterrupted = false
                     timer.clearPendingVolumeRestore()
                     if (!timer.fading) {
                         cancelSoftFade(restoreSteadyVolume = false)
+                        softFadeInterrupted = false
                         player.volume = s.volumeGain
                     }
                 }
+                val autoProfileEnabledNow =
+                    old?.autoDeviceAudioProfile == false && s.autoDeviceAudioProfile
                 val dspOrProfileChanged =
                     old == null ||
                         old.swapChannels != s.swapChannels ||
@@ -491,7 +537,10 @@ internal class PlaybackRuntime(
                     timer.fadeDurationMs = s.sleepFadeSeconds * 1000L
                     reconcileSessionPolicies()
                 }
-                if (dspOrProfileChanged || gainChanged) {
+                if (autoProfileEnabledNow) {
+                    lastAppliedDeviceKey = null
+                    applyOrPersistDeviceProfile(audioDevices.output.value, s)
+                } else if (dspOrProfileChanged || gainChanged) {
                     val expectedApplied = pendingAppliedProfile
                     if (
                         expectedApplied != null &&
@@ -503,39 +552,48 @@ internal class PlaybackRuntime(
                     }
                 }
                 if (old == null || old.hideArtwork != s.hideArtwork) {
-                    onHideArtworkChanged(s.hideArtwork)
+                    hideArtworkJob?.cancel()
+                    hideArtworkJob = scope.launch { onHideArtworkChanged(s.hideArtwork) }
                 }
             }
         }
     }
 
+    private suspend fun applyOrPersistDeviceProfile(
+        output: app.whisp.system.AudioOutputSnapshot,
+        settings: Settings,
+    ) {
+        if (!settings.autoDeviceAudioProfile || !output.hasExternalOutput) {
+            if (!output.hasExternalOutput) {
+                lastAppliedDeviceKey = null
+                pendingAppliedProfile = null
+            }
+            return
+        }
+        if (output.deviceKey == lastAppliedDeviceKey) return
+        lastAppliedDeviceKey = output.deviceKey
+        val saved = settingsStore.deviceAudioProfileFor(output.deviceKey)
+        if (saved != null) {
+            val normalized = saved.normalized()
+            if (settings.toDeviceAudioProfile().normalized() != normalized) {
+                pendingAppliedProfile = normalized
+                try {
+                    settingsStore.update { it.applyingDeviceAudioProfile(normalized) }
+                } catch (e: Exception) {
+                    pendingAppliedProfile = null
+                    throw e
+                }
+            }
+        } else {
+            persistActiveDeviceProfileIfNeeded(settings)
+        }
+    }
+
     private fun observeAudioOutputProfiles() {
-        scope.launch {
+        audioProfileJob?.cancel()
+        audioProfileJob = scope.launch {
             audioDevices.output.collect { output ->
-                if (!currentSettings.autoDeviceAudioProfile || !output.hasExternalOutput) {
-                    if (!output.hasExternalOutput) {
-                        lastAppliedDeviceKey = null
-                        pendingAppliedProfile = null
-                    }
-                    return@collect
-                }
-                if (output.deviceKey == lastAppliedDeviceKey) return@collect
-                lastAppliedDeviceKey = output.deviceKey
-                val saved = settingsStore.deviceAudioProfileFor(output.deviceKey)
-                if (saved != null) {
-                    val normalized = saved.normalized()
-                    if (currentSettings.toDeviceAudioProfile().normalized() != normalized) {
-                        pendingAppliedProfile = normalized
-                        try {
-                            settingsStore.update { it.applyingDeviceAudioProfile(normalized) }
-                        } catch (e: Exception) {
-                            pendingAppliedProfile = null
-                            throw e
-                        }
-                    }
-                } else {
-                    persistActiveDeviceProfileIfNeeded(currentSettings)
-                }
+                applyOrPersistDeviceProfile(output, currentSettings)
             }
         }
     }
@@ -554,11 +612,11 @@ internal class PlaybackRuntime(
         activeWorkId = workId
         workVolumeJob?.cancel()
         workVolumeJob = null
-        if (workId.isNullOrBlank()) {
-            audioProcessor.workGainLinear = 1f
-            reconcileSessionPolicies()
-            return
-        }
+        // Reset previous work's gain immediately so the opening frames of the next work never
+        // inherit an old +12 dB boost while Room resolves the new offset.
+        audioProcessor.workGainLinear = 1f
+        reconcileSessionPolicies()
+        if (workId.isNullOrBlank()) return
         workVolumeJob = scope.launch {
             observeWorkVolumeDb(workId).distinctUntilChanged().collect { db ->
                 audioProcessor.workGainLinear = WhispAudioProcessor.dbToLinear(db)
@@ -616,8 +674,10 @@ internal class PlaybackRuntime(
         )
     }
 
-    internal fun reconcileSessionPolicies() {
-        val decision = computeSessionDecision()
+    internal fun reconcileSessionPolicies(
+        precomputed: PlaybackAudioPolicy.SessionDecision? = null,
+    ) {
+        val decision = precomputed ?: computeSessionDecision()
         lastSessionDecision = decision
         if (AudioOffload.supported(sdkInt)) {
             if (
@@ -643,7 +703,7 @@ internal class PlaybackRuntime(
         lastSessionDecision = decision
         host.setPauseAtEndOfMediaItems(decision.pauseAtEndOfMediaItems)
         onPublishSessionExtras(timer.deadlineMs, timer.stopAfterTrack, loop.startMs, loop.endMs)
-        reconcileSessionPolicies()
+        reconcileSessionPolicies(decision)
         onControllerStateChanged()
         onRefreshSystemSurfaces()
     }
@@ -670,9 +730,20 @@ internal class PlaybackRuntime(
         val workId = item.mediaMetadata.extras?.getString("workId") ?: return
         val clamped = position.coerceAtLeast(0L)
         onSaveProgress(ProgressEntity(workId, id, clamped), immediate)
-        // Persist per-track position asynchronously for effortless multi-track/edition switching.
+        // Persist per-track position asynchronously while coalescing rapid back-to-back events.
         if (clamped > 0L) {
-            ioScope.launch { onRememberTrackPosition(id, clamped) }
+            val now = clock.elapsedRealtimeMs()
+            val redundant =
+                !immediate &&
+                    id == lastRememberedTrackId &&
+                    abs(clamped - lastRememberedPosMs) < 1_000L &&
+                    (now - lastRememberedElapsedMs) < 1_000L
+            if (!redundant) {
+                lastRememberedTrackId = id
+                lastRememberedPosMs = clamped
+                lastRememberedElapsedMs = now
+                ioScope.launch { onRememberTrackPosition(id, clamped) }
+            }
         }
     }
 }

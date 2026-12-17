@@ -193,7 +193,6 @@ internal fun WhispRootSideEffects(
     graph: AppGraph,
     navigator: WhispNavigator,
     sources: List<SourceEntity>,
-    state: PlaybackState,
     current: WorkDetails?,
     isPlayerRoute: Boolean,
     playerRequest: Int,
@@ -203,6 +202,9 @@ internal fun WhispRootSideEffects(
     requestNotifications: () -> Unit,
     onLaunchActionConsumed: (Int) -> Unit = {},
 ) {
+    val playWhenReady by
+        remember(graph) { graph.playback.state.map { it.playWhenReady }.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(initialValue = false)
     val openingId by graph.playback.openingTrackId.collectAsStateWithLifecycle()
     val playbackError by graph.playback.error.collectAsStateWithLifecycle()
     val speakerGuardPrompt by graph.playback.speakerGuardPrompt.collectAsStateWithLifecycle()
@@ -220,8 +222,8 @@ internal fun WhispRootSideEffects(
             .collectAsStateWithLifecycle(initialValue = false)
 
     // Defer notification permission request until playback or downloads actually begin.
-    LaunchedEffect(state.playWhenReady, openingId, hasActiveDownloads) {
-        if (state.playWhenReady || openingId != null || hasActiveDownloads) {
+    LaunchedEffect(playWhenReady, openingId, hasActiveDownloads) {
+        if (playWhenReady || openingId != null || hasActiveDownloads) {
             requestNotifications()
         }
     }
@@ -258,6 +260,16 @@ internal fun WhispRootSideEffects(
                 if (current != null) {
                     markConsumed()
                     navigator.push(WhispRoute.Player)
+                } else {
+                    val hasAnyResume =
+                        graph.playback.state.value.trackId != null ||
+                            withContext(Dispatchers.IO) {
+                                graph.library.dao.latestProgress() != null
+                            }
+                    if (!hasAnyResume) {
+                        markConsumed()
+                        graph.messages.tryEmit("暂无可继续收听的作品")
+                    }
                 }
             }
             ExternalLaunchAction.OpenStorage -> {

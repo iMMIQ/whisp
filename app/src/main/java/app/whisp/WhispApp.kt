@@ -3,6 +3,7 @@ package app.whisp
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.room.Room
 import app.whisp.data.*
@@ -12,6 +13,7 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,13 +26,15 @@ import okhttp3.OkHttpClient
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 class AppGraph(val context: Context) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val uncaughtHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("WhispApp", "Uncaught coroutine error: ${throwable.javaClass.simpleName}", throwable)
+    }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + uncaughtHandler)
+    val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + uncaughtHandler)
 
     val database: LibraryDatabase =
         Room.databaseBuilder(context, LibraryDatabase::class.java, "whisp.db")
-            .addMigrations(LibraryDatabase.MIGRATION_1_2)
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
             .build()
 
     val secrets by lazy { SecretStore() }

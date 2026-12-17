@@ -127,14 +127,28 @@ class WhispImages(
         }
     }
 
-    private fun evictMemoryKey(id: String) {
-        thumbnailCache.remove(id)
+    private fun evictMemoryKeys(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        ids.forEach(thumbnailCache::remove)
         val mem = imageLoader.memoryCache ?: return
-        val prefix = "img:$id#"
-        val exact = MemoryCache.Key("$prefix${cacheEpoch.value}")
-        mem.remove(exact)
-        mem.keys.filter { it.key.startsWith(prefix) }.forEach(mem::remove)
+        val epoch = cacheEpoch.value
+        val prefixes = HashSet<String>(ids.size)
+        for (id in ids) {
+            val prefix = "img:$id#"
+            prefixes += prefix
+            mem.remove(MemoryCache.Key("$prefix$epoch"))
+        }
+        val toRemove =
+            mem.keys.filter { key ->
+                val raw = key.key
+                if (!raw.startsWith("img:")) return@filter false
+                val hashIdx = raw.indexOf('#', startIndex = 4)
+                hashIdx > 4 && raw.substring(0, hashIdx + 1) in prefixes
+            }
+        toRemove.forEach(mem::remove)
     }
+
+    private fun evictMemoryKey(id: String) = evictMemoryKeys(setOf(id))
 
     fun removeFromMemoryAndDisk(id: String) {
         diskCache.remove("img:$id")
@@ -147,18 +161,24 @@ class WhispImages(
     suspend fun purgeBatch(workAssets: List<Pair<String, Set<String>>>) =
         withContext(Dispatchers.IO) {
             if (workAssets.isEmpty()) return@withContext
-            val removedIds = mutableSetOf<String>()
+            val removedIds = HashSet<String>()
             for ((workId, assets) in workAssets) {
-                for (asset in assets) {
-                    if (!dao.otherOfflineCover(asset, workId)) File(offlineDir, asset).delete()
-                    if (!dao.otherCover(asset, workId)) {
+                if (assets.isEmpty()) continue
+                val assetList = assets.toList()
+                val keptOffline =
+                    chunkedQuery(assetList) { dao.referencedOfflineCovers(it, workId) }.toHashSet()
+                val keptAny =
+                    chunkedQuery(assetList) { dao.referencedCovers(it, workId) }.toHashSet()
+                for (asset in assetList) {
+                    if (asset !in keptOffline) File(offlineDir, asset).delete()
+                    if (asset !in keptAny) {
                         File(customArtworkDir, asset).delete()
                         diskCache.remove("img:$asset")
                         removedIds += asset
                     }
                 }
             }
-            removedIds.forEach(::evictMemoryKey)
+            evictMemoryKeys(removedIds)
             storageChanged()
         }
 

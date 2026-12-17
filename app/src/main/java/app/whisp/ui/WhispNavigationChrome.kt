@@ -47,30 +47,26 @@ private data class NavTabItem(
 )
 
 @Composable
-private fun rememberNavTabs(): List<NavTabItem> =
-    listOf(
-        NavTabItem(
-            WhispIcons.Filled.LibraryMusic,
-            WhispIcons.Outlined.LibraryMusic,
-            stringResource(R.string.nav_library),
-        ),
-        NavTabItem(
-            WhispIcons.Filled.Folder,
-            WhispIcons.Outlined.FolderOpen,
-            stringResource(R.string.nav_sources),
-        ),
-        NavTabItem(
-            WhispIcons.Filled.Settings,
-            WhispIcons.Outlined.Settings,
-            stringResource(R.string.nav_settings),
-        ),
-    )
+private fun rememberNavTabs(): List<NavTabItem> {
+    val libLabel = stringResource(R.string.nav_library)
+    val srcLabel = stringResource(R.string.nav_sources)
+    val setLabel = stringResource(R.string.nav_settings)
+    return remember(libLabel, srcLabel, setLabel) {
+        listOf(
+            NavTabItem(WhispIcons.Filled.LibraryMusic, WhispIcons.Outlined.LibraryMusic, libLabel),
+            NavTabItem(WhispIcons.Filled.Folder, WhispIcons.Outlined.FolderOpen, srcLabel),
+            NavTabItem(WhispIcons.Filled.Settings, WhispIcons.Outlined.Settings, setLabel),
+        )
+    }
+}
 
 @Composable
 internal fun WhispNavRail(activeTabIndex: Int, onSelect: (Int) -> Unit) {
     val haptics = rememberWhispHaptics()
     val tabs = rememberNavTabs()
-    Row(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
+    Row(
+        Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding().displayCutoutPadding(),
+    ) {
         NavigationRail(
             containerColor = MaterialTheme.colorScheme.background,
             contentColor = Cream,

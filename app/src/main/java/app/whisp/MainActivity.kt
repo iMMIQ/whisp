@@ -15,6 +15,7 @@ import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,8 +27,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.whisp.system.AppLockAuthenticator
 import app.whisp.system.ExternalIntentParser
@@ -60,6 +65,7 @@ class MainActivity : ComponentActivity() {
     private var hideArtwork = false
     private var appLockEnabled = false
     private var appLocked by mutableStateOf(false)
+    private var lockStateResolved by mutableStateOf(false)
     private var appLockError by mutableStateOf<String?>(null)
     private var activityResumed = false
     private var backgroundedAtElapsedMs = 0L
@@ -151,8 +157,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         launchCounter = savedInstanceState?.getInt("launch-counter") ?: 0
+        pendingLaunchAction =
+            ExternalIntentParser.restoreFromBundle(savedInstanceState, "pending-launch")
         notificationRequested = savedInstanceState?.getBoolean("notification-requested") ?: false
         appLocked = savedInstanceState?.getBoolean("app-locked") ?: false
+        lockStateResolved = savedInstanceState != null
         if (savedInstanceState == null) enqueueLaunchIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -174,6 +183,7 @@ class MainActivity : ComponentActivity() {
                             appLocked = true
                             if (activityResumed) triggerAppUnlock()
                         }
+                        lockStateResolved = true
                     } else if (!lockEnabled && appLocked) {
                         appLocked = false
                         appLockError = null
@@ -209,29 +219,53 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            var hasUnlockedOnce by rememberSaveable { mutableStateOf(!appLocked) }
-            if (!appLocked) hasUnlockedOnce = true
+            var hasUnlockedOnce by rememberSaveable { mutableStateOf(false) }
+            if (lockStateResolved && !appLocked) hasUnlockedOnce = true
+            val amoled by
+                remember(graph) {
+                        graph.settings.settings.map { it.amoledBlack }.distinctUntilChanged()
+                    }
+                    .collectAsStateWithLifecycle(initialValue = false)
             Box(Modifier.fillMaxSize()) {
+                if (!lockStateResolved) {
+                    WhispTheme(amoledBlack = amoled) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                    }
+                }
                 if (hasUnlockedOnce) {
-                    WhispRoot(
-                        graph = graph,
-                        launchCounter = if (appLocked) 0 else launchCounter,
-                        launchAction = if (appLocked) null else pendingLaunchAction,
-                        inPipMode = inPipMode,
-                        requestNotifications = ::requestNotificationsIfNeeded,
-                        onVideoBoundsChanged = { rect ->
-                            videoBounds = rect
-                            syncAutoPip(graph)
-                        },
-                        onLaunchActionConsumed = { consumed ->
-                            if (launchCounter == consumed) pendingLaunchAction = null
-                        },
-                    )
+                    Box(
+                        Modifier.fillMaxSize()
+                            .then(
+                                if (appLocked) {
+                                    Modifier.focusProperties { canFocus = false }
+                                        .semantics { hideFromAccessibility() }
+                                } else Modifier,
+                            ),
+                    ) {
+                        WhispRoot(
+                            graph = graph,
+                            launchCounter = if (appLocked) 0 else launchCounter,
+                            launchAction = if (appLocked) null else pendingLaunchAction,
+                            inPipMode = inPipMode,
+                            appLocked = appLocked,
+                            requestNotifications = ::requestNotificationsIfNeeded,
+                            onVideoBoundsChanged = { rect ->
+                                videoBounds = rect
+                                syncAutoPip(graph)
+                            },
+                            onLaunchActionConsumed = { consumed ->
+                                if (launchCounter == consumed) pendingLaunchAction = null
+                            },
+                        )
+                    }
                 }
                 if (appLocked) {
-                    val amoled = graph.settings.settings.collectAsState().value.amoledBlack
                     WhispTheme(amoledBlack = amoled) {
-                        AppLockScreen(error = appLockError, onUnlock = ::triggerAppUnlock)
+                        AppLockScreen(
+                            error = appLockError,
+                            onUnlock = ::triggerAppUnlock,
+                            onBack = { moveTaskToBack(true) },
+                        )
                     }
                 }
             }
@@ -328,14 +362,27 @@ class MainActivity : ComponentActivity() {
         if (appLockEnabled && !appLocked) {
             backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
         }
-        authSignal?.cancel()
-        authSignal = null
         updateBackgroundProtection()
         super.onPause()
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            authSignal?.cancel()
+            authSignal = null
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        authSignal?.cancel()
+        authSignal = null
+        super.onDestroy()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("launch-counter", launchCounter)
+        ExternalIntentParser.saveToBundle(pendingLaunchAction, outState, "pending-launch")
         outState.putBoolean("notification-requested", notificationRequested)
         outState.putBoolean("app-locked", appLocked)
         super.onSaveInstanceState(outState)
@@ -343,7 +390,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-internal fun AppLockScreen(error: String?, onUnlock: () -> Unit) {
+internal fun AppLockScreen(
+    error: String?,
+    onUnlock: () -> Unit,
+    onBack: () -> Unit = {},
+) {
+    BackHandler(enabled = true, onBack = onBack)
     Box(
         Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)

@@ -25,14 +25,15 @@ internal class LibrarySourceMutations(
                 .apply { if (!url.encodedPath.endsWith('/')) addPathSegment("") }
                 .build()
                 .toString()
-        val id = stableId("$normalized|$username")
+        val cleanUsername = username.trim()
+        val id = stableId("$normalized|$cleanUsername")
         val source =
             SourceEntity(
                 id,
                 name.ifBlank { url.host },
                 SourceKind.WEBDAV.raw,
                 normalized,
-                username.trim(),
+                cleanUsername,
                 sources.secrets.encrypt(password),
             )
         withContext(Dispatchers.IO) {
@@ -90,7 +91,7 @@ internal class LibrarySourceMutations(
     ): String {
         val url = AsmrOneClient.normalizeRootUrl(root)
         val normalized = url.toString()
-        val isDefault = normalized == AsmrOneClient.API_ROOT && token.isBlank()
+        val isDefault = normalized == AsmrOneClient.API_ROOT
         val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
         val existing = dao.source(id)
         if (existing != null) {

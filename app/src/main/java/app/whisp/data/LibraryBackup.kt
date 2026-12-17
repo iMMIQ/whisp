@@ -174,7 +174,7 @@ object LibraryBackup {
             library.flushPlaybackProgress()
             val settings = settingsStore.settingsUpdates.first()
             val deviceProfiles = settingsStore.currentDeviceAudioProfiles()
-            val sleepAnchor = settingsStore.sleepStartAnchor.value
+            val sleepAnchor = settingsStore.currentSleepStartAnchor()
             val allWorks = library.dao.allWorks()
             val rjByWorkId = allWorks.associate { it.id to it.rj }
             val workIds = allWorks.map { it.id }
@@ -302,210 +302,281 @@ object LibraryBackup {
         library: LibraryStore,
         settingsStore: SettingsStore,
     ): BackupRestoreSummary {
+        val summary =
+            withContext(Dispatchers.IO) {
+                var restoredWorks = 0
+                var restoredProgress = 0
+                var restoredBookmarks = 0
+                var restoredPlaylists = 0
+                library.database.withTransaction {
+                    val existingWorks = library.dao.allWorks()
+                    val byId = existingWorks.associateBy { it.id }
+                    val byRj =
+                        existingWorks
+                            .filter { !it.rj.isNullOrBlank() }
+                            .sortedWith(
+                                compareByDescending<WorkEntity> {
+                                        it.sourceId != null || it.offlineAttachments
+                                    }
+                                    .thenByDescending { it.addedAt },
+                            )
+                            .groupBy { it.rj!!.uppercase() }
+                    val allWorkIds = existingWorks.map { it.id }
+                    val tracksByWork =
+                        chunkedQuery(allWorkIds) { library.dao.tracksForWorks(it) }
+                            .groupBy { it.workId }
+                    val attachmentsByWork =
+                        chunkedQuery(allWorkIds) { library.dao.attachmentsForWorks(it) }
+                            .groupBy { it.workId }
+                    val progressByWork =
+                        library.dao.allProgress().associateBy { it.workId }.toMutableMap()
+                    val trackStateById =
+                        library.dao.allTrackStates().associateBy { it.trackId }.toMutableMap()
+
+                    fun tracksOf(workId: String): List<TrackEntity> = tracksByWork[workId].orEmpty()
+
+                    fun attachmentsOf(workId: String): List<AttachmentEntity> =
+                        attachmentsByWork[workId].orEmpty()
+
+                    fun resolveWork(workId: String, rj: String?): WorkEntity? =
+                        byId[workId] ?: rj?.uppercase()?.let { byRj[it]?.firstOrNull() }
+
+                    fun resolveTrackId(
+                        workId: String,
+                        trackId: String,
+                        relativePath: String?,
+                    ): String? {
+                        val tracks = tracksOf(workId)
+                        if (tracks.any { it.id == trackId }) return trackId
+                        val path = relativePath?.takeIf(String::isNotBlank) ?: return null
+                        return tracks.firstOrNull { it.relativePath == path }?.id
+                    }
+
+                    fun resolveAttachmentId(
+                        workId: String,
+                        attachmentId: String?,
+                        relativePath: String?,
+                    ): String? {
+                        if (attachmentId == null && relativePath == null) return null
+                        val attachments = attachmentsOf(workId)
+                        if (attachmentId != null && attachments.any { it.id == attachmentId }) {
+                            return attachmentId
+                        }
+                        val path = relativePath?.takeIf(String::isNotBlank) ?: return null
+                        return attachments.firstOrNull { it.relativePath == path }?.id
+                    }
+
+                    for (entry in snapshot.works) {
+                        val target = resolveWork(entry.workId, entry.rj) ?: continue
+                        val nextTitle =
+                            if (entry.title != entry.originalTitle && entry.title.isNotBlank())
+                                entry.title
+                            else target.title
+                        val nextArtist =
+                            if (entry.artist != entry.originalArtist) entry.artist
+                            else target.artist
+                        if (nextTitle != target.title || nextArtist != target.artist) {
+                            library.dao.updateWorkIdentity(target.id, nextTitle, nextArtist)
+                        }
+                        if (entry.favorite && !target.favorite) {
+                            library.dao.toggleFavorite(target.id)
+                        }
+                        if (entry.userTags.isNotBlank() && target.userTags != entry.userTags) {
+                            library.dao.updateWorkTags(target.id, normalizeUserTags(entry.userTags))
+                        }
+                        if (
+                            kotlin.math.abs(entry.volumeOffsetDb) > 0.05f &&
+                                kotlin.math.abs(target.volumeOffsetDb - entry.volumeOffsetDb) >
+                                    0.05f
+                        ) {
+                            library.dao.updateWorkVolumeOffset(
+                                target.id,
+                                entry.volumeOffsetDb.coerceIn(-12f, 12f),
+                            )
+                        }
+                        restoredWorks++
+                    }
+
+                    for (entry in snapshot.progress) {
+                        val target = resolveWork(entry.workId, entry.rj) ?: continue
+                        val resolvedTrackId =
+                            resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
+                                ?: continue
+                        val existing = progressByWork[target.id]
+                        if (existing == null || entry.updatedAt >= existing.updatedAt) {
+                            val next =
+                                ProgressEntity(
+                                    target.id,
+                                    resolvedTrackId,
+                                    entry.positionMs.coerceAtLeast(0L),
+                                    entry.updatedAt,
+                                )
+                            library.dao.saveProgressIfValid(
+                                next.workId,
+                                next.trackId,
+                                next.positionMs,
+                                next.updatedAt,
+                            )
+                            progressByWork[target.id] = next
+                            restoredProgress++
+                        }
+                    }
+
+                    for (entry in snapshot.bookmarks) {
+                        val target = resolveWork(entry.workId, entry.rj) ?: continue
+                        val resolvedTrackId =
+                            resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
+                                ?: continue
+                        library.dao.saveBookmark(
+                            BookmarkEntity(
+                                id = entry.id,
+                                workId = target.id,
+                                trackId = resolvedTrackId,
+                                positionMs = entry.positionMs.coerceAtLeast(0L),
+                                title = entry.title,
+                                endMs = entry.endMs,
+                            ),
+                        )
+                        restoredBookmarks++
+                    }
+
+                    for (entry in snapshot.trackStates) {
+                        val target = resolveWork(entry.workId, entry.rj) ?: continue
+                        val resolvedTrackId =
+                            resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
+                                ?: continue
+                        val existingState = trackStateById[resolvedTrackId]
+                        val nextUpdatedAt = entry.updatedAt.coerceAtLeast(0L)
+                        val resolvedPrimary =
+                            resolveAttachmentId(
+                                target.id,
+                                entry.primarySubtitleId,
+                                entry.primarySubtitlePath,
+                            )
+                        val resolvedSecondary =
+                            resolveAttachmentId(
+                                target.id,
+                                entry.secondarySubtitleId,
+                                entry.secondarySubtitlePath,
+                            )
+                        val entryHadSubtitles =
+                            entry.primarySubtitleId != null ||
+                                !entry.primarySubtitlePath.isNullOrBlank() ||
+                                entry.secondarySubtitleId != null ||
+                                !entry.secondarySubtitlePath.isNullOrBlank()
+                        val preserveExistingSubs =
+                            (existingState != null &&
+                                nextUpdatedAt < existingState.updatedAt &&
+                                (existingState.primarySubtitleId != null ||
+                                    existingState.secondarySubtitleId != null)) ||
+                                (entryHadSubtitles &&
+                                    resolvedPrimary == null &&
+                                    resolvedSecondary == null)
+                        val finalPrimary =
+                            if (preserveExistingSubs) existingState?.primarySubtitleId
+                            else resolvedPrimary
+                        val finalSecondary =
+                            (if (preserveExistingSubs) existingState?.secondarySubtitleId
+                                else resolvedSecondary)
+                                ?.takeIf { it != finalPrimary }
+                        val clampedPos =
+                            if (
+                                existingState != null &&
+                                    nextUpdatedAt < existingState.updatedAt &&
+                                    existingState.positionMs > 0L
+                            ) {
+                                existingState.positionMs
+                            } else {
+                                entry.positionMs.coerceAtLeast(0L)
+                            }
+                        val clampedOffset =
+                            if (
+                                existingState != null &&
+                                    nextUpdatedAt < existingState.updatedAt &&
+                                    existingState.subtitleOffsetMs != 0L
+                            ) {
+                                existingState.subtitleOffsetMs
+                            } else {
+                                entry.subtitleOffsetMs.coerceIn(-10_000L, 10_000L)
+                            }
+                        val mergedUpdatedAt =
+                            if (existingState != null) maxOf(existingState.updatedAt, nextUpdatedAt)
+                            else nextUpdatedAt
+                        library.dao.upsertTrackStateIfValid(
+                            trackId = resolvedTrackId,
+                            positionMs = clampedPos,
+                            offsetMs = clampedOffset,
+                            primaryId = finalPrimary,
+                            secondaryId = finalSecondary,
+                            updatedAt = mergedUpdatedAt,
+                        )
+                        trackStateById[resolvedTrackId] =
+                            TrackStateEntity(
+                                trackId = resolvedTrackId,
+                                positionMs = clampedPos,
+                                subtitleOffsetMs = clampedOffset,
+                                primarySubtitleId = finalPrimary,
+                                secondarySubtitleId = finalSecondary,
+                                updatedAt = mergedUpdatedAt,
+                            )
+                    }
+
+                    for (pl in snapshot.playlists) {
+                        val resolvedItems =
+                            pl.items
+                                .sortedBy { it.position }
+                                .mapNotNull { item ->
+                                    val target =
+                                        resolveWork(item.workId, item.rj) ?: return@mapNotNull null
+                                    val resolvedTrackId =
+                                        resolveTrackId(
+                                            target.id,
+                                            item.trackId,
+                                            item.trackRelativePath,
+                                        ) ?: return@mapNotNull null
+                                    PlaylistItemEntity(
+                                        id = item.id,
+                                        playlistId = pl.id,
+                                        workId = target.id,
+                                        trackId = resolvedTrackId,
+                                        position = item.position,
+                                        startMs = item.startMs,
+                                        endMs = item.endMs,
+                                        label = item.label,
+                                        addedAt = item.addedAt,
+                                    )
+                                }
+                                .mapIndexed { idx, item -> item.copy(position = idx) }
+                        if (resolvedItems.isNotEmpty() || pl.items.isEmpty()) {
+                            library.dao.putPlaylist(
+                                PlaylistEntity(
+                                    id = pl.id,
+                                    name = pl.name,
+                                    createdAt = pl.createdAt,
+                                    updatedAt = pl.updatedAt,
+                                ),
+                            )
+                            library.dao.deletePlaylistItemsForPlaylist(pl.id)
+                            if (resolvedItems.isNotEmpty()) {
+                                library.dao.putPlaylistItems(resolvedItems)
+                            }
+                            restoredPlaylists++
+                        }
+                    }
+                }
+                BackupRestoreSummary(
+                    restoredWorks,
+                    restoredProgress,
+                    restoredBookmarks,
+                    restoredPlaylists,
+                )
+            }
         settingsStore.restoreBackup(
             settings = snapshot.settings,
             deviceProfiles = snapshot.deviceAudioProfiles,
             sleepAnchor = snapshot.sleepStartAnchor,
         )
-        return withContext(Dispatchers.IO) {
-            var restoredWorks = 0
-            var restoredProgress = 0
-            var restoredBookmarks = 0
-            var restoredPlaylists = 0
-            library.database.withTransaction {
-                val existingWorks = library.dao.allWorks()
-                val byId = existingWorks.associateBy { it.id }
-                val byRj =
-                    existingWorks
-                        .filter { !it.rj.isNullOrBlank() }
-                        .associateBy { it.rj!!.uppercase() }
-                val tracksCache = HashMap<String, List<TrackEntity>>()
-                val attachmentsCache = HashMap<String, List<AttachmentEntity>>()
-
-                suspend fun tracksOf(workId: String): List<TrackEntity> =
-                    tracksCache.getOrPut(workId) { library.dao.tracksForWork(workId) }
-
-                suspend fun attachmentsOf(workId: String): List<AttachmentEntity> =
-                    attachmentsCache.getOrPut(workId) {
-                        library.dao.attachmentsForWorks(listOf(workId))
-                    }
-
-                fun resolveWork(workId: String, rj: String?): WorkEntity? =
-                    byId[workId] ?: rj?.uppercase()?.let(byRj::get)
-
-                suspend fun resolveTrackId(
-                    workId: String,
-                    trackId: String,
-                    relativePath: String?,
-                ): String? {
-                    val tracks = tracksOf(workId)
-                    if (tracks.any { it.id == trackId }) return trackId
-                    val path = relativePath?.takeIf(String::isNotBlank) ?: return null
-                    return tracks.firstOrNull { it.relativePath == path }?.id
-                }
-
-                suspend fun resolveAttachmentId(
-                    workId: String,
-                    attachmentId: String?,
-                    relativePath: String?,
-                ): String? {
-                    if (attachmentId == null && relativePath == null) return null
-                    val attachments = attachmentsOf(workId)
-                    if (attachmentId != null && attachments.any { it.id == attachmentId }) {
-                        return attachmentId
-                    }
-                    val path = relativePath?.takeIf(String::isNotBlank) ?: return null
-                    return attachments.firstOrNull { it.relativePath == path }?.id
-                }
-
-                for (entry in snapshot.works) {
-                    val target = resolveWork(entry.workId, entry.rj) ?: continue
-                    val nextTitle =
-                        if (entry.title != entry.originalTitle && entry.title.isNotBlank())
-                            entry.title
-                        else target.title
-                    val nextArtist =
-                        if (entry.artist != entry.originalArtist) entry.artist else target.artist
-                    if (nextTitle != target.title || nextArtist != target.artist) {
-                        library.dao.updateWorkIdentity(target.id, nextTitle, nextArtist)
-                    }
-                    if (entry.favorite && !target.favorite) {
-                        library.dao.toggleFavorite(target.id)
-                    }
-                    if (entry.userTags.isNotBlank() && target.userTags != entry.userTags) {
-                        library.dao.updateWorkTags(target.id, normalizeUserTags(entry.userTags))
-                    }
-                    if (
-                        kotlin.math.abs(entry.volumeOffsetDb) > 0.05f &&
-                            kotlin.math.abs(target.volumeOffsetDb - entry.volumeOffsetDb) > 0.05f
-                    ) {
-                        library.dao.updateWorkVolumeOffset(
-                            target.id,
-                            entry.volumeOffsetDb.coerceIn(-12f, 12f),
-                        )
-                    }
-                    restoredWorks++
-                }
-
-                for (entry in snapshot.progress) {
-                    val target = resolveWork(entry.workId, entry.rj) ?: continue
-                    val resolvedTrackId =
-                        resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
-                            ?: continue
-                    val existing = library.dao.progress(target.id)
-                    if (existing == null || entry.updatedAt >= existing.updatedAt) {
-                        library.dao.saveProgressIfValid(
-                            target.id,
-                            resolvedTrackId,
-                            entry.positionMs.coerceAtLeast(0L),
-                            entry.updatedAt,
-                        )
-                        restoredProgress++
-                    }
-                }
-
-                for (entry in snapshot.bookmarks) {
-                    val target = resolveWork(entry.workId, entry.rj) ?: continue
-                    val resolvedTrackId =
-                        resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
-                            ?: continue
-                    library.dao.saveBookmark(
-                        BookmarkEntity(
-                            id = entry.id,
-                            workId = target.id,
-                            trackId = resolvedTrackId,
-                            positionMs = entry.positionMs.coerceAtLeast(0L),
-                            title = entry.title,
-                            endMs = entry.endMs,
-                        ),
-                    )
-                    restoredBookmarks++
-                }
-
-                for (entry in snapshot.trackStates) {
-                    val target = resolveWork(entry.workId, entry.rj) ?: continue
-                    val resolvedTrackId =
-                        resolveTrackId(target.id, entry.trackId, entry.trackRelativePath)
-                            ?: continue
-                    val existingState = library.dao.trackState(resolvedTrackId)
-                    val resolvedPrimary =
-                        resolveAttachmentId(
-                            target.id,
-                            entry.primarySubtitleId,
-                            entry.primarySubtitlePath,
-                        )
-                    val resolvedSecondary =
-                        resolveAttachmentId(
-                            target.id,
-                            entry.secondarySubtitleId,
-                            entry.secondarySubtitlePath,
-                        )
-                    val entryHadSubtitles =
-                        entry.primarySubtitleId != null ||
-                            !entry.primarySubtitlePath.isNullOrBlank() ||
-                            entry.secondarySubtitleId != null ||
-                            !entry.secondarySubtitlePath.isNullOrBlank()
-                    val preserveExistingSubs =
-                        entryHadSubtitles && resolvedPrimary == null && resolvedSecondary == null
-                    val finalPrimary =
-                        if (preserveExistingSubs) existingState?.primarySubtitleId
-                        else resolvedPrimary
-                    val finalSecondary =
-                        (if (preserveExistingSubs) existingState?.secondarySubtitleId
-                            else resolvedSecondary)
-                            ?.takeIf { it != finalPrimary }
-                    library.dao.upsertTrackStateIfValid(
-                        trackId = resolvedTrackId,
-                        positionMs = entry.positionMs.coerceAtLeast(0L),
-                        offsetMs = entry.subtitleOffsetMs.coerceIn(-10_000L, 10_000L),
-                        primaryId = finalPrimary,
-                        secondaryId = finalSecondary,
-                        updatedAt = entry.updatedAt.coerceAtLeast(0L),
-                    )
-                }
-
-                for (pl in snapshot.playlists) {
-                    val resolvedItems =
-                        pl.items.mapNotNull { item ->
-                            val target = resolveWork(item.workId, item.rj) ?: return@mapNotNull null
-                            val resolvedTrackId =
-                                resolveTrackId(target.id, item.trackId, item.trackRelativePath)
-                                    ?: return@mapNotNull null
-                            PlaylistItemEntity(
-                                id = item.id,
-                                playlistId = pl.id,
-                                workId = target.id,
-                                trackId = resolvedTrackId,
-                                position = item.position,
-                                startMs = item.startMs,
-                                endMs = item.endMs,
-                                label = item.label,
-                                addedAt = item.addedAt,
-                            )
-                        }
-                    if (resolvedItems.isNotEmpty() || pl.items.isEmpty()) {
-                        library.dao.putPlaylist(
-                            PlaylistEntity(
-                                id = pl.id,
-                                name = pl.name,
-                                createdAt = pl.createdAt,
-                                updatedAt = pl.updatedAt,
-                            ),
-                        )
-                        if (resolvedItems.isNotEmpty()) {
-                            library.dao.putPlaylistItems(resolvedItems)
-                        }
-                        restoredPlaylists++
-                    }
-                }
-            }
-            BackupRestoreSummary(
-                restoredWorks,
-                restoredProgress,
-                restoredBookmarks,
-                restoredPlaylists,
-            )
-        }
+        return summary
     }
 }
 

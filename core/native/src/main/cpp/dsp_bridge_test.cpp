@@ -153,13 +153,49 @@ int main() {
         in_f[i * 2 + 1] = -0.2f;
     }
     state.values.assign(5, 0.0f);
-    Java_app_whisp_playback_DspNative_processPcmFloatStereo(
-        &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf), 0, 8,
-        JNI_FALSE, JNI_TRUE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f, state_ref);
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_TRUE, 0, 0.0f, 1.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
     for (int i = 0; i < 8; ++i) {
         assert(std::fabs(out_f[i * 2] - 0.2f) < 0.001f);
         assert(std::fabs(out_f[i * 2 + 1] - 0.2f) < 0.001f);
     }
+
+    // 7. Non-finite float input (NaN / Inf) is sanitized and does not poison state.
+    in_f[0] = NAN;
+    in_f[1] = INFINITY;
+    in_f[2] = -INFINITY;
+    in_f[3] = 0.25f;
+    state.values.assign(5, 0.0f);
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_FALSE, 2, 0.0f, 1.0f, 0.985f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    for (int i = 0; i < 16; ++i)
+        assert(std::isfinite(out_f[i]));
+    for (float s : state.values)
+        assert(std::isfinite(s));
+
+    // 8. Native mono PCM16 processing.
+    FakeDirectBuf mono_in{std::vector<uint8_t>(16 * 2)};
+    FakeDirectBuf mono_out{std::vector<uint8_t>(16 * 2)};
+    auto *mi = reinterpret_cast<int16_t *>(mono_in.data.data());
+    auto *mo = reinterpret_cast<int16_t *>(mono_out.data.data());
+    for (int i = 0; i < 16; ++i)
+        mi[i] = 4000;
+    state.values.assign(5, 0.0f);
+    assert(Java_app_whisp_playback_DspNative_processPcm16Mono(
+               &env, nullptr, reinterpret_cast<jobject>(&mono_in), 0,
+               reinterpret_cast<jobject>(&mono_out), 0, 16, 0, 2.0f, 0.0f, 0.05f, 0.002f,
+               state_ref) == JNI_TRUE);
+    assert(std::abs(mo[0] - 8000) <= 4);
+
+    // 9. Out-of-bounds capacity returns JNI_FALSE rather than silently succeeding.
+    assert(Java_app_whisp_playback_DspNative_processPcm16Stereo(
+               &env, nullptr, reinterpret_cast<jobject>(&in16), 0,
+               reinterpret_cast<jobject>(&out16), 0, 999, JNI_TRUE, JNI_FALSE, 0, 0.0f, 1.0f, 0.0f,
+               0.05f, 0.002f, state_ref) == JNI_FALSE);
 
     std::puts("dsp_bridge_test passed");
     return 0;

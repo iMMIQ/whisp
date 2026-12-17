@@ -21,6 +21,7 @@ import app.whisp.WhispApp
 import app.whisp.playback.OfflineService
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -41,6 +42,7 @@ class OfflineStore(
     private val detachTracks: (Set<String>) -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingRemovedDownloads = ConcurrentHashMap.newKeySet<String>()
 
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
@@ -58,6 +60,7 @@ class OfflineStore(
      * never fail with ForegroundServiceStartNotAllowedException on API 26–36.
      */
     fun removeTrackDownload(id: String) {
+        pendingRemovedDownloads.add(id)
         onMain { media.downloadManager.removeDownload(id) }
     }
 
@@ -95,15 +98,12 @@ class OfflineStore(
                     .build()
             }
             for (request in requests) {
-                runCatching {
-                    DownloadService.sendAddDownload(
-                        context,
-                        OfflineService::class.java,
-                        request,
-                        true,
-                    )
+                pendingRemovedDownloads.remove(request.id)
+            }
+            onMain {
+                for (request in requests) {
+                    media.downloadManager.addDownload(request)
                 }
-                    .onFailure { onMain { media.downloadManager.addDownload(request) } }
             }
             resumeDownloads()
             WorkManager.getInstance(context)
@@ -123,6 +123,7 @@ class OfflineStore(
             val remainingOffline =
                 detail.tracks.any {
                     it.id != trackId &&
+                        it.id !in pendingRemovedDownloads &&
                         (media.isCompleted(it.id) || library.offlineFile(it.id) != null)
                 }
             if (detail.work.sourceId == null) {
@@ -149,6 +150,12 @@ class OfflineStore(
                                 listOfNotNull(detail.work.coverId))
                             .toSet(),
                     )
+                }
+            } else if (detail.work.sourceId == null) {
+                library.database.withTransaction {
+                    library.dao.deleteProgressForTracks(listOf(trackId))
+                    library.dao.deleteBookmarksForTracks(listOf(trackId))
+                    library.dao.deleteTracks(listOf(trackId))
                 }
             }
             library.storageChanged()

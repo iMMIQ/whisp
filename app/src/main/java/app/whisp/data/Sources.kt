@@ -35,8 +35,8 @@ class LocalDirectory(private val context: Context) {
             val files = mutableListOf<FileEntry>()
             val seen = mutableSetOf<String>()
             val queue =
-                ArrayDeque<Pair<String, String>>().apply {
-                    add(DocumentsContract.getTreeDocumentId(tree) to "")
+                ArrayDeque<Triple<String, String, Int>>().apply {
+                    add(Triple(DocumentsContract.getTreeDocumentId(tree), "", 0))
                 }
             val projection =
                 arrayOf(
@@ -48,18 +48,18 @@ class LocalDirectory(private val context: Context) {
                 )
             while (queue.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()
-                val (id, prefix) = queue.removeFirst()
+                val (id, prefix, depth) = queue.removeFirst()
                 check(seen.size < 100_000) { "目录过大" }
                 if (!seen.add(id)) continue
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
                 val cursor =
                     context.contentResolver.query(children, projection, null, null, null)
-                        ?: throw IOException("无法读取目录")
+                        ?: if (depth == 0) throw IOException("无法读取目录") else continue
                 cursor.use {
                     while (it.moveToNext()) {
                         currentCoroutineContext().ensureActive()
-                        val docId = it.getString(0)
-                        val name = it.getString(1)
+                        val docId = it.getString(0)?.takeIf(String::isNotBlank) ?: continue
+                        val name = it.getString(1)?.takeIf(String::isNotBlank) ?: continue
                         val path = if (prefix.isBlank()) name else "$prefix/$name"
                         val directory = it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
                         files +=
@@ -70,7 +70,7 @@ class LocalDirectory(private val context: Context) {
                                 if (it.isNull(3)) 0 else it.getLong(3),
                                 if (it.isNull(4)) 0 else it.getLong(4),
                             )
-                        if (directory) queue.addLast(docId to path)
+                        if (directory && depth < 32) queue.addLast(Triple(docId, path, depth + 1))
                     }
                 }
             }
@@ -99,10 +99,18 @@ class WebDavClient(private val http: OkHttpClient) {
         fun sameOrigin(a: HttpUrl, b: HttpUrl) =
             a.scheme == b.scheme && a.host == b.host && a.port == b.port
 
+        private fun decodedSegments(url: HttpUrl): List<String> =
+            url.pathSegments.dropLastWhile { it.isEmpty() }
+
         fun insideRoot(url: HttpUrl, root: HttpUrl): Boolean {
-            val path = root.encodedPath.trimEnd('/')
-            return sameOrigin(url, root) &&
-                (url.encodedPath == path || url.encodedPath.startsWith("$path/"))
+            if (!sameOrigin(url, root)) return false
+            val rootSegs = decodedSegments(root)
+            val urlSegs = decodedSegments(url)
+            if (urlSegs.size < rootSegs.size) return false
+            for (i in rootSegs.indices) {
+                if (urlSegs[i] != rootSegs[i]) return false
+            }
+            return true
         }
 
         private fun hasDoctypeMarker(bytes: ByteArray): Boolean {
@@ -307,9 +315,9 @@ class WebDavClient(private val http: OkHttpClient) {
         withContext(Dispatchers.IO) {
             val root = (source.root.trimEnd('/') + "/").toHttpUrl()
             val authorization = authHeader(source, password)
-            val seen = mutableSetOf(root.toString().trimEnd('/'))
+            val seen = mutableSetOf(decodedSegments(root))
             val files = mutableListOf<FileEntry>()
-            val rootDepth = root.pathSegments.dropLastWhile { it.isEmpty() }.size
+            val rootDepth = decodedSegments(root).size
             walkTreeConcurrent(
                 root = root,
                 concurrency = 4,
@@ -324,14 +332,12 @@ class WebDavClient(private val http: OkHttpClient) {
                     )
                 },
                 onDirectory = { directory, entries, enqueue ->
+                    val dirSegs = decodedSegments(directory)
                     entries.forEach { entry ->
                         if (!insideRoot(entry.url, root)) return@forEach
-                        if (
-                            entry.url.encodedPath.trimEnd('/') == directory.encodedPath.trimEnd('/')
-                        )
-                            return@forEach
-                        val segments =
-                            entry.url.pathSegments.drop(rootDepth).filter { it.isNotEmpty() }
+                        val entrySegs = decodedSegments(entry.url)
+                        if (entrySegs == dirSegs) return@forEach
+                        val segments = entrySegs.drop(rootDepth).filter { it.isNotEmpty() }
                         val path = segments.joinToString("/")
                         if (path.isBlank() || segments.any { it == ".." }) return@forEach
                         files +=
@@ -351,7 +357,7 @@ class WebDavClient(private val http: OkHttpClient) {
                                         if (!entry.url.encodedPath.endsWith('/')) addPathSegment("")
                                     }
                                     .build()
-                            if (seen.add(nextDir.toString().trimEnd('/'))) {
+                            if (seen.add(entrySegs)) {
                                 check(seen.size < 10_000) { "目录过大" }
                                 enqueue(nextDir)
                             }
@@ -388,5 +394,39 @@ class WebDavClient(private val http: OkHttpClient) {
             if (!response.isSuccessful) throw IOException("文件读取失败（${response.code}）")
             return copyBounded(response.body.byteStream(), sink, limit)
         }
+    }
+
+    suspend fun copyToSinkCancellable(
+        url: String,
+        source: SourceEntity,
+        password: String,
+        sink: BufferedSink,
+        limit: Int = 8 * 1024 * 1024,
+    ): Long {
+        val root = (source.root.trimEnd('/') + "/").toHttpUrl()
+        require(insideRoot(url.toHttpUrl(), root)) { "文件地址不属于此来源" }
+        val authorization = authHeader(source, password)
+        var current =
+            Request.Builder()
+                .url(url)
+                .apply { if (authorization != null) header("Authorization", authorization) }
+                .build()
+        repeat(6) {
+            val result =
+                davHttp.executeCancellable(current) { response ->
+                    val redirect = nextRedirect(current, response, root)
+                    if (redirect != null) {
+                        redirect to null
+                    } else {
+                        if (!response.isSuccessful) throw IOException("文件读取失败（${response.code}）")
+                        null to copyBounded(response.body.byteStream(), sink, limit)
+                    }
+                }
+            result.second?.let {
+                return it
+            }
+            current = result.first!!
+        }
+        throw IOException("WebDAV 重定向次数过多")
     }
 }

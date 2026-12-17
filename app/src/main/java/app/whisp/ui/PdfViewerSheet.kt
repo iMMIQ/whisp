@@ -38,6 +38,8 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -77,15 +79,18 @@ private class PdfSession(
 ) {
     val pageCount: Int = renderer.pageCount
     private val lock = Mutex()
+    @Volatile private var closed = false
     // Keep GC-managed bitmaps without recycling so Compose never draws a recycled bitmap.
     private val cache = LruCache<Int, Bitmap>(6)
 
     suspend fun renderPage(index: Int, targetWidthPx: Int): ImageBitmap? {
+        if (closed) return null
         cache.get(index)?.let {
             return it.asImageBitmap()
         }
         return withContext(Dispatchers.IO) {
             lock.withLock {
+                if (closed) return@withLock null
                 cache.get(index)?.let {
                     return@withLock it.asImageBitmap()
                 }
@@ -114,11 +119,17 @@ private class PdfSession(
         }
     }
 
-    fun close() {
-        cache.evictAll()
-        runCatching { renderer.close() }
-        runCatching { descriptor.close() }
-        runCatching { file.delete() }
+    suspend fun close() {
+        withContext(NonCancellable + Dispatchers.IO) {
+            lock.withLock {
+                if (closed) return@withLock
+                closed = true
+                cache.evictAll()
+                runCatching { renderer.close() }
+                runCatching { descriptor.close() }
+                runCatching { file.delete() }
+            }
+        }
     }
 }
 
@@ -145,28 +156,33 @@ internal fun PdfViewerDialog(
     LaunchedEffect(attachment.id) {
         loading = true
         error = null
+        var loaded: PdfSession? = null
         try {
-            val loaded =
+            loaded =
                 withContext(Dispatchers.IO) {
                     val dir = File(context.cacheDir, "pdf-preview").apply { mkdirs() }
                     val temp = File(dir, "${UUID.randomUUID()}.pdf")
+                    var pfd: ParcelFileDescriptor? = null
                     try {
                         temp.sink().buffer().use { sink ->
                             graph.library.streamAssetToSink(attachment.id, sink, 64 * 1024 * 1024)
                         }
-                        val pfd =
-                            ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        pfd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
                         val renderer = PdfRenderer(pfd)
                         PdfSession(temp, pfd, renderer)
                     } catch (t: Throwable) {
+                        runCatching { pfd?.close() }
                         temp.delete()
                         throw t
                     }
                 }
             session = loaded
+            loaded = null
         } catch (e: CancellationException) {
+            loaded?.close()
             throw e
         } catch (e: Exception) {
+            loaded?.close()
             error = e.message?.takeIf(String::isNotBlank) ?: "无法解析此 PDF 文档"
         } finally {
             loading = false
@@ -175,14 +191,19 @@ internal fun PdfViewerDialog(
 
     DisposableEffect(session) {
         val current = session
-        onDispose { current?.close() }
+        onDispose {
+            if (current != null) {
+                graph.scope.launch(Dispatchers.IO) { current.close() }
+            }
+        }
     }
 
     val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
 
     Dialog(
         onDismissRequest = dismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties =
+            DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Column(
             Modifier.fillMaxSize()

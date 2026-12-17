@@ -259,7 +259,10 @@ class LibraryQueryOracleTest {
             return wTracks.none { nt ->
                 nt.bonus == cur.bonus &&
                     nt.relativePath.removeSuffix(nt.fileName) == curDir &&
-                    (nt.order > cur.order || (nt.order == cur.order && nt.id > cur.id))
+                    (nt.order > cur.order ||
+                        (nt.order == cur.order &&
+                            (nt.relativePath > cur.relativePath ||
+                                (nt.relativePath == cur.relativePath && nt.id > cur.id))))
             }
         }
 

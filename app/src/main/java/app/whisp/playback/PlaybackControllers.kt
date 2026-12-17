@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
@@ -27,7 +28,6 @@ import app.whisp.system.SystemWhispClock
 import app.whisp.system.WhispClock
 import java.io.FileNotFoundException
 import java.io.IOException
-import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -61,28 +61,6 @@ object AudioOffload {
         timerEnd: Long,
         dspEffectsActive: Boolean = false,
     ): Boolean = (loopStart >= 0 && loopEnd > loopStart) || timerEnd > 0 || dspEffectsActive
-
-    internal fun apply(
-        player: ExoPlayer,
-        loop: AbLoopController,
-        timer: SleepTimerController,
-        dspEffectsActive: Boolean = false,
-        gaplessRequired: Boolean = false,
-    ) {
-        if (!supported(Build.VERSION.SDK_INT)) return
-        val speedChanged = abs(player.playbackParameters.speed - 1f) > 0.01f
-        val enabled =
-            !needsPreciseDeadline(
-                loop.startMs,
-                loop.endMs,
-                timer.handlerDeadlineMs,
-                dspEffectsActive,
-            )
-        val desired = preferences(enabled, speedChanged, gaplessRequired)
-        if (player.trackSelectionParameters.audioOffloadPreferences == desired) return
-        player.trackSelectionParameters =
-            player.trackSelectionParameters.buildUpon().setAudioOffloadPreferences(desired).build()
-    }
 }
 
 /**
@@ -276,6 +254,9 @@ internal interface SleepAlarmScheduler {
 
     fun scheduleWake(triggerAtElapsedMs: Long): Boolean
 
+    fun scheduleWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean =
+        scheduleWake(triggerAtElapsedMs)
+
     fun cancel()
 
     fun unregister()
@@ -284,16 +265,21 @@ internal interface SleepAlarmScheduler {
 internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepAlarmScheduler {
     companion object {
         private const val SLEEP_ALARM_REQUEST_CODE = 1702
+        private const val EXTRA_DEADLINE_MS = "deadline_ms"
     }
 
     private val action = "${context.packageName}.ACTION_SLEEP_TIMER"
     private var receiverRegistered = false
     private var onWakeCallback: (() -> Unit)? = null
+    private var expectedDeadlineMs: Long = 0L
 
     private val receiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == action) onWakeCallback?.invoke()
+                if (intent?.action != action) return
+                val token = intent.getLongExtra(EXTRA_DEADLINE_MS, 0L)
+                if (expectedDeadlineMs > 0L && token != 0L && token != expectedDeadlineMs) return
+                onWakeCallback?.invoke()
             }
         }
 
@@ -309,35 +295,52 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
         receiverRegistered = true
     }
 
-    override fun scheduleWake(triggerAtElapsedMs: Long): Boolean {
+    override fun scheduleWake(triggerAtElapsedMs: Long): Boolean =
+        scheduleWake(triggerAtElapsedMs, 0L)
+
+    @android.annotation.SuppressLint("MissingPermission")
+    override fun scheduleWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
+        expectedDeadlineMs = deadlineMs
+        val pi = pendingIntent(deadlineMs)
+        val canExact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
         return runCatching {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                triggerAtElapsedMs,
-                pendingIntent(),
-            )
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsedMs,
+                    pi,
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    triggerAtElapsedMs,
+                    pi,
+                )
+            }
         }
             .isSuccess
     }
 
     override fun cancel() {
-        context.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent())
+        expectedDeadlineMs = 0L
+        context.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent(0L))
     }
 
     override fun unregister() {
         onWakeCallback = null
+        expectedDeadlineMs = 0L
         if (receiverRegistered) {
             runCatching { context.unregisterReceiver(receiver) }
             receiverRegistered = false
         }
     }
 
-    private fun pendingIntent(): PendingIntent =
+    private fun pendingIntent(deadlineMs: Long): PendingIntent =
         PendingIntent.getBroadcast(
             context,
             SLEEP_ALARM_REQUEST_CODE,
-            Intent(action).setPackage(context.packageName),
+            Intent(action).setPackage(context.packageName).putExtra(EXTRA_DEADLINE_MS, deadlineMs),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 }
@@ -479,7 +482,7 @@ internal class SleepTimerController(
         val wakeAt =
             if (remaining > wakeLead + 2_000L) deadlineMs - wakeLead
             else deadlineMs - fadeLead.coerceAtMost(remaining / 2)
-        val scheduled = alarmScheduler?.scheduleWake(wakeAt) == true
+        val scheduled = alarmScheduler?.scheduleWake(wakeAt, deadlineMs) == true
         handledByAlarm = scheduled
         if (!scheduled) {
             timerJob = scope.launch {
@@ -495,6 +498,14 @@ internal class SleepTimerController(
         if (target <= 0L) return
         val now = clock.elapsedRealtimeMs()
         val remaining = target - now
+        val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
+        val wakeLead = fadeLead + DOZE_WAKE_MARGIN_MS
+        // Guard against stale or early alarm deliveries after the deadline was extended.
+        if (remaining > wakeLead + 2_000L) {
+            scheduleCurrentDeadline()
+            onChanged()
+            return
+        }
         if (remaining <= 250L) {
             onFadeStarting()
             fadeExternallyMuted = getVolume().coerceIn(0f, 1f) <= 0.01f
@@ -504,7 +515,6 @@ internal class SleepTimerController(
         }
         cancelFade(restoreVolume = true)
         onFadeStarting()
-        val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
         val initialVolume = getVolume().coerceIn(0f, 1f)
         fadeExternallyMuted = initialVolume <= 0.01f
         fadeHadActiveVolume = !fadeExternallyMuted
@@ -646,6 +656,7 @@ internal class AbLoopController(
         private set
 
     private var cancelEndMessage: (() -> Unit)? = null
+    private var scheduledWindowIndex: Int = C.INDEX_UNSET
     private var pendingLoopSeekTo: Pair<String?, Long>? = null
 
     private fun resetTracking() {
@@ -697,6 +708,15 @@ internal class AbLoopController(
             startMs = -1L
             endMs = -1L
             onChanged()
+        }
+    }
+
+    fun onTimelineChanged() {
+        if (!active) return
+        val currentIdx = player.currentMediaItemIndex
+        if (cancelEndMessage != null && currentIdx != scheduledWindowIndex) {
+            cancelMessage()
+            scheduleMessage()
         }
     }
 
@@ -770,6 +790,7 @@ internal class AbLoopController(
         val index = player.currentMediaItemIndex
         if (index < 0 || index >= player.currentTimeline.windowCount) return
         val targetEnd = endMs
+        scheduledWindowIndex = index
         cancelEndMessage = messageScheduler.scheduleAt(index, targetEnd) { onBoundaryReached() }
     }
 
@@ -787,5 +808,6 @@ internal class AbLoopController(
     private fun cancelMessage() {
         cancelEndMessage?.invoke()
         cancelEndMessage = null
+        scheduledWindowIndex = C.INDEX_UNSET
     }
 }

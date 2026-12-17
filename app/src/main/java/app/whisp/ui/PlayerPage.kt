@@ -102,6 +102,7 @@ internal fun PlayerPage(
             if (state.trackId == track.id && state.tracksKnown) state.hasVideo else track.isVideo
         } else false
     val showVideoForWindow = videoForWindow && !audioOnly && (shownTrack != null || opening != null)
+    val appLocked = LocalAppLocked.current
     val playerWindow =
         WindowExperiencePolicy.resolvePlayerWindow(
             WindowExperiencePolicy.PlayerWindowInput(
@@ -109,6 +110,7 @@ internal fun PlayerPage(
                 fullscreen = fullscreen && showVideoForWindow,
                 videoActive = showVideoForWindow && shownTrack != null,
                 videoPlaying = state.playing,
+                appLocked = appLocked,
                 fullscreenBrightnessOverride = fullscreenBrightness,
             ),
         )

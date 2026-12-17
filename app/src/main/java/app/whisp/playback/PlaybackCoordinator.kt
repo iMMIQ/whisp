@@ -125,6 +125,7 @@ class PlaybackCoordinator(
     private val playerListener =
         object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
                 val queueChanged =
                     events.containsAny(
                         Player.EVENT_TIMELINE_CHANGED,
@@ -251,25 +252,33 @@ class PlaybackCoordinator(
                     .buildAsync()
                     .also { controllerFuture = it }
         if (!future.isDone) {
-            suspendCancellableCoroutine<Unit> { continuation ->
-                future.addListener(
-                    {
-                        try {
-                            future.get()
-                            if (continuation.isActive) continuation.resume(Unit)
-                        } catch (e: Exception) {
-                            if (controllerFuture === future) {
-                                MediaController.releaseFuture(future)
-                                controllerFuture = null
-                            }
-                            if (continuation.isActive) continuation.resumeWithException(e)
+            withTimeout(10_000L) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    continuation.invokeOnCancellation {
+                        if (activePlayer == null && controllerFuture === future) {
+                            MediaController.releaseFuture(future)
+                            controllerFuture = null
                         }
-                    },
-                    { runnable -> scope.launch { runnable.run() } },
-                )
+                    }
+                    future.addListener(
+                        {
+                            try {
+                                future.get()
+                                if (continuation.isActive) continuation.resume(Unit)
+                            } catch (e: Exception) {
+                                if (controllerFuture === future) {
+                                    MediaController.releaseFuture(future)
+                                    controllerFuture = null
+                                }
+                                if (continuation.isActive) continuation.resumeWithException(e)
+                            }
+                        },
+                        { runnable -> scope.launch { runnable.run() } },
+                    )
+                }
             }
         }
-        return activePlayer ?: playerFlow.filterNotNull().first()
+        return activePlayer ?: withTimeout(10_000L) { playerFlow.filterNotNull().first() }
     }
 
     /**
@@ -646,6 +655,7 @@ class PlaybackCoordinator(
                         order = position + 1,
                     )
             }
+        val fallbacksById = fallbacks.associateBy { it.id }
         queueTracks.value = fallbacks
         queueLoadJob?.cancel()
         queueLoadJob = scope.launch {
@@ -661,7 +671,7 @@ class PlaybackCoordinator(
                 }
             queueTracks.value = currentIds.mapIndexed { idx, id ->
                 queueSnapshot[id]
-                    ?: fallbacks.getOrNull(idx)
+                    ?: fallbacksById[id]
                     ?: TrackEntity(
                         id = id,
                         workId = "",
@@ -674,7 +684,7 @@ class PlaybackCoordinator(
         }
     }
 
-    private fun orderedQueueIndices(player: Player): List<Int> {
+    internal fun orderedQueueIndices(player: Player): List<Int> {
         val timeline = player.currentTimeline
         if (timeline.isEmpty) return (0 until player.mediaItemCount).toList()
         val shuffle = player.shuffleModeEnabled

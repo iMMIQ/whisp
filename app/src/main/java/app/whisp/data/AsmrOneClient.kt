@@ -626,10 +626,23 @@ class AsmrOneClient(
                                 ?: if (node.type == "video") "mp4" else "mp3"
                         "$path.$ext"
                     } else path
-                require(paths.add(filePath)) { "作品目录存在重复文件名" }
+                var uniquePath = filePath
+                if (!paths.add(uniquePath)) {
+                    val dir = filePath.substringBeforeLast('/', "")
+                    val fileName = filePath.substringAfterLast('/')
+                    val dot = fileName.lastIndexOf('.')
+                    val base = if (dot > 0) fileName.substring(0, dot) else fileName
+                    val extSuffix = if (dot > 0) fileName.substring(dot) else ""
+                    var suffix = 2
+                    do {
+                        val nextName = "${base}_$suffix$extSuffix"
+                        uniquePath = if (dir.isEmpty()) nextName else "$dir/$nextName"
+                        suffix++
+                    } while (!paths.add(uniquePath))
+                }
                 files +=
                     FileEntry(
-                        filePath,
+                        uniquePath,
                         resource.toString(),
                         false,
                         (node.size ?: 0L).coerceAtLeast(0),
@@ -637,7 +650,8 @@ class AsmrOneClient(
                 if (media) {
                     val seconds = node.duration ?: 0.0
                     if (seconds.isFinite() && seconds > 0)
-                        durations[filePath.removePrefix("${work.rj}/")] = (seconds * 1000).toLong()
+                        durations[uniquePath.removePrefix("${work.rj}/")] =
+                            (seconds * 1000).toLong()
                 }
             }
         }
@@ -758,7 +772,12 @@ class AsmrOneClient(
             } else {
                 val skipSiteHeaders = authEndpoint && !isOfficialMirrorHost(root.host)
                 if (!skipSiteHeaders) MEDIA_HEADERS.forEach { (k, v) -> header(k, v) }
-                if (bearerToken.isNotBlank() && url.host == root.host) {
+                if (
+                    bearerToken.isNotBlank() &&
+                        url.scheme == root.scheme &&
+                        url.host == root.host &&
+                        url.port == root.port
+                ) {
                     header("Authorization", "Bearer $bearerToken")
                 }
             }

@@ -207,11 +207,25 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     controller: MediaSession.ControllerInfo,
                     mediaItems: List<MediaItem>,
                 ): ListenableFuture<List<MediaItem>> = scope.ioResult {
-                    mediaItems.map { item ->
-                        val track = graph.library.dao.track(item.mediaId) ?: error("音轨不可用")
-                        val work = graph.library.dao.work(track.workId) ?: error("作品不可用")
-                        graph.playback.mediaItem(track, work)
+                    if (mediaItems.isEmpty()) return@ioResult emptyList()
+                    val ids = mediaItems.map { it.mediaId }.distinct()
+                    val tracksById =
+                        chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }
+                            .associateBy {
+                                it.id
+                            }
+                    val worksById =
+                        chunkedQuery(tracksById.values.map { it.workId }.distinct()) {
+                                graph.library.dao.worksByIds(it)
+                            }
+                            .associateBy { it.id }
+                    val entries = mediaItems.mapNotNull { item ->
+                        val track = tracksById[item.mediaId] ?: return@mapNotNull null
+                        val work = worksById[track.workId] ?: return@mapNotNull null
+                        track to work
                     }
+                    if (entries.isEmpty()) error("音轨不可用")
+                    graph.playback.mediaItemsForEntries(entries)
                 }
 
                 override fun onCustomCommand(
@@ -316,16 +330,30 @@ internal suspend fun refreshSessionArtworkVisibility(
                     }
                     .toMap()
             }
-        for ((index, old) in items.withIndex()) {
-            val metadata = metadataByTrack[old.mediaId] ?: continue
-            if (
-                index < player.mediaItemCount && player.getMediaItemAt(index).mediaId == old.mediaId
-            ) {
+        if (
+            player.mediaItemCount == items.size &&
+                items.indices.all { player.getMediaItemAt(it).mediaId == items[it].mediaId }
+        ) {
+            val updated = items.mapIndexed { index, old ->
                 val current = player.getMediaItemAt(index)
-                player.replaceMediaItem(
-                    index,
-                    current.buildUpon().setMediaMetadata(metadata).build(),
-                )
+                val metadata = metadataByTrack[old.mediaId]
+                if (metadata != null) current.buildUpon().setMediaMetadata(metadata).build()
+                else current
+            }
+            player.replaceMediaItems(0, items.size, updated)
+        } else {
+            for ((index, old) in items.withIndex()) {
+                val metadata = metadataByTrack[old.mediaId] ?: continue
+                if (
+                    index < player.mediaItemCount &&
+                        player.getMediaItemAt(index).mediaId == old.mediaId
+                ) {
+                    val current = player.getMediaItemAt(index)
+                    player.replaceMediaItem(
+                        index,
+                        current.buildUpon().setMediaMetadata(metadata).build(),
+                    )
+                }
             }
         }
     }

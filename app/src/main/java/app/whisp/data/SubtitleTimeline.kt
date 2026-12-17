@@ -19,7 +19,7 @@ data class DisplayCue(
 
 @androidx.annotation.OptIn(UnstableApi::class)
 object SubtitleTimeline {
-    private val enhancedLrcTag = Regex("<\\d+:\\d+(?:[.,]\\d+)?>")
+    private val enhancedLrcTag = Regex("<(?:\\d+:)?\\d+:\\d+(?:[.,]\\d+)?>")
     private val assOverrideTag = Regex("\\{\\\\[^}]*\\}")
     private val assDrawingTag = Regex("\\{[^}]*\\\\p[1-9][^}]*\\}")
     private val assLineBreak = Regex("\\\\[Nn]")
@@ -117,7 +117,7 @@ object SubtitleTimeline {
     }
 
     fun lrc(content: String): List<Cue> {
-        val timestamp = Regex("\\[(\\d+:\\d+(?:[.,]\\d+)?)\\]")
+        val timestamp = Regex("\\[((?:\\d+:)?\\d+:\\d+(?:[.,]\\d+)?)\\]")
         val offset =
             Regex("\\[offset:([+-]?\\d+)\\]", RegexOption.IGNORE_CASE)
                 .find(content)

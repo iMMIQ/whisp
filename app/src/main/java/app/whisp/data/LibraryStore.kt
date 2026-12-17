@@ -12,6 +12,8 @@ import androidx.paging.cachedIn
 import androidx.room.withTransaction
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import okio.Buffer
@@ -78,12 +80,31 @@ class LibraryStore(
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptySet())
     }
 
+    private val orphanOverflowActive = AtomicBoolean(false)
+
+    private suspend fun prepareOrphanQueryArgs(
+        orphanIds: Set<String>,
+    ): Pair<Boolean, List<String>> {
+        val inline = orphanIds.take(800)
+        if (orphanIds.size > 800) {
+            val overflow = orphanIds.drop(800).map { OrphanOfflineCacheEntity(it) }
+            database.withTransaction {
+                dao.clearOrphanOfflineCache()
+                overflow.chunked(500).forEach { dao.putOrphanOfflineCache(it) }
+            }
+            orphanOverflowActive.set(true)
+        } else if (orphanOverflowActive.compareAndSet(true, false)) {
+            dao.clearOrphanOfflineCache()
+        }
+        return inline.isNotEmpty() to inline.ifEmpty { listOf("") }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val visibleWorkCount: StateFlow<Int> by lazy {
         orphanOfflineWorkIds
             .flatMapLatest { orphanIds ->
-                val list = orphanIds.take(400)
-                dao.observeVisibleWorkCount(list.isNotEmpty(), list.ifEmpty { listOf("") })
+                val (hasOrphan, list) = prepareOrphanQueryArgs(orphanIds)
+                dao.observeVisibleWorkCount(hasOrphan, list)
             }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), 0)
@@ -93,8 +114,8 @@ class LibraryStore(
     val seriesSummaries: StateFlow<List<SeriesSummary>> by lazy {
         orphanOfflineWorkIds
             .flatMapLatest { orphanIds ->
-                val list = orphanIds.take(400)
-                dao.observeSeriesSummaries(list.isNotEmpty(), list.ifEmpty { listOf("") })
+                val (hasOrphan, list) = prepareOrphanQueryArgs(orphanIds)
+                dao.observeSeriesSummaries(hasOrphan, list)
             }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
@@ -108,8 +129,29 @@ class LibraryStore(
 
     private data class PagedWorksKey(val filter: LibraryQueryFilter, val sort: String)
 
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private class TrackedSharedFlow<T>(
+        private val delegate: SharedFlow<T>,
+        private val activeCollectors: AtomicInteger,
+        private val evicted: AtomicBoolean,
+        private val cacheScope: CoroutineScope,
+    ) : SharedFlow<T> by delegate {
+        override suspend fun collect(collector: FlowCollector<T>): Nothing {
+            activeCollectors.incrementAndGet()
+            try {
+                delegate.collect(collector)
+            } finally {
+                if (activeCollectors.decrementAndGet() == 0 && evicted.get()) {
+                    cacheScope.cancel()
+                }
+            }
+        }
+    }
+
     private class CachedPagedWorks(
         val cacheScope: CoroutineScope,
+        val activeCollectors: AtomicInteger,
+        val evicted: AtomicBoolean,
         val flow: Flow<PagingData<WorkEntity>>,
     )
 
@@ -119,7 +161,13 @@ class LibraryStore(
                 eldest: MutableMap.MutableEntry<PagedWorksKey, CachedPagedWorks>?,
             ): Boolean {
                 if (size > 6) {
-                    eldest?.value?.cacheScope?.cancel()
+                    val entry = eldest?.value
+                    if (entry != null) {
+                        entry.evicted.set(true)
+                        if (entry.activeCollectors.get() == 0) {
+                            entry.cacheScope.cancel()
+                        }
+                    }
                     return true
                 }
                 return false
@@ -136,8 +184,13 @@ class LibraryStore(
     suspend fun loadResumeWork(workId: String): WorkEntity? {
         val work =
             withContext(Dispatchers.IO) {
-                val w = dao.work(workId)
-                if (w != null && (w.sourceId != null || w.offlineAttachments)) w else null
+                val w = dao.work(workId) ?: return@withContext null
+                val visible =
+                    w.sourceId != null ||
+                        w.offlineAttachments ||
+                        w.id in orphanOfflineWorkIds.value ||
+                        dao.tracksForWork(w.id).any { media.isCompleted(it.id) }
+                if (visible) w else null
             }
         synchronized(resumeWorkCache) {
             if (work != null) resumeWorkCache[workId] = work else resumeWorkCache.remove(workId)
@@ -155,21 +208,27 @@ class LibraryStore(
                         CoroutineScope(
                             scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]),
                         )
-                    val flow =
+                    val activeCollectors = AtomicInteger(0)
+                    val evicted = AtomicBoolean(false)
+                    val cached =
                         orphanOfflineWorkIds
                             .flatMapLatest { orphanIds ->
-                                val orphanList = orphanIds.take(400)
+                                val (hasOrphan, orphanList) = prepareOrphanQueryArgs(orphanIds)
                                 val trimmed = filter.query.trim()
                                 val fts =
                                     if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
                                 val like =
-                                    if (trimmed.isNotEmpty() && fts == null) "%$trimmed%" else null
+                                    if (trimmed.isNotEmpty() && fts == null) {
+                                        escapeLikePattern(trimmed)
+                                    } else null
                                 val artistLike =
                                     filter.artist?.trim()?.takeIf(String::isNotEmpty)?.let {
-                                        "%$it%"
+                                        escapeLikePattern(it)
                                     }
                                 val tagLike =
-                                    filter.tag?.trim()?.takeIf(String::isNotEmpty)?.let { "%$it%" }
+                                    filter.tag?.trim()?.takeIf(String::isNotEmpty)?.let {
+                                        escapeLikePattern(it)
+                                    }
                                 Pager(
                                         config =
                                             PagingConfig(
@@ -180,9 +239,8 @@ class LibraryStore(
                                             ),
                                         pagingSourceFactory = {
                                             dao.pagingWorks(
-                                                hasOrphanOffline = orphanList.isNotEmpty(),
-                                                orphanOfflineIds =
-                                                    orphanList.ifEmpty { listOf("") },
+                                                hasOrphanOffline = hasOrphan,
+                                                orphanOfflineIds = orphanList,
                                                 favoriteOnly = filter.favoriteOnly,
                                                 offlineOnly = filter.offlineOnly,
                                                 series = filter.series,
@@ -200,7 +258,19 @@ class LibraryStore(
                                     .flow
                             }
                             .cachedIn(cacheScope)
-                    CachedPagedWorks(cacheScope, flow)
+                    val trackedFlow: Flow<PagingData<WorkEntity>> =
+                        if (cached is SharedFlow<PagingData<WorkEntity>>) {
+                            TrackedSharedFlow(cached, activeCollectors, evicted, cacheScope)
+                        } else {
+                            cached
+                                .onStart { activeCollectors.incrementAndGet() }
+                                .onCompletion {
+                                    if (activeCollectors.decrementAndGet() == 0 && evicted.get()) {
+                                        cacheScope.cancel()
+                                    }
+                                }
+                        }
+                    CachedPagedWorks(cacheScope, activeCollectors, evicted, trackedFlow)
                 }
                 .flow
         }
@@ -252,7 +322,12 @@ class LibraryStore(
 
     fun observeDetails(workId: String): Flow<WorkDetails?> = dao.observeDetails(workId)
 
-    fun observeWorksByRj(rj: String): Flow<List<WorkEntity>> = dao.observeWorksByRj(rj)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeWorksByRj(rj: String): Flow<List<WorkEntity>> =
+        orphanOfflineWorkIds.flatMapLatest { orphanIds ->
+            val (hasOrphan, list) = prepareOrphanQueryArgs(orphanIds)
+            dao.observeWorksByRj(rj, hasOrphan, list)
+        }
 
     fun observeLatestProgress(): Flow<ProgressEntity?> = dao.observeLatestProgress()
 
@@ -280,11 +355,12 @@ class LibraryStore(
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return@withContext emptySet()
             val ftsQuery = buildFtsQueryOrNull(trimmed)
+            val likePattern = escapeLikePattern(trimmed)
             if (ftsQuery != null) {
                 runCatching { dao.searchWorkIdsFts(ftsQuery).toSet() }
-                    .getOrElse { dao.searchWorkIds("%$trimmed%").toSet() }
+                    .getOrElse { dao.searchWorkIds(likePattern).toSet() }
             } else {
-                dao.searchWorkIds("%$trimmed%").toSet()
+                dao.searchWorkIds(likePattern).toSet()
             }
         }
 
@@ -576,10 +652,22 @@ internal fun parseUserTags(raw: String): List<String> =
 private val ftsAsciiWordQuery = Regex("^[A-Za-z0-9\\s_-]+$")
 private val ftsTokenSplit = Regex("[\\s_-]+")
 
+internal fun escapeLikePattern(raw: String): String =
+    buildString(raw.length + 2) {
+        append('%')
+        for (ch in raw) {
+            if (ch == '\\' || ch == '%' || ch == '_') append('\\')
+            append(ch)
+        }
+        append('%')
+    }
+
 internal fun buildFtsQueryOrNull(query: String): String? {
     val trimmed = query.trim()
     if (trimmed.isEmpty() || !ftsAsciiWordQuery.matches(trimmed)) return null
     val tokens = ftsTokenSplit.split(trimmed).filter { it.length >= 2 }
     if (tokens.isEmpty()) return null
-    return tokens.joinToString(" ") { "$it*" }
+    // Lowercase all tokens so uppercase SQLite FTS4 operators (OR/AND/NOT/NEAR) are treated as
+    // literal terms under the case-insensitive unicode61 tokenizer.
+    return tokens.joinToString(" ") { "${it.lowercase()}*" }
 }

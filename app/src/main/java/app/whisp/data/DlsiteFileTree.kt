@@ -71,19 +71,32 @@ object DlsiteFileTree {
                 if (node.str("type") == "hidden") return@forEach
                 val hash = node.str("hashname")
                 val file = files[hash] as? JsonObject ?: return@forEach
-                if (!seen.add(path)) throw IOException("作品目录存在重复文件名")
+                var uniquePath = path
+                var uniqueName = name
+                if (!seen.add(uniquePath)) {
+                    val dot = name.lastIndexOf('.')
+                    val base = if (dot > 0) name.substring(0, dot) else name
+                    val extSuffix = if (dot > 0) name.substring(dot) else ""
+                    var suffix = 2
+                    do {
+                        uniqueName = "${base}_$suffix$extSuffix"
+                        uniquePath =
+                            listOf(parent, uniqueName).filter(String::isNotBlank).joinToString("/")
+                        suffix++
+                    } while (!seen.add(uniquePath))
+                }
                 if (file.str("type") == "audio") {
                     val audio = file["audio"] as? JsonObject ?: return@forEach
                     val optimized = audio["optimized"] as? JsonObject ?: return@forEach
                     val extension = MediaFormats.extension(optimized.str("name"))
                     if (extension !in MediaFormats.audio) return@forEach
                     val (uri, size) = resourceInfo(optimized)
-                    val stem = name.substringBeforeLast('.', name)
+                    val stem = uniqueName.substringBeforeLast('.', uniqueName)
                     val relative =
                         listOf(parent, "$stem.$extension")
                             .filter(String::isNotBlank)
                             .joinToString("/")
-                    val id = stableId("${entity.id}|$path|$hash")
+                    val id = stableId("${entity.id}|$uniquePath|$hash")
                     val seconds = optimized["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
                     val subtitleId =
                         audio.str("vtt").takeIf(String::isNotBlank)?.let {
@@ -98,23 +111,25 @@ object DlsiteFileTree {
                         TrackEntity(
                             id = id,
                             workId = entity.id,
-                            title = LibraryIndexer.trackTitle(name),
+                            title = LibraryIndexer.trackTitle(uniqueName),
                             fileName = relative.substringAfterLast('/'),
                             relativePath = relative,
-                            order = LibraryIndexer.number(name),
+                            order = LibraryIndexer.number(uniqueName),
                             durationMs =
                                 if (seconds.isFinite() && seconds > 0) (seconds * 1000).toLong()
                                 else 0,
                             subtitleId = subtitleId,
-                            bonus = bonusPattern.containsMatchIn(path),
+                            bonus = bonusPattern.containsMatchIn(uniquePath),
                             uri = uri,
                             size = size,
                         )
-                } else if (file.str("type") == "text" && MediaFormats.extension(name) == "txt") {
+                } else if (
+                    file.str("type") == "text" && MediaFormats.extension(uniqueName) == "txt"
+                ) {
                     val optimized =
                         (file["text"] as? JsonObject)?.get("optimized") as? JsonObject
                             ?: return@forEach
-                    recordAttachment("script", hash, path, optimized)
+                    recordAttachment("script", hash, uniquePath, optimized)
                 }
             }
         }

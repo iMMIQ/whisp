@@ -24,6 +24,7 @@ struct FakeSmbState {
     uint32_t max_read_size = 65536;
     std::string error_msg;
     int seal_value = -1;
+    int last_timeout = -1;
     int close_file_calls = 0;
     int disconnect_calls = 0;
     int destroy_calls = 0;
@@ -203,7 +204,7 @@ void smb2_destroy_context(smb2_context *s) {
     g_smb.destroy_calls++;
     delete s;
 }
-void smb2_set_timeout(smb2_context *, int) {}
+void smb2_set_timeout(smb2_context *, int seconds) { g_smb.last_timeout = seconds; }
 void smb2_set_security_mode(smb2_context *, uint16_t) {}
 void smb2_set_seal(smb2_context *, int val) { g_smb.seal_value = val; }
 void smb2_set_authentication(smb2_context *, int) {}
@@ -331,8 +332,22 @@ int main() {
     assert(static_cast<uint8_t>(reinterpret_cast<FakeByteArray *>(dbuf)->data[8]) == 12);
 
     Java_app_whisp_data_SmbNative_closeFile(&env, nullptr, ptr, fh);
+
+    // 3. open_file timeout reports timeout rather than misleading "not found" error.
+    g_jni.reset();
+    g_smb.open_fail = true;
+    g_smb.error_msg = "Timed out waiting for response";
+    assert(Java_app_whisp_data_SmbNative_open(&env, nullptr, ptr, make_bytes("slow.mp3")) ==
+           nullptr);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("超时") != std::string::npos);
+    g_smb.open_fail = false;
+    g_smb.error_msg.clear();
+    g_jni.reset();
+
     Java_app_whisp_data_SmbNative_close(&env, nullptr, ptr);
     JNI_OnUnload(&vm, nullptr);
+    assert(g_smb.last_timeout == 1);
     assert(g_smb.disconnect_calls == 1);
     assert(g_jni.calls_while_exception_pending == 0);
     g_jni.cleanup();

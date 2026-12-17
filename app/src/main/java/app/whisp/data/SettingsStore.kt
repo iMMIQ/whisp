@@ -269,6 +269,9 @@ internal constructor(
         }
     }
 
+    suspend fun currentSleepStartAnchor(): PersistedSleepAnchor? =
+        preferencesFlow.first().sleepStartAnchor
+
     suspend fun saveSleepStartAnchor(anchor: PersistedSleepAnchor?) {
         store.updateData { prefs ->
             if (prefs.sleepStartAnchor == anchor) prefs else prefs.copy(sleepStartAnchor = anchor)

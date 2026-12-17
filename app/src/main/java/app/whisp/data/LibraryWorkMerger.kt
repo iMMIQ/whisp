@@ -87,13 +87,6 @@ internal class LibraryWorkMerger(
                 .map { it.id }
         val keepTracks = (tracks.map { it.id } + pinnedTracks).toSet()
         val obsoleteTracks = oldTracks.keys.filter { it !in keepTracks }
-        val mergedTracks = tracks.map { track ->
-            track.copy(
-                durationMs =
-                    track.durationMs.takeIf { it > 0 } ?: oldTracks[track.id]?.durationMs ?: 0,
-                subtitleId = track.subtitleId ?: oldTracks[track.id]?.subtitleId,
-            )
-        }
         val oldAttachments = old?.attachments.orEmpty()
         val customAttachments = oldAttachments.filter {
             it.relativePath.startsWith("_external/") || it.relativePath.startsWith("_linked/")
@@ -101,6 +94,14 @@ internal class LibraryWorkMerger(
         val pinnedAttachments =
             (oldAttachments.filter { it.id in offlineFiles } + customAttachments).map { it.id }
         val keepAttachments = (attachments.map { it.id } + pinnedAttachments).toSet()
+        val mergedTracks = tracks.map { track ->
+            val keptOldSub = oldTracks[track.id]?.subtitleId?.takeIf { it in keepAttachments }
+            track.copy(
+                durationMs =
+                    track.durationMs.takeIf { it > 0 } ?: oldTracks[track.id]?.durationMs ?: 0,
+                subtitleId = track.subtitleId ?: keptOldSub,
+            )
+        }
         val staleAttachments = oldAttachments.map { it.id }.filter { it !in keepAttachments }
         val mergedAttachments =
             (attachments + customAttachments.filter { it.id !in attachmentIds }).distinctBy {
@@ -127,7 +128,7 @@ internal class LibraryWorkMerger(
         val old = library.dao.details(freshWork.id)
         val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
         val customArtworkFiles = library.customArtworkDir.list()?.toHashSet().orEmpty()
-        val completedDownloads = media.completedDownloads.value
+        val completedDownloads = media.snapshotCompletedDownloads()
         val plan =
             planWorkMerge(
                 old = old,
@@ -141,7 +142,11 @@ internal class LibraryWorkMerger(
                 customArtworkFiles = customArtworkFiles,
             )
         library.dao.putWorks(listOf(plan.work))
-        plan.obsoleteTracks.chunked(500).forEach { library.dao.deleteTracks(it) }
+        plan.obsoleteTracks.chunked(500).forEach { chunk ->
+            library.dao.deleteProgressForTracks(chunk)
+            library.dao.deleteBookmarksForTracks(chunk)
+            library.dao.deleteTracks(chunk)
+        }
         library.dao.putTracks(plan.tracks)
         plan.staleAttachments.chunked(500).forEach { library.dao.deleteAttachments(it) }
         library.dao.putAttachments(plan.attachments)

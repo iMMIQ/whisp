@@ -68,27 +68,30 @@ internal fun VideoOutput(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
     manageKeepScreenOn: Boolean = true,
+    pipOverlay: Boolean = false,
 ) {
     val player by playback.playerFlow.collectAsStateWithLifecycle()
     val state by playback.state.collectAsStateWithLifecycle()
     val view = LocalView.current
     val reportBounds = LocalVideoBoundsReporter.current
+    val suppressedByPip = LocalPipMode.current && !pipOverlay
+    val effectiveActive = active && !suppressedByPip
     var resumed by remember { mutableStateOf(false) }
     val owner = remember { Any() }
-    val attached = if (active) player else null
+    val attached = if (effectiveActive) player else null
     LifecycleResumeEffect(playback, attached) {
         resumed = true
         playback.videoVisibility(owner, attached != null)
         onPauseOrDispose {
             resumed = false
             playback.videoVisibility(owner, false)
-            reportBounds(null)
+            if (!suppressedByPip) reportBounds(null)
         }
     }
     if (manageKeepScreenOn) {
-        DisposableEffect(view, resumed, active, playing) {
+        DisposableEffect(view, resumed, effectiveActive, playing) {
             val previous = view.keepScreenOn
-            view.keepScreenOn = resumed && active && playing
+            view.keepScreenOn = resumed && effectiveActive && playing
             onDispose { view.keepScreenOn = previous }
         }
     }
@@ -96,7 +99,7 @@ internal fun VideoOutput(
         modifier
             .background(Color.Black)
             .onGloballyPositioned { coords ->
-                if (resumed && active) {
+                if (resumed && effectiveActive && !pipOverlay) {
                     val b = coords.boundsInWindow()
                     if (b.width > 1f && b.height > 1f) {
                         reportBounds(
@@ -263,7 +266,6 @@ internal fun FullScreenVideo(
         )
         Box(
             Modifier.matchParentSize()
-                .semantics { contentDescription = "视频画面" }
                 .pointerInput(locked, active, skipSeconds) {
                     detectTapGestures(
                         onTap = {
@@ -622,10 +624,11 @@ internal fun FullScreenVideo(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val quickSpeeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+                        val quickSpeeds = remember { listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f) }
                         val speedShape = RoundedCornerShape(999.dp)
                         Box(
-                            Modifier.clip(speedShape)
+                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                                .clip(speedShape)
                                 .background(Ink.copy(alpha = 0.55f))
                                 .border(
                                     0.5.dp,
@@ -644,6 +647,7 @@ internal fun FullScreenVideo(
                                     interaction++
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 formatSpeedLabel(state.speed),
@@ -668,7 +672,8 @@ internal fun FullScreenVideo(
                                 skipSeconds,
                                 forward = false,
                                 enabled = active,
-                                size = 44.dp,
+                                size = 48.dp,
+                                contentDescription = "后退 $skipSeconds 秒",
                             ) {
                                 playback.skip(-skipSeconds * 1000L)
                                 interaction++
@@ -699,7 +704,8 @@ internal fun FullScreenVideo(
                                 skipSeconds,
                                 forward = true,
                                 enabled = active,
-                                size = 44.dp,
+                                size = 48.dp,
+                                contentDescription = "前进 $skipSeconds 秒",
                             ) {
                                 playback.skip(skipSeconds * 1000L)
                                 interaction++

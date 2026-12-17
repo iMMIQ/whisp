@@ -120,12 +120,13 @@ internal class DlsiteLibrarySync(
                             }
                         }
                         .awaitAll()
+                val batchWorknos = results.map { it.first }
                 sources.dlsiteCookieWrites.withLock {
                     sources.requireDlsiteClient(sourceId, client)
                     library.database.withTransaction {
                         if (library.dao.source(sourceId) == null) return@withTransaction
                         val existingByWorkno =
-                            library.dao.dlsitePurchasesForSource(sourceId).associate {
+                            library.dao.dlsitePurchasesByWorknos(sourceId, batchWorknos).associate {
                                 it.workno to decodeOwnedWork(it.snapshot)
                             }
                         val updates = mutableListOf<DlsitePurchaseEntity>()

@@ -45,7 +45,7 @@ export WHISP_BLACK="$PWD/.venv/bin/black"
 | `spotlessCheck` | 校验 `app/src/**/*.kt`、`*.gradle.kts` 以及 Markdown、属性文件、ProGuard 规则和版本目录的尾随空白与末尾换行 |
 | `pythonFormatCheck` | 使用 `black --required-version 26.10.1 --check tools` 校验 Python 工具脚本格式 |
 | `publicContentCheck` | 执行 `python3 tools/check-public-content.py`，拦截敏感信息与非公开文件 |
-| `cppFormatCheck` | 使用 `clang-format-19 --dry-run --Werror` 校验 `app/src/main/cpp/` 下 JNI 桥接与测试代码 |
+| `cppFormatCheck` | 使用 `clang-format-19 --dry-run --Werror` 校验 `core/native/src/main/cpp/` 下 JNI 桥接与测试代码 |
 | `nativeHostTest` | 在主机端以 `-DWHISP_BUILD_HOST_TESTS=ON` 编译并运行 C++ JNI 桥接测试（启用 ASan + UBSan） |
 | `:app:testDebugUnitTest` | 运行全部 JVM 单元测试（并行 fork，离线 Robolectric） |
 | `:app:lintDebug` | Debug 变体 Android Lint 检查 |
@@ -82,7 +82,7 @@ git diff --cached --check
 
 ### 按需裁剪 ABI
 
-日常开发和设备测试不需要每次编译全部 4 种原生架构，可通过 `-Pabis` 指定目标架构（支持逗号分隔）：
+日常开发和设备测试不需要每次编译全部 2 种 64 位原生架构，可通过 `-Pabis` 指定目标架构（支持逗号分隔）：
 
 ```sh
 # 仅构建真机常用的 arm64-v8a Debug 包
@@ -94,7 +94,7 @@ git diff --cached --check
 
 ### 使用 `ccache` 加速原生编译
 
-启用 `-Pccache` 可缓存 `libnfs` 与 `nfs_bridge.cpp` 的 C/C++ 编译对象：
+启用 `-Pccache` 可缓存 `libnfs`、`libsmb2` 与 `core/native/src/main/cpp/` 桥接及 DSP 的 C/C++ 编译对象：
 
 ```sh
 ./gradlew -Pccache -Pabis=arm64-v8a :app:assembleDebug
@@ -117,9 +117,9 @@ ccache --show-stats
 
 GitHub Actions 流水线定义在 [.github/workflows/quality.yml](../.github/workflows/quality.yml)，在 `main` 分支推送、Pull Request 及手动触发时运行：
 
-1. **环境与缓存恢复**：在 `ubuntu-24.04` 上安装 JDK 21、Python 3.12、`black==26.10.1`、`clang-format-19`、`ccache`、`cmake`、`g++` 及固定版本 Android SDK/NDK；通过 `setup-gradle` 复用依赖与 Gradle 任务输出缓存，并按 NDK/CMake 版本与 `app/src/main/cpp/**` 哈希恢复 200 MiB 上限的 `ccache` 目录。
+1. **环境与缓存恢复**：在 `ubuntu-24.04` 上安装 JDK 21、Python 3.12、`black==26.10.1`、`clang-format-19`、`ccache`、`cmake`、`g++` 及固定版本 Android SDK/NDK；通过 `setup-gradle` 复用依赖与 Gradle 任务输出缓存，并按 NDK/CMake 版本与 `core/native/src/main/cpp/**` 哈希恢复 200 MiB 上限的 `ccache` 目录。
 2. **质量检查与测试包构建**：以 `-Pccache -Pabis=x86_64` 执行 `qualityCheck` 与 `:app:assembleDebugAndroidTest`。
-3. **发布产物验证**：执行 `-Pccache -PsplitApks :app:assembleRelease`，完整验证 4 种 ABI 拆包与通用 APK 的 R8 混淆和原生构建。
+3. **发布产物验证**：执行 `-Pccache -Pabis=arm64-v8a,x86_64 -PsplitApks :app:assembleRelease`，完整验证 2 种 64 位 ABI 拆包与通用 APK 的 R8 混淆和原生构建。
 4. **缓存写回**：仅当 `main` 分支非 PR 构建成功且原缓存未命中时写回 `ccache`。
 
 ---

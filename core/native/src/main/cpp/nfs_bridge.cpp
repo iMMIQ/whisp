@@ -54,9 +54,12 @@ struct NfsOps {
         return nfs_pread(ctx, file, buf, static_cast<size_t>(count), pos);
     }
 
+    static void prepare_close(Ctx *ctx) { nfs_set_timeout(ctx, 1000); }
+
     static void close_file(Ctx *ctx, Fh *file) { nfs_close(ctx, file); }
 
     static void destroy_context(Ctx *ctx) {
+        nfs_set_timeout(ctx, 1000);
         nfs_umount(ctx);
         nfs_destroy_context(ctx);
     }

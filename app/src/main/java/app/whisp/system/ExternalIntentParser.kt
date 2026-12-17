@@ -3,6 +3,8 @@ package app.whisp.system
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import androidx.core.net.toUri
 import app.whisp.data.asmrWorkNumber
 import app.whisp.data.normalizedAsmrInput
 
@@ -98,4 +100,62 @@ object ExternalIntentParser {
 
     private fun formatRjCode(id: Long): String =
         if (id >= 1_000_000L) "RJ%08d".format(id) else "RJ%06d".format(id)
+
+    fun saveToBundle(action: ExternalLaunchAction?, outState: Bundle, prefix: String) {
+        if (action == null) {
+            outState.remove("$prefix:kind")
+            return
+        }
+        when (action) {
+            ExternalLaunchAction.OpenPlayer -> outState.putString("$prefix:kind", "open-player")
+            ExternalLaunchAction.OpenStorage -> outState.putString("$prefix:kind", "open-storage")
+            is ExternalLaunchAction.StartSleepTimer -> {
+                outState.putString("$prefix:kind", "sleep-timer")
+                outState.putInt("$prefix:minutes", action.minutes)
+            }
+            is ExternalLaunchAction.OpenWorkCode -> {
+                outState.putString("$prefix:kind", "work-code")
+                outState.putString("$prefix:code", action.code)
+                action.asmrId?.let { outState.putLong("$prefix:asmr-id", it) }
+            }
+            is ExternalLaunchAction.SearchQuery -> {
+                outState.putString("$prefix:kind", "search")
+                outState.putString("$prefix:query", action.query)
+            }
+            is ExternalLaunchAction.PlayExternalMedia -> {
+                outState.putString("$prefix:kind", "external-media")
+                outState.putString("$prefix:uri", action.uri.toString())
+                action.mimeType?.let { outState.putString("$prefix:mime", it) }
+            }
+        }
+    }
+
+    fun restoreFromBundle(savedState: Bundle?, prefix: String): ExternalLaunchAction? {
+        if (savedState == null) return null
+        return when (savedState.getString("$prefix:kind")) {
+            "open-player" -> ExternalLaunchAction.OpenPlayer
+            "open-storage" -> ExternalLaunchAction.OpenStorage
+            "sleep-timer" ->
+                ExternalLaunchAction.StartSleepTimer(
+                    savedState.getInt("$prefix:minutes", 30).coerceIn(1, 180),
+                )
+            "work-code" -> {
+                val code = savedState.getString("$prefix:code") ?: return null
+                val asmrId =
+                    if (savedState.containsKey("$prefix:asmr-id"))
+                        savedState.getLong("$prefix:asmr-id")
+                    else null
+                ExternalLaunchAction.OpenWorkCode(code, asmrId)
+            }
+            "search" -> {
+                val query = savedState.getString("$prefix:query") ?: return null
+                ExternalLaunchAction.SearchQuery(query)
+            }
+            "external-media" -> {
+                val uri = savedState.getString("$prefix:uri")?.toUri() ?: return null
+                ExternalLaunchAction.PlayExternalMedia(uri, savedState.getString("$prefix:mime"))
+            }
+            else -> null
+        }
+    }
 }

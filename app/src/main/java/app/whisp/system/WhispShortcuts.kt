@@ -11,6 +11,7 @@ import app.whisp.MainActivity
 import app.whisp.R
 import app.whisp.ui.shortTitle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
@@ -31,7 +32,7 @@ object WhispShortcuts {
 
     suspend fun refresh(context: Context, graph: AppGraph) {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
-        val settings = graph.settings.settings.value
+        val settings = graph.settings.settingsUpdates.first()
         val latestTitle =
             if (settings.hideArtwork || settings.appLockEnabled) null
             else
@@ -56,7 +57,9 @@ object WhispShortcuts {
                 .setIntent(
                     Intent(context, MainActivity::class.java)
                         .setAction(action)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        .addFlags(
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                        )
                         .apply(configure),
                 )
                 .build()

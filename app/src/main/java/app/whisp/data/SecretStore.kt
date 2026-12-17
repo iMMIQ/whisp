@@ -21,21 +21,18 @@ open class SecretStore {
     private val cache = lruMap<String, String>(32)
 
     @Synchronized
-    private fun key(forceReload: Boolean = false, recreate: Boolean = false): SecretKey {
-        if (!forceReload && !recreate)
+    private fun key(forceReload: Boolean = false): SecretKey {
+        if (!forceReload)
             cachedKey?.let {
                 return it
             }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        if (recreate) {
-            cachedKey = null
-            synchronized(cache) { cache.clear() }
-            runCatching { store.deleteEntry(alias) }
-        } else {
-            (store.getKey(alias, null) as? SecretKey)?.let {
-                cachedKey = it
-                return it
-            }
+        if (store.containsAlias(alias)) {
+            val existing =
+                store.getKey(alias, null) as? SecretKey
+                    ?: throw GeneralSecurityException("Keystore key temporarily unavailable")
+            cachedKey = existing
+            return existing
         }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             .apply {
@@ -57,19 +54,17 @@ open class SecretStore {
         e is GeneralSecurityException || e is ProviderException
 
     private fun withKeyRetry(
-        allowRecreate: Boolean,
         failMessage: String,
         block: (SecretKey) -> String,
     ): String {
-        val attempts =
-            if (allowRecreate) listOf(false to false, true to false, false to true)
-            else listOf(false to false, true to false)
+        val attempts = listOf(false, true)
         var lastError: Exception? = null
-        for ((reload, recreate) in attempts) {
+        for (reload in attempts) {
             try {
-                return block(key(forceReload = reload, recreate = recreate))
+                return block(key(forceReload = reload))
             } catch (e: Exception) {
                 if (!isKeystoreFailure(e)) throw e
+                cachedKey = null
                 lastError = e
             }
         }
@@ -78,7 +73,7 @@ open class SecretStore {
 
     open fun encrypt(value: String): String {
         if (value.isEmpty()) return ""
-        return withKeyRetry(allowRecreate = true, failMessage = "无法加密保存来源凭据") { secretKey ->
+        return withKeyRetry(failMessage = "无法加密保存来源凭据") { secretKey ->
             val cipher =
                 Cipher.getInstance("AES/GCM/NoPadding").apply {
                     init(Cipher.ENCRYPT_MODE, secretKey)
@@ -97,7 +92,7 @@ open class SecretStore {
                 throw SecretStoreException("来源凭据已损坏，请重新配置或登录", e)
             }
         if (bytes.size < 28) throw SecretStoreException("来源凭据已损坏，请重新配置或登录")
-        return withKeyRetry(allowRecreate = false, failMessage = "来源凭据已失效，请重新配置或登录") { secretKey ->
+        return withKeyRetry(failMessage = "来源凭据已失效，请重新配置或登录") { secretKey ->
             Cipher.getInstance("AES/GCM/NoPadding")
                 .apply {
                     init(

@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -22,6 +24,7 @@ internal class AsmrLibrarySync(
     private val merger: LibraryWorkMerger,
 ) {
     var officialMirrorCandidates: List<String> = AsmrOneClient.MIRROR_PRESETS
+    private val mirrorFailoverLock = Mutex()
 
     private fun isRetriableMirrorError(error: Throwable): Boolean {
         if (error is CancellationException) return false
@@ -39,6 +42,7 @@ internal class AsmrLibrarySync(
 
     private suspend fun <T> withMirrorFallback(
         sourceId: String,
+        allowRetry: Boolean = true,
         block: suspend (SourceEntity, AsmrOneClient) -> T,
     ): T =
         withContext(Dispatchers.IO) {
@@ -49,6 +53,7 @@ internal class AsmrLibrarySync(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!allowRetry) throw e
                 val currentUrl = source.root.toHttpUrlOrNull()
                 val normalizedCurrent = currentUrl?.let {
                     AsmrOneClient.normalizeRootUrl(it.toString()).toString()
@@ -59,21 +64,32 @@ internal class AsmrLibrarySync(
                         (AsmrOneClient.isOfficialMirrorHost(currentUrl.host) ||
                             (customTestPool && normalizedCurrent in officialMirrorCandidates))
                 if (!eligibleCluster || !isRetriableMirrorError(e)) throw e
-                val candidates = officialMirrorCandidates.filter {
-                    it.trim().trimEnd('/') != source.root.trim().trimEnd('/')
-                }
-                val fastest =
-                    AsmrOneClient.probeMirrors(sources.onlineHttp, candidates, timeoutMs = 4_000L)
-                        .firstOrNull { it.reachable } ?: throw e
-                if (customTestPool) {
-                    library.dao.source(sourceId)?.let { latest ->
-                        library.dao.putSource(latest.copy(root = fastest.root, error = null))
+                val refreshed = mirrorFailoverLock.withLock {
+                    val latest = library.dao.source(sourceId) ?: error("来源已移除")
+                    if (latest.root.trim().trimEnd('/') != source.root.trim().trimEnd('/')) {
+                        latest
+                    } else {
+                        val candidates = officialMirrorCandidates.filter {
+                            it.trim().trimEnd('/') != latest.root.trim().trimEnd('/')
+                        }
+                        val fastest =
+                            AsmrOneClient.probeMirrors(
+                                    sources.onlineHttp,
+                                    candidates,
+                                    timeoutMs = 4_000L,
+                                )
+                                .firstOrNull { it.reachable } ?: throw e
+                        if (customTestPool) {
+                            library.dao.putSource(
+                                latest.copy(root = fastest.root, error = null),
+                            )
+                        } else {
+                            library.switchAsmrMirror(sourceId, fastest.root)
+                        }
+                        messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
+                        library.dao.source(sourceId) ?: error("来源已移除")
                     }
-                } else {
-                    library.switchAsmrMirror(sourceId, fastest.root)
                 }
-                messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
-                val refreshed = library.dao.source(sourceId) ?: error("来源已移除")
                 block(refreshed, sources.asmrClient(refreshed))
             }
         }
@@ -118,7 +134,7 @@ internal class AsmrLibrarySync(
         previousRating: Int? = null,
         previousReviewText: String? = null,
     ): AsmrReviewState {
-        withMirrorFallback(sourceId) { src, client ->
+        withMirrorFallback(sourceId, allowRetry = false) { src, client ->
             client.submitReview(
                 workId = workId,
                 progress = progress,
@@ -137,18 +153,20 @@ internal class AsmrLibrarySync(
     }
 
     suspend fun deleteReview(sourceId: String, workId: Long) =
-        withMirrorFallback(sourceId) { _, client -> client.deleteReview(workId) }
+        withMirrorFallback(sourceId, allowRetry = false) { _, client ->
+            client.deleteReview(workId)
+        }
 
     suspend fun playlists(sourceId: String): List<AsmrPlaylist> =
         withMirrorFallback(sourceId) { _, client -> client.allPlaylists() }
 
     suspend fun addWorkToPlaylist(sourceId: String, playlistId: String, rjCode: String) =
-        withMirrorFallback(sourceId) { _, client ->
+        withMirrorFallback(sourceId, allowRetry = false) { _, client ->
             client.addWorksToRemotePlaylist(playlistId, listOf(rjCode))
         }
 
     suspend fun removeWorkFromPlaylist(sourceId: String, playlistId: String, workId: Long) =
-        withMirrorFallback(sourceId) { _, client ->
+        withMirrorFallback(sourceId, allowRetry = false) { _, client ->
             client.removeWorksFromRemotePlaylist(playlistId, listOf(workId))
         }
 
@@ -162,18 +180,23 @@ internal class AsmrLibrarySync(
                 withMirrorFallback(sourceId) { _, client ->
                     client.work(id).also { require(it.id == id) { "作品编号不匹配" } }
                 }
+            val previousDetails = library.readDlsiteDetails(catalog.workId)
             val official =
-                metadataClient
-                    .work(catalog.rj)
-                    .withPrevious(library.readDlsiteDetails(catalog.workId))
-            val work = official.applyTo(catalog)
+                try {
+                    metadataClient.work(catalog.rj).withPrevious(previousDetails)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            val work = official?.applyTo(catalog) ?: catalog
             val indexed = withMirrorFallback(sourceId) { _, client -> client.index(work, sourceId) }
             AsmrPreview(
                 sourceId = sourceId,
                 catalogArtist = catalog.artist,
                 work = work,
                 indexed = indexed,
-                metadata = official.details,
+                metadata = official?.details ?: previousDetails,
             )
         }
 

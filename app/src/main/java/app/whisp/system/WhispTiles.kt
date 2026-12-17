@@ -7,14 +7,32 @@ import android.service.quicksettings.TileService
 import app.whisp.AppGraph
 import app.whisp.WhispApp
 import app.whisp.playback.SleepTimer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 abstract class WhispTileService : TileService() {
     protected val graph: AppGraph
         get() = (application as WhispApp).graph
 
+    private var stateJob: Job? = null
+
     override fun onStartListening() {
         super.onStartListening()
         syncTile()
+        stateJob?.cancel()
+        stateJob = graph.mainScope.launch { graph.playback.state.collect { syncTile() } }
+    }
+
+    override fun onStopListening() {
+        stateJob?.cancel()
+        stateJob = null
+        super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        stateJob?.cancel()
+        stateJob = null
+        super.onDestroy()
     }
 
     protected abstract fun syncTile()
@@ -53,9 +71,8 @@ class WhispSleepTimerTileService : WhispTileService() {
 class WhispResumeTileService : WhispTileService() {
     override fun onClick() {
         super.onClick()
-        val wasPlaying = graph.playback.state.value.playWhenReady
         graph.playback.togglePlayFromSystem()
-        updateUi(!wasPlaying)
+        syncTile()
     }
 
     override fun syncTile() = updateUi(graph.playback.state.value.playWhenReady)

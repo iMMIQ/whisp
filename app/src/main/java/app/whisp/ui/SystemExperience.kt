@@ -23,6 +23,10 @@ internal val LocalTouchFeedback = staticCompositionLocalOf { true }
 
 internal val LocalVideoBoundsReporter = staticCompositionLocalOf<(Rect?) -> Unit> { {} }
 
+internal val LocalPipMode = staticCompositionLocalOf { false }
+
+internal val LocalAppLocked = staticCompositionLocalOf { false }
+
 internal fun systemPrefersReducedMotion(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(
         context.contentResolver,

@@ -163,8 +163,8 @@ internal fun PlaylistDetailSheet(
     val rawItems by
         remember(playlist.id) { graph.library.observePlaylistItems(playlist.id) }
             .collectAsStateWithLifecycle(initialValue = emptyList())
-    val resolved by
-        produceState(emptyList<ResolvedPlaylistItem>(), rawItems) {
+    val resolvedState by
+        produceState<List<ResolvedPlaylistItem>?>(null, rawItems) {
             value =
                 if (rawItems.isEmpty()) emptyList()
                 else
@@ -184,6 +184,7 @@ internal fun PlaylistDetailSheet(
                         }
                     }
         }
+    val resolved = resolvedState.orEmpty()
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
     var renaming by remember { mutableStateOf(false) }
@@ -304,7 +305,14 @@ internal fun PlaylistDetailSheet(
                 }
             }
         }
-        if (resolved.isEmpty()) {
+        if (resolvedState == null && rawItems.isNotEmpty()) {
+            Box(
+                Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(Modifier.size(22.dp), color = Rose, strokeWidth = 2.dp)
+            }
+        } else if (resolved.isEmpty()) {
             Text(
                 "歌单为空，可在作品曲目或书签中选择「加入歌单」",
                 style = MaterialTheme.typography.bodyMedium,

@@ -45,7 +45,7 @@ struct SmbOps {
 
     static int open_file(Ctx *ctx, const char *path, Fh **out) {
         *out = smb2_open(ctx, path, O_RDONLY);
-        return *out ? 0 : -ENOENT;
+        return *out ? 0 : -EIO;
     }
 
     static int stat_file(Ctx *ctx, Fh *file, bool *is_regular, uint64_t *size) {
@@ -70,9 +70,12 @@ struct SmbOps {
         return smb2_pread(ctx, file, buf, count, pos);
     }
 
+    static void prepare_close(Ctx *ctx) { smb2_set_timeout(ctx, 1); }
+
     static void close_file(Ctx *ctx, Fh *file) { smb2_close(ctx, file); }
 
     static void destroy_context(Ctx *ctx) {
+        smb2_set_timeout(ctx, 1);
         smb2_disconnect_share(ctx);
         smb2_destroy_context(ctx);
     }

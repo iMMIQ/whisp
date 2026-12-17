@@ -147,10 +147,10 @@ python3 tools/check-public-content.py # 单独执行公开仓库敏感信息扫�
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [架构与设计](docs/ARCHITECTURE.md) | 模块分层、`AppGraph` 依赖图、Room v6 数据模型、音频/播放引擎与来源协议实现细节 |
+| [架构与设计](docs/ARCHITECTURE.md) | 模块分层、`AppGraph` 依赖图、Room v3 数据模型、音频/播放引擎与来源协议实现细节 |
 | [工程质量与构建](docs/QUALITY.md) | 代码格式规范、`qualityCheck` 门禁、缓存与构建加速、公开内容检查及 CI 配置 |
 | [测试指南](docs/TESTING.md) | 单元测试、主机 JNI ASan/UBSan 测试、合成样本生成、隔离设备测试（`smoke`）与真实 NAS 合同测试 |
-| [原生依赖（libnfs）](docs/NATIVE.md) | `libnfs 8.0.0` 固定源码与校验、JNI 桥接架构、离线重建步骤与 LGPL/BSD 许可说明 |
+| [原生依赖（libnfs / libsmb2 / NEON DSP）](docs/NATIVE.md) | `libnfs 8.0.0`、`libsmb2 7.0.0` 固定源码与校验、JNI 桥接架构、离线重建步骤与 LGPL/BSD 许可说明 |
 | [版本发布指南](docs/RELEASING.md) | RC / 正式版命名与版本号规则、本地签名配置、发布构建、配套源码打包与审批流程 |
 
 ---

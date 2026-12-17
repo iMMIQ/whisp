@@ -163,9 +163,15 @@ class PlaybackService : MediaLibraryService() {
         refreshSystemSurfaces()
     }
 
+    private var surfaceRefreshJob: kotlinx.coroutines.Job? = null
+
     private fun refreshSystemSurfaces() {
-        WhispWidgetProvider.requestUpdate(this)
-        graph.scope.launch { WhispShortcuts.refresh(this@PlaybackService, graph) }
+        surfaceRefreshJob?.cancel()
+        surfaceRefreshJob = scope.launch {
+            kotlinx.coroutines.delay(250L)
+            WhispWidgetProvider.requestUpdate(this@PlaybackService)
+            graph.scope.launch { WhispShortcuts.refresh(this@PlaybackService, graph) }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =

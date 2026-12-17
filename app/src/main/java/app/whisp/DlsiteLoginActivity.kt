@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.whisp.data.DlsiteLoginRequired
 import app.whisp.data.DlsiteSession
@@ -41,6 +42,7 @@ class DlsiteLoginActivity : ComponentActivity() {
     }
 
     private var browser: WebView? = null
+    private var canGoBack by mutableStateOf(false)
     private var checking by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
     private var socialLogin by mutableStateOf(false)
@@ -99,8 +101,13 @@ class DlsiteLoginActivity : ComponentActivity() {
         val restoredBrowser = savedInstanceState?.getBundle(BROWSER_STATE)
         if (savedInstanceState?.getBoolean(SESSION_READY) == true) ready = true
         else clearWebSession { if (!isFinishing && !isDestroyed) ready = true }
+        val graph = (application as WhispApp).graph
         setContent {
-            WhispTheme {
+            val userSettings by graph.settings.settings.collectAsStateWithLifecycle()
+            WhispTheme(
+                reduceMotion = userSettings.reduceMotion,
+                amoledBlack = userSettings.amoledBlack,
+            ) {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
@@ -220,12 +227,27 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                     return true
                                                 }
 
+                                                override fun doUpdateVisitedHistory(
+                                                    view: WebView,
+                                                    url: String?,
+                                                    isReload: Boolean,
+                                                ) {
+                                                    canGoBack = view.canGoBack()
+                                                }
+
                                                 override fun onPageFinished(
                                                     view: WebView,
                                                     url: String,
                                                 ) {
-                                                    if (url.toUri().host == "play.dlsite.com")
+                                                    canGoBack = view.canGoBack()
+                                                    val parsed = url.toUri()
+                                                    val path = parsed.path.orEmpty()
+                                                    if (
+                                                        parsed.host == "play.dlsite.com" &&
+                                                            !path.startsWith("/login")
+                                                    ) {
                                                         verify()
+                                                    }
                                                 }
                                             }
                                         if (
@@ -246,7 +268,7 @@ class DlsiteLoginActivity : ComponentActivity() {
                             )
                     }
                 }
-                BackHandler { if (browser?.canGoBack() == true) browser?.goBack() else finish() }
+                BackHandler(enabled = canGoBack) { browser?.goBack() }
                 if (socialLogin)
                     AlertDialog(
                         onDismissRequest = { socialLogin = false },

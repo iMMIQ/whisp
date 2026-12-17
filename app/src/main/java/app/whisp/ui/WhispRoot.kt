@@ -31,7 +31,8 @@ import app.whisp.R
 import app.whisp.data.*
 import app.whisp.system.ExternalLaunchAction
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -44,6 +45,7 @@ fun WhispRoot(
     launchCounter: Int = 0,
     launchAction: ExternalLaunchAction? = null,
     inPipMode: Boolean = false,
+    appLocked: Boolean = false,
     requestNotifications: () -> Unit = {},
     onVideoBoundsChanged: (Rect?) -> Unit = {},
     onLaunchActionConsumed: (Int) -> Unit = {},
@@ -55,32 +57,15 @@ fun WhispRoot(
     WhispTheme(reduceMotion = effectiveReduceMotion, amoledBlack = settings.amoledBlack) {
         val bg = MaterialTheme.colorScheme.background
         val sources by graph.library.sourceList.collectAsStateWithLifecycle()
-        val state by graph.playback.state.collectAsStateWithLifecycle()
         val cacheEpoch by graph.images.cacheEpoch.collectAsStateWithLifecycle()
         val activeSession by rememberActivePlaybackSession(graph)
         val audioOnly by graph.playback.audioOnly.collectAsStateWithLifecycle()
+        val hasVideo by
+            remember(graph) { graph.playback.state.map { it.hasVideo }.distinctUntilChanged() }
+                .collectAsStateWithLifecycle(initialValue = false)
         val current = activeSession?.first
         val currentTrack = activeSession?.second
-        val currentWorkProgress by
-            remember(current?.work?.id) {
-                    current?.work?.id?.let { graph.library.observeProgress(it) } ?: flowOf(null)
-                }
-                .collectAsStateWithLifecycle(initialValue = null)
-        val miniFallbackPosition =
-            remember(currentWorkProgress, currentTrack?.id) {
-                currentWorkProgress?.takeIf { it.trackId == currentTrack?.id }?.positionMs ?: 0L
-            }
-
-        if (inPipMode && currentTrack != null && state.hasVideo && !audioOnly) {
-            VideoOutput(
-                playback = graph.playback,
-                trackId = currentTrack.id,
-                active = state.trackId == currentTrack.id,
-                playing = state.playing,
-                modifier = Modifier.fillMaxSize(),
-            )
-            return@WhispTheme
-        }
+        val pipVideoActive = inPipMode && currentTrack != null && hasVideo && !audioOnly
 
         val navigator = rememberWhispNavigator()
         val route = navigator.route
@@ -100,7 +85,6 @@ fun WhispRoot(
             graph = graph,
             navigator = navigator,
             sources = sources,
-            state = state,
             current = current,
             isPlayerRoute = isPlayerRoute,
             playerRequest = playerRequest,
@@ -126,424 +110,504 @@ fun WhispRoot(
                 LocalImageCacheEpoch provides cacheEpoch,
                 LocalSnackbarHost provides snackbar,
                 LocalVideoBoundsReporter provides onVideoBoundsChanged,
+                LocalPipMode provides pipVideoActive,
+                LocalAppLocked provides appLocked,
             ) {
-                Row(Modifier.fillMaxSize().background(bg)) {
-                    if (useNavRail) {
-                        WhispNavRail(
-                            activeTabIndex = navigator.activeTabIndex,
-                            onSelect = navigator::selectTab,
-                        )
-                    }
-                    Scaffold(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        containerColor = bg,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        snackbarHost = {
-                            SnackbarHost(
-                                hostState = snackbar,
-                                modifier =
-                                    if (!showAnyBottom) Modifier.navigationBarsPadding()
-                                    else Modifier,
-                            ) { data ->
-                                Snackbar(
-                                    snackbarData = data,
-                                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                                    actionColor = MaterialTheme.colorScheme.inversePrimary,
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                            }
-                        },
-                        bottomBar = {
-                            WhispFadeVisibility(
-                                visible = showAnyBottom,
-                                enterMs = 200,
-                                exitMs = 160,
-                                reducedMs = 100,
-                            ) {
-                                CompositionLocalProvider(LocalArtworkVisibility provides this) {
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .background(bg)
-                                            .navigationBarsPadding(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
+                Box(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxSize().background(bg)) {
+                        if (useNavRail) {
+                            WhispNavRail(
+                                activeTabIndex = navigator.activeTabIndex,
+                                onSelect = navigator::selectTab,
+                            )
+                        }
+                        Scaffold(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            containerColor = bg,
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            snackbarHost = {
+                                SnackbarHost(
+                                    hostState = snackbar,
+                                    modifier =
+                                        if (!showAnyBottom) Modifier.navigationBarsPadding()
+                                        else Modifier,
+                                ) { data ->
+                                    Snackbar(
+                                        snackbarData = data,
+                                        containerColor = MaterialTheme.colorScheme.inverseSurface,
+                                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                                        actionColor = MaterialTheme.colorScheme.inversePrimary,
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                }
+                            },
+                            bottomBar = {
+                                WhispFadeVisibility(
+                                    visible = showAnyBottom,
+                                    enterMs = 200,
+                                    exitMs = 160,
+                                    reducedMs = 100,
+                                ) {
+                                    CompositionLocalProvider(LocalArtworkVisibility provides this) {
+                                        Column(
+                                            Modifier.fillMaxWidth()
+                                                .background(bg)
+                                                .navigationBarsPadding(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            if (current != null && currentTrack != null) {
+                                                MiniPlayerSlot(
+                                                    graph = graph,
+                                                    detail = current,
+                                                    track = currentTrack,
+                                                    shareCover = miniTransition,
+                                                    onClick = { navigator.push(WhispRoute.Player) },
+                                                )
+                                            }
+                                            AnimatedVisibility(
+                                                visible = showBottomNavBar,
+                                                enter =
+                                                    fadeIn(
+                                                        tween(
+                                                            if (effectiveReduceMotion) 0 else 160,
+                                                        ),
+                                                    ) + expandVertically(),
+                                                exit =
+                                                    fadeOut(
+                                                        tween(
+                                                            if (effectiveReduceMotion) 0 else 120,
+                                                        ),
+                                                    ) + shrinkVertically(),
+                                            ) {
+                                                Column(
+                                                    Modifier.fillMaxWidth(),
+                                                    horizontalAlignment =
+                                                        Alignment.CenterHorizontally,
+                                                ) {
+                                                    HorizontalDivider(
+                                                        thickness = 0.5.dp,
+                                                        color =
+                                                            MaterialTheme.colorScheme
+                                                                .outlineVariant,
+                                                    )
+                                                    WhispBottomNav(
+                                                        activeTabIndex = navigator.activeTabIndex,
+                                                        onSelect = navigator::selectTab,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        ) { padding ->
+                            val navEntryProvider =
+                                entryProvider<NavKey> {
+                                    @Composable
+                                    fun RouteFrame(
+                                        destination: WhispRoute,
+                                        content: @Composable () -> Unit,
                                     ) {
-                                        if (current != null && currentTrack != null) {
-                                            MiniPlayer(
+                                        var bottom by remember {
+                                            mutableStateOf(padding.calculateBottomPadding())
+                                        }
+                                        if (
+                                            destination == route &&
+                                                destination !is WhispRoute.Player &&
+                                                !shared.isTransitionActive
+                                        ) {
+                                            SideEffect { bottom = padding.calculateBottomPadding() }
+                                        }
+                                        CompositionLocalProvider(
+                                            LocalArtworkVisibility provides
+                                                LocalNavAnimatedContentScope.current,
+                                            LocalShareArtwork provides
+                                                (!miniTransition ||
+                                                    destination is WhispRoute.Player),
+                                        ) {
+                                            val bottomModifier =
+                                                when {
+                                                    destination is WhispRoute.Player -> Modifier
+                                                    bottom > 0.dp ->
+                                                        Modifier.padding(bottom = bottom)
+                                                    else -> Modifier.navigationBarsPadding()
+                                                }
+                                            Box(
+                                                Modifier.fillMaxSize()
+                                                    .background(bg)
+                                                    .then(bottomModifier),
+                                            ) {
+                                                content()
+                                            }
+                                        }
+                                    }
+                                    val asmrSource = sources.firstOrNull {
+                                        it.kindType == SourceKind.ASMRONE
+                                    }
+                                    val openFacetFilter: ((AsmrFacet) -> Unit)? =
+                                        asmrSource?.let { source ->
+                                            { facet: AsmrFacet ->
+                                                navigator.push(
+                                                    WhispRoute.AsmrOne(
+                                                        source.id,
+                                                        facet.kind,
+                                                        facet.name,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    @Composable
+                                    fun DetailFrame(
+                                        destination: WhispRoute,
+                                        target: WorkDetailTarget,
+                                        openWork: ((String) -> Unit)? = null,
+                                    ) {
+                                        RouteFrame(destination) {
+                                            WorkDetailScreen(
+                                                graph = graph,
+                                                target = target,
+                                                back = { navigator.pop(destination) },
+                                                player = {
+                                                    navigator.push(WhispRoute.Player, destination)
+                                                },
+                                                filter = openFacetFilter,
+                                                openWork = openWork,
+                                            )
+                                        }
+                                    }
+                                    entry<WhispRoute.Library> { destination ->
+                                        RouteFrame(destination) {
+                                            LibraryPage(
+                                                graph = graph,
+                                                activeMiniWorkId = current?.work?.id,
+                                                reselectTick = navigator.tabReselects[0],
+                                                open = {
+                                                    navigator.push(
+                                                        WhispRoute.Detail(it),
+                                                        destination,
+                                                    )
+                                                },
+                                                resumePlay = { workId ->
+                                                    scope.launch {
+                                                        val details =
+                                                            withContext(Dispatchers.IO) {
+                                                                graph.library.workDetails(workId)
+                                                            }
+                                                        if (details != null) {
+                                                            graph.playback.playWork(details)
+                                                            navigator.push(
+                                                                WhispRoute.Player,
+                                                                destination,
+                                                            )
+                                                        } else {
+                                                            navigator.push(
+                                                                WhispRoute.Detail(workId),
+                                                                destination,
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                sources = { navigator.activeTabIndex = 1 },
+                                                openPlayer = {
+                                                    navigator.push(WhispRoute.Player, destination)
+                                                },
+                                            )
+                                        }
+                                    }
+                                    entry<WhispRoute.Detail> { destination ->
+                                        DetailFrame(
+                                            destination,
+                                            WorkDetailTarget.Library(destination.workId),
+                                        ) {
+                                            navigator.push(WhispRoute.Detail(it), destination)
+                                        }
+                                    }
+                                    entry<WhispRoute.Player> { destination ->
+                                        RouteFrame(destination) {
+                                            PlayerPage(
                                                 detail = current,
                                                 track = currentTrack,
-                                                state = state,
-                                                fallbackPosition = miniFallbackPosition,
-                                                playback = graph.playback,
-                                                onToggle = graph.playback::togglePlay,
-                                                shareCover = miniTransition,
-                                                onClick = { navigator.push(WhispRoute.Player) },
+                                                graph = graph,
+                                                back = { navigator.pop(destination) },
+                                                openDetail = navigator::openDetailFromPlayer,
                                             )
                                         }
-                                        AnimatedVisibility(
-                                            visible = showBottomNavBar,
-                                            enter =
-                                                fadeIn(
-                                                    tween(if (settings.reduceMotion) 0 else 160),
-                                                ) + expandVertically(),
-                                            exit =
-                                                fadeOut(
-                                                    tween(if (settings.reduceMotion) 0 else 120),
-                                                ) + shrinkVertically(),
-                                        ) {
-                                            Column(
-                                                Modifier.fillMaxWidth(),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                            ) {
-                                                HorizontalDivider(
-                                                    thickness = 0.5.dp,
-                                                    color =
-                                                        MaterialTheme.colorScheme.outlineVariant,
+                                    }
+                                    entry<WhispRoute.Sources> { destination ->
+                                        RouteFrame(destination) {
+                                            SourcesPage(
+                                                graph = graph,
+                                                reselectTick = navigator.tabReselects[1],
+                                                online = {
+                                                    navigator.push(
+                                                        WhispRoute.AsmrOne(it),
+                                                        destination,
+                                                    )
+                                                },
+                                                dlsite = {
+                                                    navigator.push(
+                                                        WhispRoute.Dlsite(it),
+                                                        destination,
+                                                    )
+                                                },
+                                                storage = {
+                                                    navigator.push(WhispRoute.Storage, destination)
+                                                },
+                                                openWork = {
+                                                    navigator.push(
+                                                        WhispRoute.Detail(it),
+                                                        destination,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                    entry<WhispRoute.Settings> { destination ->
+                                        RouteFrame(destination) {
+                                            SettingsPage(
+                                                graph = graph,
+                                                openStorage = {
+                                                    navigator.push(WhispRoute.Storage, destination)
+                                                },
+                                                reselectTick = navigator.tabReselects[2],
+                                            )
+                                        }
+                                    }
+                                    entry<WhispRoute.Dlsite> { destination ->
+                                        RouteFrame(destination) {
+                                            DlsiteLibraryPage(
+                                                graph = graph,
+                                                sourceId = destination.sourceId,
+                                                back = { navigator.pop(destination) },
+                                                openOwned = { workno ->
+                                                    navigator.push(
+                                                        WhispRoute.DlsiteWork(
+                                                            destination.sourceId,
+                                                            workno,
+                                                        ),
+                                                        destination,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                    entry<WhispRoute.DlsiteWork> { destination ->
+                                        DetailFrame(
+                                            destination,
+                                            WorkDetailTarget.DlsiteOwned(
+                                                destination.sourceId,
+                                                destination.workno,
+                                            ),
+                                        )
+                                    }
+                                    entry<WhispRoute.AsmrOne> { destination ->
+                                        RouteFrame(destination) {
+                                            val initialFacet =
+                                                if (
+                                                    destination.facetKind != null &&
+                                                        destination.facetName != null
                                                 )
-                                                WhispBottomNav(
-                                                    activeTabIndex = navigator.activeTabIndex,
-                                                    onSelect = navigator::selectTab,
-                                                )
+                                                    AsmrFacet(
+                                                        destination.facetKind,
+                                                        destination.facetName,
+                                                    )
+                                                else null
+                                            val scopeKey = initialFacet?.let {
+                                                "${destination.sourceId}|${it.kind}|${it.name}"
                                             }
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                    ) { padding ->
-                        val navEntryProvider =
-                            entryProvider<NavKey> {
-                                @Composable
-                                fun RouteFrame(
-                                    destination: WhispRoute,
-                                    content: @Composable () -> Unit,
-                                ) {
-                                    var bottom by remember {
-                                        mutableStateOf(padding.calculateBottomPadding())
-                                    }
-                                    if (
-                                        destination == route &&
-                                            destination !is WhispRoute.Player &&
-                                            !shared.isTransitionActive
-                                    ) {
-                                        SideEffect { bottom = padding.calculateBottomPadding() }
-                                    }
-                                    CompositionLocalProvider(
-                                        LocalArtworkVisibility provides
-                                            LocalNavAnimatedContentScope.current,
-                                        LocalShareArtwork provides
-                                            (!miniTransition || destination is WhispRoute.Player),
-                                    ) {
-                                        val bottomModifier =
-                                            when {
-                                                destination is WhispRoute.Player -> Modifier
-                                                bottom > 0.dp -> Modifier.padding(bottom = bottom)
-                                                else -> Modifier.navigationBarsPadding()
-                                            }
-                                        Box(
-                                            Modifier.fillMaxSize()
-                                                .background(bg)
-                                                .then(bottomModifier),
-                                        ) {
-                                            content()
-                                        }
-                                    }
-                                }
-                                val asmrSource = sources.firstOrNull {
-                                    it.kindType == SourceKind.ASMRONE
-                                }
-                                val openFacetFilter: ((AsmrFacet) -> Unit)? =
-                                    asmrSource?.let { source ->
-                                        { facet: AsmrFacet ->
-                                            navigator.push(
-                                                WhispRoute.AsmrOne(
-                                                    source.id,
-                                                    facet.kind,
-                                                    facet.name,
-                                                ),
+                                            AsmrOnePage(
+                                                graph = graph,
+                                                sourceId = destination.sourceId,
+                                                initialFacet = initialFacet,
+                                                catalogScopeKey = scopeKey,
+                                                back = { navigator.pop(destination) },
+                                                open = { work ->
+                                                    navigator.push(
+                                                        WhispRoute.AsmrPreview(
+                                                            destination.sourceId,
+                                                            work.id,
+                                                        ),
+                                                        destination,
+                                                    )
+                                                },
                                             )
                                         }
                                     }
-                                @Composable
-                                fun DetailFrame(
-                                    destination: WhispRoute,
-                                    target: WorkDetailTarget,
-                                    openWork: ((String) -> Unit)? = null,
-                                ) {
-                                    RouteFrame(destination) {
-                                        WorkDetailScreen(
-                                            graph = graph,
-                                            target = target,
-                                            back = { navigator.pop(destination) },
-                                            player = {
-                                                navigator.push(WhispRoute.Player, destination)
-                                            },
-                                            filter = openFacetFilter,
-                                            openWork = openWork,
+                                    entry<WhispRoute.AsmrPreview> { destination ->
+                                        DetailFrame(
+                                            destination,
+                                            WorkDetailTarget.AsmrPreview(
+                                                destination.sourceId,
+                                                destination.workId,
+                                            ),
                                         )
                                     }
-                                }
-                                entry<WhispRoute.Library> { destination ->
-                                    RouteFrame(destination) {
-                                        LibraryPage(
-                                            graph = graph,
-                                            activeMiniWorkId = current?.work?.id,
-                                            reselectTick = navigator.tabReselects[0],
-                                            open = {
-                                                navigator.push(WhispRoute.Detail(it), destination)
-                                            },
-                                            resumePlay = { workId ->
-                                                scope.launch {
-                                                    val details =
-                                                        withContext(Dispatchers.IO) {
-                                                            graph.library.workDetails(workId)
-                                                        }
-                                                    if (details != null) {
-                                                        graph.playback.playWork(details)
-                                                        navigator.push(
-                                                            WhispRoute.Player,
-                                                            destination,
+                                    entry<WhispRoute.Storage> { destination ->
+                                        RouteFrame(destination) {
+                                            StoragePage(
+                                                graph = graph,
+                                                backLabel =
+                                                    if (navigator.activeTabIndex == 2)
+                                                        stringResource(
+                                                            R.string.action_back_settings,
                                                         )
-                                                    } else {
-                                                        navigator.push(
-                                                            WhispRoute.Detail(workId),
-                                                            destination,
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            sources = { navigator.activeTabIndex = 1 },
-                                            openPlayer = {
-                                                navigator.push(WhispRoute.Player, destination)
-                                            },
-                                        )
-                                    }
-                                }
-                                entry<WhispRoute.Detail> { destination ->
-                                    DetailFrame(
-                                        destination,
-                                        WorkDetailTarget.Library(destination.workId),
-                                    ) {
-                                        navigator.push(WhispRoute.Detail(it), destination)
-                                    }
-                                }
-                                entry<WhispRoute.Player> { destination ->
-                                    RouteFrame(destination) {
-                                        PlayerPage(
-                                            detail = current,
-                                            track = currentTrack,
-                                            graph = graph,
-                                            back = { navigator.pop(destination) },
-                                            openDetail = navigator::openDetailFromPlayer,
-                                        )
-                                    }
-                                }
-                                entry<WhispRoute.Sources> { destination ->
-                                    RouteFrame(destination) {
-                                        SourcesPage(
-                                            graph = graph,
-                                            reselectTick = navigator.tabReselects[1],
-                                            online = {
-                                                navigator.push(WhispRoute.AsmrOne(it), destination)
-                                            },
-                                            dlsite = {
-                                                navigator.push(WhispRoute.Dlsite(it), destination)
-                                            },
-                                            storage = {
-                                                navigator.push(WhispRoute.Storage, destination)
-                                            },
-                                            openWork = {
-                                                navigator.push(WhispRoute.Detail(it), destination)
-                                            },
-                                        )
-                                    }
-                                }
-                                entry<WhispRoute.Settings> { destination ->
-                                    RouteFrame(destination) {
-                                        SettingsPage(
-                                            graph = graph,
-                                            openStorage = {
-                                                navigator.push(WhispRoute.Storage, destination)
-                                            },
-                                            reselectTick = navigator.tabReselects[2],
-                                        )
-                                    }
-                                }
-                                entry<WhispRoute.Dlsite> { destination ->
-                                    RouteFrame(destination) {
-                                        DlsiteLibraryPage(
-                                            graph = graph,
-                                            sourceId = destination.sourceId,
-                                            back = { navigator.pop(destination) },
-                                            openOwned = { workno ->
-                                                navigator.push(
-                                                    WhispRoute.DlsiteWork(
-                                                        destination.sourceId,
-                                                        workno,
-                                                    ),
-                                                    destination,
-                                                )
-                                            },
-                                        )
-                                    }
-                                }
-                                entry<WhispRoute.DlsiteWork> { destination ->
-                                    DetailFrame(
-                                        destination,
-                                        WorkDetailTarget.DlsiteOwned(
-                                            destination.sourceId,
-                                            destination.workno,
-                                        ),
-                                    )
-                                }
-                                entry<WhispRoute.AsmrOne> { destination ->
-                                    RouteFrame(destination) {
-                                        val initialFacet =
-                                            if (
-                                                destination.facetKind != null &&
-                                                    destination.facetName != null
+                                                    else
+                                                        stringResource(
+                                                            R.string.action_back_sources,
+                                                        ),
+                                                back = { navigator.pop(destination) },
                                             )
-                                                AsmrFacet(
-                                                    destination.facetKind,
-                                                    destination.facetName,
-                                                )
-                                            else null
-                                        val scopeKey = initialFacet?.let {
-                                            "${destination.sourceId}|${it.kind}|${it.name}"
                                         }
-                                        AsmrOnePage(
-                                            graph = graph,
-                                            sourceId = destination.sourceId,
-                                            initialFacet = initialFacet,
-                                            catalogScopeKey = scopeKey,
-                                            back = { navigator.pop(destination) },
-                                            open = { work ->
-                                                navigator.push(
-                                                    WhispRoute.AsmrPreview(
-                                                        destination.sourceId,
-                                                        work.id,
-                                                    ),
-                                                    destination,
-                                                )
-                                            },
-                                        )
                                     }
                                 }
-                                entry<WhispRoute.AsmrPreview> { destination ->
-                                    DetailFrame(
-                                        destination,
-                                        WorkDetailTarget.AsmrPreview(
-                                            destination.sourceId,
-                                            destination.workId,
-                                        ),
-                                    )
-                                }
-                                entry<WhispRoute.Storage> { destination ->
-                                    RouteFrame(destination) {
-                                        StoragePage(
-                                            graph = graph,
-                                            backLabel =
-                                                if (navigator.activeTabIndex == 2)
-                                                    stringResource(R.string.action_back_settings)
-                                                else stringResource(R.string.action_back_sources),
-                                            back = { navigator.pop(destination) },
-                                        )
-                                    }
-                                }
-                            }
-                        // Keep one SaveableStateHolder decorator per top-level tab stack so
-                        // switching tabs preserves each tab's rememberSaveable scroll/filter/query
-                        // state.
-                        val activeEntries =
-                            navigator.tabStacks
-                                .map { tabStack ->
-                                    rememberDecoratedNavEntries(
-                                        backStack = tabStack,
-                                        entryDecorators =
-                                            listOf(rememberSaveableStateHolderNavEntryDecorator()),
-                                        entryProvider = navEntryProvider,
-                                    )
-                                }[navigator.activeTabIndex]
-                        val reducedFade = fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                        NavDisplay(
-                            entries = activeEntries,
-                            onBack = navigator::popBack,
-                            modifier = Modifier.fillMaxSize(),
-                            transitionSpec = {
-                                when {
-                                    settings.reduceMotion -> reducedFade
-                                    targetState.key is WhispRoute.Player ->
-                                        (fadeIn(tween(240)) +
-                                            slideInVertically(
-                                                spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow,
+                            // Keep one SaveableStateHolder decorator per top-level tab stack so
+                            // switching tabs preserves each tab's rememberSaveable
+                            // scroll/filter/query
+                            // state.
+                            val activeEntries =
+                                navigator.tabStacks
+                                    .map { tabStack ->
+                                        rememberDecoratedNavEntries(
+                                            backStack = tabStack,
+                                            entryDecorators =
+                                                listOf(
+                                                    rememberSaveableStateHolderNavEntryDecorator(),
                                                 ),
-                                            ) {
-                                                it / 12
-                                            }) togetherWith fadeOut(tween(160))
-                                    else -> fadeIn(tween(220)) togetherWith fadeOut(tween(150))
-                                }
-                            },
-                            popTransitionSpec = {
-                                when {
-                                    settings.reduceMotion -> reducedFade
-                                    initialState.key is WhispRoute.Player ->
-                                        fadeIn(tween(180, delayMillis = 40)) togetherWith
-                                            (fadeOut(tween(140)) +
-                                                slideOutVertically(
+                                            entryProvider = navEntryProvider,
+                                        )
+                                    }[navigator.activeTabIndex]
+                            val reducedFade = fadeIn(tween(100)) togetherWith fadeOut(tween(100))
+                            NavDisplay(
+                                entries = activeEntries,
+                                onBack = navigator::popBack,
+                                modifier = Modifier.fillMaxSize(),
+                                transitionSpec = {
+                                    when {
+                                        effectiveReduceMotion -> reducedFade
+                                        targetState.key is WhispRoute.Player ->
+                                            (fadeIn(tween(240)) +
+                                                slideInVertically(
                                                     spring(
                                                         dampingRatio = Spring.DampingRatioNoBouncy,
-                                                        stiffness = Spring.StiffnessMedium,
+                                                        stiffness = Spring.StiffnessMediumLow,
                                                     ),
                                                 ) {
-                                                    it / 10
-                                                })
-                                    else ->
-                                        fadeIn(tween(180, delayMillis = 60)) togetherWith
-                                            fadeOut(tween(100))
-                                }
-                            },
-                            predictivePopTransitionSpec = { edge ->
-                                when {
-                                    settings.reduceMotion -> reducedFade
-                                    initialState.key is WhispRoute.Player ->
-                                        // Match the bottom-sheet vertical spatial metaphor for
-                                        // Player.
-                                        (fadeIn(tween(240), initialAlpha = .72f) +
-                                            scaleIn(tween(240), initialScale = .98f)) togetherWith
-                                            (slideOutVertically(tween(240)) { it / 5 } +
-                                                scaleOut(
-                                                    tween(240),
-                                                    targetScale = .94f,
-                                                    transformOrigin = TransformOrigin(0.5f, 1f),
-                                                ) +
-                                                fadeOut(tween(180)))
-                                    else -> {
-                                        val direction =
-                                            if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
-                                        (fadeIn(tween(260), initialAlpha = .72f) +
-                                            scaleIn(tween(260), initialScale = .99f)) togetherWith
-                                            (slideOutHorizontally(tween(260)) {
-                                                direction * it / 6
-                                            } +
-                                                scaleOut(
-                                                    tween(260),
-                                                    targetScale = .94f,
-                                                    transformOrigin =
-                                                        TransformOrigin(
-                                                            if (direction > 0) 0f else 1f,
-                                                            .5f,
-                                                        ),
-                                                ) +
-                                                fadeOut(tween(180)))
+                                                    it / 12
+                                                }) togetherWith fadeOut(tween(160))
+                                        else -> fadeIn(tween(220)) togetherWith fadeOut(tween(150))
                                     }
-                                }
-                            },
-                        )
+                                },
+                                popTransitionSpec = {
+                                    when {
+                                        effectiveReduceMotion -> reducedFade
+                                        initialState.key is WhispRoute.Player ->
+                                            fadeIn(tween(180, delayMillis = 40)) togetherWith
+                                                (fadeOut(tween(140)) +
+                                                    slideOutVertically(
+                                                        spring(
+                                                            dampingRatio =
+                                                                Spring.DampingRatioNoBouncy,
+                                                            stiffness = Spring.StiffnessMedium,
+                                                        ),
+                                                    ) {
+                                                        it / 10
+                                                    })
+                                        else ->
+                                            fadeIn(tween(180, delayMillis = 60)) togetherWith
+                                                fadeOut(tween(100))
+                                    }
+                                },
+                                predictivePopTransitionSpec = { edge ->
+                                    when {
+                                        effectiveReduceMotion -> reducedFade
+                                        initialState.key is WhispRoute.Player ->
+                                            // Match the bottom-sheet vertical spatial metaphor for
+                                            // Player.
+                                            (fadeIn(tween(240), initialAlpha = .72f) +
+                                                scaleIn(
+                                                    tween(240),
+                                                    initialScale = .98f,
+                                                )) togetherWith
+                                                (slideOutVertically(tween(240)) { it / 5 } +
+                                                    scaleOut(
+                                                        tween(240),
+                                                        targetScale = .94f,
+                                                        transformOrigin = TransformOrigin(0.5f, 1f),
+                                                    ) +
+                                                    fadeOut(tween(180)))
+                                        else -> {
+                                            val direction =
+                                                if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
+                                            (fadeIn(tween(260), initialAlpha = .72f) +
+                                                scaleIn(
+                                                    tween(260),
+                                                    initialScale = .99f,
+                                                )) togetherWith
+                                                (slideOutHorizontally(tween(260)) {
+                                                    direction * it / 6
+                                                } +
+                                                    scaleOut(
+                                                        tween(260),
+                                                        targetScale = .94f,
+                                                        transformOrigin =
+                                                            TransformOrigin(
+                                                                if (direction > 0) 0f else 1f,
+                                                                .5f,
+                                                            ),
+                                                    ) +
+                                                    fadeOut(tween(180)))
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (pipVideoActive) {
+                        PipVideoOverlay(graph = graph, trackId = currentTrack.id)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun MiniPlayerSlot(
+    graph: AppGraph,
+    detail: WorkDetails,
+    track: TrackEntity,
+    shareCover: Boolean,
+    onClick: () -> Unit,
+) {
+    val state by graph.playback.state.collectAsStateWithLifecycle()
+    val workProgress by
+        remember(detail.work.id) { graph.library.observeProgress(detail.work.id) }
+            .collectAsStateWithLifecycle(initialValue = null)
+    val fallbackPosition =
+        remember(workProgress, track.id) {
+            workProgress?.takeIf { it.trackId == track.id }?.positionMs ?: 0L
+        }
+    MiniPlayer(
+        detail = detail,
+        track = track,
+        state = state,
+        fallbackPosition = fallbackPosition,
+        playback = graph.playback,
+        onToggle = graph.playback::togglePlay,
+        shareCover = shareCover,
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun PipVideoOverlay(graph: AppGraph, trackId: String) {
+    val state by graph.playback.state.collectAsStateWithLifecycle()
+    VideoOutput(
+        playback = graph.playback,
+        trackId = trackId,
+        active = state.trackId == trackId,
+        playing = state.playing,
+        modifier = Modifier.fillMaxSize(),
+        pipOverlay = true,
+    )
 }

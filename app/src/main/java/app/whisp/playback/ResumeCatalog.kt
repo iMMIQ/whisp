@@ -58,18 +58,48 @@ internal class ResumeCatalog(
         return snapshotFor(progress.workId, progress)
     }
 
-    private suspend fun snapshotFor(workId: String, progress: ProgressEntity? = null): Snapshot? {
+    private suspend fun snapshotFor(
+        workId: String,
+        progress: ProgressEntity? = null,
+        editionPref: String? = null,
+    ): Snapshot? {
         val detail = library.dao.details(workId) ?: return null
-        val editionPref = settings.settingsUpdates.first().editionPreference
+        val pref = editionPref ?: settings.settingsUpdates.first().editionPreference
         val tracks =
             library.availableTracks(
                 detail.work,
-                TrackSections.queue(detail.tracks, progress?.trackId, editionPref),
+                TrackSections.queue(detail.tracks, progress?.trackId, pref),
             )
         if (tracks.isEmpty()) return null
         val position =
             if (progress != null) PlaybackQueue.resume(tracks, progress) else QueuePosition(0, 0L)
         return Snapshot(detail.work, tracks, position)
+    }
+
+    private suspend fun batchBrowseItems(
+        works: List<WorkEntity>,
+        progressByWork: Map<String, ProgressEntity>,
+        editionPref: String,
+    ): List<MediaItem> {
+        if (works.isEmpty()) return emptyList()
+        val workIds = works.map { it.id }
+        val tracksByWork =
+            chunkedQuery(workIds) { library.dao.tracksForWorks(it) }.groupBy { it.workId }
+        return works.mapNotNull { work ->
+            val rawTracks = tracksByWork[work.id].orEmpty()
+            if (rawTracks.isEmpty()) return@mapNotNull null
+            val progress = progressByWork[work.id]
+            val tracks =
+                library.availableTracks(
+                    work,
+                    TrackSections.queue(rawTracks, progress?.trackId, editionPref),
+                )
+            if (tracks.isEmpty()) return@mapNotNull null
+            val pos =
+                if (progress != null) PlaybackQueue.resume(tracks, progress)
+                else QueuePosition(0, 0L)
+            browseMediaItem(tracks[pos.index], work, hide = false)
+        }
     }
 
     private fun browseMediaItem(track: TrackEntity, work: WorkEntity, hide: Boolean): MediaItem =
@@ -88,7 +118,9 @@ internal class ResumeCatalog(
         )
 
     suspend fun childrenFor(parentId: String): List<MediaItem> {
-        val hide = settings.settingsUpdates.first().hideArtwork
+        val currentSettings = settings.settingsUpdates.first()
+        val hide = currentSettings.hideArtwork
+        val editionPref = currentSettings.editionPreference
         if (hide) {
             if (parentId != RECENT_ROOT && parentId != ROOT) return emptyList()
             val latest = snapshot() ?: return emptyList()
@@ -100,22 +132,24 @@ internal class ResumeCatalog(
             ROOT -> listOf(RECENT_ROOT, FAVORITES_ROOT, OFFLINE_ROOT).map { folderItem(it) }
             RECENT_ROOT -> {
                 library.flushPlaybackProgress()
-                library.dao.recentProgress(BROWSE_LIMIT).mapNotNull { prog ->
-                    snapshotFor(prog.workId, prog)?.let {
-                        browseMediaItem(it.tracks[it.position.index], it.work, hide = false)
-                    }
-                }
+                val recent = library.dao.recentProgress(BROWSE_LIMIT)
+                if (recent.isEmpty()) return emptyList()
+                val worksById =
+                    chunkedQuery(recent.map { it.workId }.distinct()) {
+                            library.dao.worksByIds(it)
+                        }
+                        .associateBy { it.id }
+                val orderedWorks = recent.mapNotNull { worksById[it.workId] }
+                batchBrowseItems(orderedWorks, recent.associateBy { it.workId }, editionPref)
             }
             FAVORITES_ROOT,
             OFFLINE_ROOT -> {
                 val works =
                     if (parentId == FAVORITES_ROOT) library.dao.favoriteWorks(BROWSE_LIMIT)
                     else library.dao.offlineWorks(BROWSE_LIMIT)
-                works.mapNotNull { work ->
-                    snapshotFor(work.id, library.dao.progress(work.id))?.let {
-                        browseMediaItem(it.tracks[it.position.index], it.work, hide = false)
-                    }
-                }
+                if (works.isEmpty()) return emptyList()
+                val progressByWork = library.dao.allProgress().associateBy { it.workId }
+                batchBrowseItems(works, progressByWork, editionPref)
             }
             else -> emptyList()
         }

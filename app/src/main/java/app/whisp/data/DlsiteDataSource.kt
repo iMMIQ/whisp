@@ -7,6 +7,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.IOException
+import java.io.InterruptedIOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
@@ -53,9 +55,14 @@ internal class DlsiteDataSource(
                 return upstream.open(spec.withUri(url.toString().toUri()))
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 super.close()
-                if (e.responseCode !in setOf(401, 403))
-                    throw IOException("DLsite 音频读取失败（${e.responseCode}）", e)
+                if (e.responseCode !in setOf(401, 403)) throw e
                 if (attempt == 1) throw DlsiteLoginRequired()
+            } catch (e: CancellationException) {
+                super.close()
+                throw e
+            } catch (e: InterruptedIOException) {
+                super.close()
+                throw e
             } catch (e: Exception) {
                 super.close()
                 throw IOException("DLsite 音频连接失败", e)

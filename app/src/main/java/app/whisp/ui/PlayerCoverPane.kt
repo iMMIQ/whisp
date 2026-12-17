@@ -6,7 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -145,30 +147,40 @@ internal fun LandscapeCoverPane(
             overlayBackdrop = false,
             modifier = dismissDragModifier,
         )
-        Column(
-            Modifier.weight(1f).then(dismissDragModifier).padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
+        BoxWithConstraints(
+            Modifier.weight(1f)
+                .fillMaxWidth()
+                .then(dismissDragModifier)
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            val shape = RoundedCornerShape(20.dp)
-            Artwork(
-                image = coverImage,
-                description = detail.work.title,
-                modifier =
-                    Modifier.fillMaxWidth()
-                        .aspectRatio(1.25f)
-                        .clip(shape)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape),
-                sharedKey = detail.work.id.takeUnless { video },
-                onAmbientColor = onAmbientColor,
-            )
-            Spacer(Modifier.height(14.dp))
-            CoverTitleMeta(
-                detail.work,
-                MaterialTheme.typography.titleLarge,
-                MaterialTheme.typography.bodySmall,
-                onOpenWorkDetail,
-            )
+            val maxCoverHeight = (maxHeight - 84.dp).coerceAtLeast(110.dp)
+            val coverWidth = minOf(maxWidth, maxCoverHeight * 1.25f)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                val shape = RoundedCornerShape(20.dp)
+                Artwork(
+                    image = coverImage,
+                    description = detail.work.title,
+                    modifier =
+                        Modifier.width(coverWidth)
+                            .aspectRatio(1.25f)
+                            .clip(shape)
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+                    sharedKey = detail.work.id.takeUnless { video },
+                    onAmbientColor = onAmbientColor,
+                )
+                Spacer(Modifier.height(14.dp))
+                CoverTitleMeta(
+                    detail.work,
+                    MaterialTheme.typography.titleLarge,
+                    MaterialTheme.typography.bodySmall,
+                    onOpenWorkDetail,
+                )
+            }
         }
     }
 }
@@ -307,53 +319,59 @@ internal fun CoverFocusPane(
     dismissDragModifier: Modifier,
 ) {
     val trackTitle = (if (track.order < 9999) "%02d · ".format(track.order) else "") + track.title
-    Column(
+    BoxWithConstraints(
         modifier.testTag("subtitle-pane").then(dismissDragModifier).padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        contentAlignment = Alignment.Center,
     ) {
-        val shape = RoundedCornerShape(22.dp)
-        Artwork(
-            image = coverImage,
-            description = detail.work.title,
-            modifier =
-                Modifier.widthIn(max = 340.dp)
-                    .fillMaxWidth()
-                    .aspectRatio(1.25f)
-                    .clip(shape)
-                    .border(0.5.dp, Cream.copy(alpha = 0.14f), shape),
-            sharedKey = detail.work.id.takeUnless { video },
-            onAmbientColor = onAmbientColor,
-        )
-        Spacer(Modifier.height(20.dp))
-        CoverTitleMeta(
-            detail.work,
-            MaterialTheme.typography.headlineSmall,
-            MaterialTheme.typography.bodyMedium,
-            onOpenWorkDetail,
-        )
-        Row(
-            Modifier.padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        val maxCoverHeight = (maxHeight - 132.dp).coerceAtLeast(120.dp)
+        val coverWidth = minOf(maxWidth, 340.dp, maxCoverHeight * 1.25f)
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                trackTitle,
-                style = MaterialTheme.typography.bodySmall.tnum,
-                color = Rose.copy(alpha = 0.88f),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+            val shape = RoundedCornerShape(22.dp)
+            Artwork(
+                image = coverImage,
+                description = detail.work.title,
+                modifier =
+                    Modifier.width(coverWidth)
+                        .aspectRatio(1.25f)
+                        .clip(shape)
+                        .border(0.5.dp, Cream.copy(alpha = 0.14f), shape),
+                sharedKey = detail.work.id.takeUnless { video },
+                onAmbientColor = onAmbientColor,
             )
-            IconAction(
-                if (detail.work.favorite) WhispIcons.Filled.Favorite
-                else WhispIcons.Outlined.FavoriteBorder,
-                stringResource(R.string.action_favorite),
-                if (detail.work.favorite) Rose else Muted,
-                feedback = true,
-                action = onToggleFavorite,
+            Spacer(Modifier.height(20.dp))
+            CoverTitleMeta(
+                detail.work,
+                MaterialTheme.typography.headlineSmall,
+                MaterialTheme.typography.bodyMedium,
+                onOpenWorkDetail,
             )
+            Row(
+                Modifier.padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    trackTitle,
+                    style = MaterialTheme.typography.bodySmall.tnum,
+                    color = Rose.copy(alpha = 0.88f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                IconAction(
+                    if (detail.work.favorite) WhispIcons.Filled.Favorite
+                    else WhispIcons.Outlined.FavoriteBorder,
+                    stringResource(R.string.action_favorite),
+                    if (detail.work.favorite) Rose else Muted,
+                    feedback = true,
+                    action = onToggleFavorite,
+                )
+            }
         }
     }
 }
