@@ -448,6 +448,9 @@ interface LibraryDao {
     )
     fun observeWorkProgressSummaries(): Flow<List<WorkProgressSummary>>
 
+    @Query("SELECT DISTINCT workId FROM attachments WHERE kind = 'subtitle'")
+    fun observeSubtitleWorkIds(): Flow<List<String>>
+
     @Transaction
     @Query("SELECT * FROM works WHERE id = :id")
     fun observeDetails(id: String): Flow<WorkDetails?>

@@ -180,6 +180,7 @@ internal fun PlayerSheetsHost(
             stopAfterTrack = state.timerStopAfterTrack,
             sleepFadeSeconds = settings.sleepFadeSeconds,
             shakeExtendTimer = settings.shakeExtendTimer,
+            bedsideDimMode = settings.bedsideDimMode,
             timerStartAnchor = state.timerStartAnchor,
             haptics = haptics,
             onSelectMinutes = playback::setTimer,
@@ -188,6 +189,9 @@ internal fun PlayerSheetsHost(
             onSelectFadeSeconds = { sec -> onUpdateSettings { it.copy(sleepFadeSeconds = sec) } },
             onToggleShakeExtend = { enabled ->
                 onUpdateSettings { it.copy(shakeExtendTimer = enabled) }
+            },
+            onToggleBedsideDim = { enabled ->
+                onUpdateSettings { it.copy(bedsideDimMode = enabled) }
             },
             onJumpToStartAnchor = playback::jumpToTimerStartAnchor,
             onDismiss = { sheets.timer = false },
@@ -314,11 +318,15 @@ internal fun PlayerSheetsHost(
             currentSpeed = state.speed,
             audioOutputLabel = audioOutputLabel,
             bedsideDimMode = settings.bedsideDimMode,
+            nightDynamics = settings.nightDynamics,
             hasSubtitles = hasAnySubtitles,
             hasWorkSubtitles = hasWorkSubtitles,
             onSpeedChange = playback::setPlaybackSpeed,
             onToggleBedsideDim = {
                 onUpdateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
+            },
+            onToggleNightDynamics = {
+                onUpdateSettings { it.copy(nightDynamics = !it.nightDynamics) }
             },
             onOpenDetail = { onOpenDetail(detail.work.id) },
             onSubtitleTune = { sheets.subtitleTune = true },

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,14 +16,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.whisp.R
 import app.whisp.data.*
 
 private data class LibraryLayoutOption(
@@ -231,10 +240,12 @@ internal fun PlaylistTabContent(
         }
         return
     }
+    val bottomChrome = LocalBottomChromePadding.current
     LazyColumn(
         Modifier.fillMaxSize(),
         state = state,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding =
+            PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp + bottomChrome),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "create-playlist-btn") {
@@ -289,74 +300,305 @@ internal fun PlaylistTabContent(
 }
 
 @Composable
+internal fun LibraryViewStatusBar(
+    sortKey: String,
+    layout: String,
+    activeFilterCount: Int,
+    onOpenSort: () -> Unit,
+    onOpenFilter: () -> Unit,
+    onOpenLayout: () -> Unit,
+) {
+    val haptics = rememberWhispHaptics()
+    val sortLabel =
+        remember(sortKey) {
+            librarySortOptions.firstOrNull { it.first == sortKey }?.second ?: "最近添加"
+        }
+    val sortActive = sortKey != LibrarySort.ADDED_DESC
+    val filterActive = activeFilterCount > 0
+    val layoutActive = layout != LibraryLayout.GRID
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatusStripChip(
+            icon = WhispIcons.Outlined.SwapVert,
+            label = sortLabel,
+            active = sortActive,
+            accent = Rose,
+            description = stringResource(R.string.action_toggle_order),
+        ) {
+            haptics.tick()
+            onOpenSort()
+        }
+        StatusStripChip(
+            icon = WhispIcons.Outlined.Tune,
+            label = if (filterActive) "筛选 · $activeFilterCount" else "筛选",
+            active = filterActive,
+            accent = Lavender,
+            description = "筛选作品",
+        ) {
+            haptics.tick()
+            onOpenFilter()
+        }
+        Spacer(Modifier.weight(1f))
+        StatusStripChip(
+            icon = libraryLayoutIcon(layout),
+            label =
+                when (layout) {
+                    LibraryLayout.COMPACT_GRID -> "紧凑"
+                    LibraryLayout.LIST -> "列表"
+                    else -> "网格"
+                },
+            active = layoutActive,
+            accent = Rose,
+            description = stringResource(R.string.action_switch_layout),
+        ) {
+            haptics.tick()
+            onOpenLayout()
+        }
+    }
+}
+
+@Composable
+private fun StatusStripChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    accent: Color,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        Modifier.heightIn(min = 34.dp)
+            .clip(shape)
+            .background(
+                if (active) accent.copy(alpha = 0.14f)
+                else MaterialTheme.colorScheme.surfaceContainerLow,
+            )
+            .border(
+                0.5.dp,
+                if (active) accent.copy(alpha = 0.36f)
+                else MaterialTheme.colorScheme.outlineVariant,
+                shape,
+            )
+            .semantics { contentDescription = description }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(icon, null, tint = if (active) accent else Muted, modifier = Modifier.size(15.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium.tnum,
+            color = if (active) accent else Muted,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+internal fun WorkQuickActionsSheet(
+    work: WorkEntity,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDownload: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val coverImage = remember(work.coverId) { work.coverId?.let { WhispImage.Asset(it) } }
+    WhispSheet(onDismissRequest = onDismiss) { dismiss ->
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Artwork(
+                image = coverImage,
+                description = null,
+                modifier =
+                    Modifier.size(width = 54.dp, height = 44.dp).clip(RoundedCornerShape(10.dp)),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    shortTitle(work.title).ifBlank { work.title },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Cream,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (work.artist.isNotBlank()) {
+                    Text(
+                        work.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 4.dp),
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+        WhispSheetRow(
+            icon = WhispIcons.Filled.PlayArrow,
+            title = "立即播放",
+            subtitle = "继续或从首曲开始收听",
+            tint = Rose,
+        ) {
+            dismiss()
+            onPlay()
+        }
+        WhispSheetRow(
+            icon =
+                if (work.favorite) WhispIcons.Filled.Favorite
+                else WhispIcons.Outlined.FavoriteBorder,
+            title = if (work.favorite) "取消收藏" else "加入收藏",
+            tint = Rose,
+        ) {
+            dismiss()
+            onToggleFavorite()
+        }
+        if (!work.offlineAttachments) {
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.Download,
+                title = "离线下载整部作品",
+                subtitle = "保存到本机随时无网收听",
+                tint = Sage,
+            ) {
+                dismiss()
+                onDownload()
+            }
+        }
+        WhispSheetRow(
+            icon = WhispIcons.Outlined.Info,
+            title = "查看作品详情",
+            subtitle = "曲目列表、简介、台本与特典",
+            tint = Lavender,
+        ) {
+            dismiss()
+            onOpenDetail()
+        }
+        Spacer(Modifier.navigationBarsPadding().height(8.dp))
+    }
+}
+
+@Composable
 internal fun ContinueListeningBanner(
     work: WorkEntity,
     progress: ProgressEntity,
+    progressFraction: Float? = null,
     onOpenDetail: () -> Unit,
     onResumePlay: () -> Unit,
 ) {
     val haptics = rememberWhispHaptics()
-    WhispCardRow(
+    val reduced = LocalReducedMotion.current
+    val amoled = LocalAmoledBlack.current
+    val coverImage = remember(work.coverId) { work.coverId?.let { WhispImage.Asset(it) } }
+    var ambient by
+        remember(work.coverId) {
+            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey)?.primary)
+        }
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    val cardColor by
+        animateColorAsState(
+            targetValue =
+                ambient?.let { amb -> lerp(base, amb, if (amoled) 0.16f else 0.28f) } ?: base,
+            animationSpec = tween(if (reduced) 0 else 280),
+            label = "continue-ambient",
+        )
+    WhispCard(
         radius = 20.dp,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = Rose.copy(alpha = 0.24f),
-        padding = PaddingValues(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 10.dp),
+        color = cardColor,
+        border = Rose.copy(alpha = 0.26f),
+        padding = PaddingValues(0.dp),
+        spacing = 0.dp,
         onClick = onOpenDetail,
     ) {
-        Artwork(
-            image = work.coverId?.let { WhispImage.Asset(it) },
-            // Keep null so onNodeWithContentDescription(work.title) uniquely targets the grid card.
-            description = null,
-            modifier = Modifier.size(width = 72.dp, height = 56.dp).clip(RoundedCornerShape(12.dp)),
-        )
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "继续收听",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Rose,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (progress.positionMs > 0L) {
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Artwork(
+                image = coverImage,
+                // Keep null so onNodeWithContentDescription(work.title) uniquely targets the grid
+                // card.
+                description = null,
+                modifier =
+                    Modifier.size(width = 72.dp, height = 56.dp).clip(RoundedCornerShape(12.dp)),
+                onAmbientPalette = { ambient = it.primary },
+            )
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        " · ${clock(progress.positionMs)}",
-                        style = MaterialTheme.typography.labelSmall.tnum,
+                        "继续收听",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Rose,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (progress.positionMs > 0L) {
+                        Text(
+                            " · ${clock(progress.positionMs)}",
+                            style = MaterialTheme.typography.labelSmall.tnum,
+                            color = Muted,
+                        )
+                    }
+                }
+                Text(
+                    shortTitle(work.title).ifBlank { work.title },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Cream,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                if (work.artist.isNotBlank()) {
+                    Text(
+                        work.artist,
+                        style = MaterialTheme.typography.bodySmall,
                         color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp),
                     )
                 }
             }
-            Text(
-                shortTitle(work.title).ifBlank { work.title },
-                style = MaterialTheme.typography.titleMedium,
-                color = Cream,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            if (work.artist.isNotBlank()) {
-                Text(
-                    work.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 1.dp),
+            Box(
+                Modifier.size(48.dp)
+                    .clip(CircleShape)
+                    .background(Rose.copy(alpha = 0.18f))
+                    .clickable {
+                        haptics.confirm()
+                        onResumePlay()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    WhispIcons.Filled.PlayArrow,
+                    "立即继续收听",
+                    tint = Rose,
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
-        Box(
-            Modifier.size(48.dp).clip(CircleShape).background(Rose.copy(alpha = 0.18f)).clickable {
-                haptics.confirm()
-                onResumePlay()
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                WhispIcons.Filled.PlayArrow,
-                "立即继续收听",
-                tint = Rose,
-                modifier = Modifier.size(24.dp),
-            )
+        if (progressFraction != null && progressFraction > 0f) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.45f)),
+            ) {
+                Box(
+                    Modifier.fillMaxHeight()
+                        .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
+                        .background(Rose),
+                )
+            }
         }
     }
 }

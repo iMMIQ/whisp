@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -65,16 +67,18 @@ private fun WhispRouteFrame(
     ) {
         SideEffect { bottom = host.bottomPadding }
     }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val effectiveBottomChrome =
+        when {
+            destination is WhispRoute.Player -> 0.dp
+            bottom > 0.dp -> bottom
+            else -> navBarBottom
+        }
     CompositionLocalProvider(
         LocalArtworkVisibility provides LocalNavAnimatedContentScope.current,
         LocalShareArtwork provides (!host.miniTransition || destination is WhispRoute.Player),
+        LocalBottomChromePadding provides effectiveBottomChrome,
     ) {
-        val bottomModifier =
-            when {
-                destination is WhispRoute.Player -> Modifier
-                bottom > 0.dp -> Modifier.padding(bottom = bottom)
-                else -> Modifier.navigationBarsPadding()
-            }
         val cutoutModifier =
             if (destination !is WhispRoute.Player) {
                 Modifier.windowInsetsPadding(
@@ -85,10 +89,7 @@ private fun WhispRouteFrame(
                 )
             } else Modifier
         Box(
-            Modifier.fillMaxSize()
-                .background(host.background)
-                .then(cutoutModifier)
-                .then(bottomModifier),
+            Modifier.fillMaxSize().background(host.background).then(cutoutModifier),
         ) {
             content()
         }
@@ -259,7 +260,14 @@ fun WhispRoot(
                                     CompositionLocalProvider(LocalArtworkVisibility provides this) {
                                         Column(
                                             Modifier.fillMaxWidth()
-                                                .background(bg)
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        0.0f to Color.Transparent,
+                                                        0.22f to bg.copy(alpha = 0.88f),
+                                                        0.55f to bg.copy(alpha = 0.96f),
+                                                        1.0f to bg,
+                                                    ),
+                                                )
                                                 .navigationBarsPadding(),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {

@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -225,6 +226,23 @@ internal fun MiniPlayer(
                 abs(offsetY.value) / expandThresholdPx.coerceAtLeast(1f) > 0.6f
             }
         }
+    val coverImage =
+        remember(detail.work.coverId) { detail.work.coverId?.let { WhispImage.Asset(it) } }
+    var miniAmbient by
+        remember(detail.work.coverId) {
+            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey)?.primary)
+        }
+    val baseContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+    val amoled = LocalAmoledBlack.current
+    val tintedContainer by
+        animateColorAsState(
+            targetValue =
+                miniAmbient?.let { amb ->
+                    lerp(baseContainer, amb, if (amoled) 0.18f else 0.30f)
+                } ?: baseContainer,
+            animationSpec = tween(if (reduced) 0 else 320),
+            label = "mini-ambient",
+        )
     Column(
         Modifier.testTag("mini-player")
             .widthIn(max = 560.dp)
@@ -239,11 +257,14 @@ internal fun MiniPlayer(
                 scaleY = liftScale
             }
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .background(tintedContainer)
             .border(
                 0.5.dp,
-                if (liftedHighlight) Rose.copy(alpha = 0.45f)
-                else MaterialTheme.colorScheme.outlineVariant,
+                when {
+                    liftedHighlight -> Rose.copy(alpha = 0.52f)
+                    state.playing -> Rose.copy(alpha = 0.24f)
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                },
                 shape,
             )
             .pointerInput(expandThresholdPx, swipeTrackThresholdPx, reduced, haptics) {
@@ -396,10 +417,11 @@ internal fun MiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Artwork(
-                        image = detail.work.coverId?.let { WhispImage.Asset(it) },
+                        image = coverImage,
                         description = null,
                         modifier = Modifier.size(46.dp).clip(RoundedCornerShape(11.dp)),
                         sharedKey = detail.work.id.takeIf { shareCover },
+                        onAmbientPalette = { miniAmbient = it.primary },
                     )
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(

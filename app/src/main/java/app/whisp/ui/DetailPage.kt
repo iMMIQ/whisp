@@ -554,7 +554,9 @@ internal fun WorkDetailScreen(
                     }
                 }
             }
-            item(key = "detail-footer") { Spacer(Modifier.height(28.dp)) }
+            item(key = "detail-footer") {
+                Spacer(Modifier.height(28.dp + LocalBottomChromePadding.current))
+            }
         }
         // Pinned top bar appears cleanly once scrolled past cover, keeping navigation & play
         // reachable.

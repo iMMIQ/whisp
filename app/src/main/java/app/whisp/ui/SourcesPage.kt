@@ -155,10 +155,17 @@ internal fun SourcesPage(
                 adding = true
             }
         }
+        val bottomChrome = LocalBottomChromePadding.current
         LazyColumn(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
             state = listState,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = 12.dp + bottomChrome,
+                ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(sources, key = { it.id }, contentType = { "source" }) { source ->
@@ -478,7 +485,7 @@ private fun OfflineWorkRow(
                     color =
                         when {
                             uiState.failed -> MaterialTheme.colorScheme.error
-                            uiState.complete -> Rose.copy(alpha = 0.85f)
+                            uiState.complete -> Sage
                             else -> Muted
                         },
                     modifier = Modifier.padding(top = 2.dp),

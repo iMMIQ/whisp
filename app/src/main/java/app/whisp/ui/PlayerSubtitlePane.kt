@@ -26,9 +26,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -250,10 +255,26 @@ internal fun PlayerSubtitles(
                     else -> Text("暂无字幕", color = Muted.copy(alpha = 0.7f), fontSize = 16.sp)
                 }
             } else {
-                val bg = MaterialTheme.colorScheme.background
-                val cueShape = remember { RoundedCornerShape(12.dp) }
+                val cueShape = remember { RoundedCornerShape(14.dp) }
                 LazyColumn(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val edgePx = 40.dp.toPx().coerceAtMost(size.height * 0.22f)
+                            val frac =
+                                (edgePx / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
+                            drawRect(
+                                brush =
+                                    Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        frac to Color.Black,
+                                        1f - frac to Color.Black,
+                                        1f to Color.Transparent,
+                                    ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
                     state = list,
                     contentPadding =
                         PaddingValues(
@@ -266,23 +287,40 @@ internal fun PlayerSubtitles(
                 ) {
                     itemsIndexed(effectiveDisplay, key = { index, _ -> index }) { index, cue ->
                         val isActive = index == active
+                        val distance = if (active >= 0) abs(index - active) else 0
                         val targetColor =
                             when {
                                 isActive -> Cream
-                                active >= 0 && index < active -> Muted.copy(alpha = 0.42f)
-                                else -> Muted.copy(alpha = 0.68f)
+                                active >= 0 && index < active ->
+                                    when {
+                                        distance == 1 -> Muted.copy(alpha = 0.48f)
+                                        distance == 2 -> Muted.copy(alpha = 0.36f)
+                                        else -> Muted.copy(alpha = 0.26f)
+                                    }
+                                else ->
+                                    when {
+                                        distance <= 1 -> Muted.copy(alpha = 0.72f)
+                                        distance == 2 -> Muted.copy(alpha = 0.54f)
+                                        else -> Muted.copy(alpha = 0.38f)
+                                    }
                             }
                         val color by
                             animateColorAsState(
                                 targetColor,
-                                tween(if (reduced) 0 else 140),
+                                tween(if (reduced) 0 else 160),
                                 label = "subtitle-highlight",
                             )
                         val highlightAlphaState =
                             animateFloatAsState(
-                                if (isActive) 0.11f else 0f,
-                                tween(if (reduced) 0 else 160),
+                                if (isActive) 0.12f else 0f,
+                                tween(if (reduced) 0 else 180),
                                 label = "subtitle-bg",
+                            )
+                        val focusScaleState =
+                            animateFloatAsState(
+                                if (isActive && !reduced) 1.035f else 1f,
+                                tween(if (reduced) 0 else 180, easing = FastOutSlowInEasing),
+                                label = "subtitle-scale",
                             )
                         Column(
                             Modifier.fillMaxWidth()
@@ -298,7 +336,12 @@ internal fun PlayerSubtitles(
                                     onLongClickLabel = "字幕操作",
                                     onLongClick = { onLongPress(cue.toCue()) },
                                 )
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                .graphicsLayer {
+                                    val s = focusScaleState.value
+                                    scaleX = s
+                                    scaleY = s
+                                },
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
@@ -306,13 +349,17 @@ internal fun PlayerSubtitles(
                                 color = color,
                                 fontSize = subtitleSize.sp,
                                 lineHeight = (subtitleSize + 10).sp,
+                                fontWeight =
+                                    if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth().testTag("subtitle-$index"),
                             )
                             if (!cue.secondaryText.isNullOrBlank()) {
                                 Text(
                                     cue.secondaryText,
-                                    color = color.copy(alpha = if (isActive) 0.78f else 0.56f),
+                                    color =
+                                        if (isActive) Lavender.copy(alpha = 0.88f)
+                                        else color.copy(alpha = 0.62f),
                                     fontSize = (subtitleSize - 4).coerceAtLeast(13).sp,
                                     lineHeight = (subtitleSize + 3).sp,
                                     textAlign = TextAlign.Center,
@@ -322,18 +369,6 @@ internal fun PlayerSubtitles(
                         }
                     }
                 }
-                Box(
-                    Modifier.align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .background(Brush.verticalGradient(listOf(bg, Color.Transparent))),
-                )
-                Box(
-                    Modifier.align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, bg))),
-                )
             }
             AnimatedVisibility(
                 visible = !following && !previewing && effectiveDisplay.isNotEmpty(),

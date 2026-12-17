@@ -94,24 +94,25 @@ internal fun workProgressFraction(
     }
 }
 
-private val ambientColorCache = LruCache<String, Int>(48)
+@Immutable internal data class AmbientPalette(val primary: Color, val secondary: Color)
 
-internal fun sampleAmbientColor(key: String, bitmap: Bitmap): Color {
-    ambientColorCache[key]?.let {
-        return Color(it)
-    }
+private val ambientColorCache = LruCache<String, Int>(48)
+private val ambientPaletteCache = LruCache<String, AmbientPalette>(48)
+
+private fun sampleBandColor(bitmap: Bitmap, startY: Int, endY: Int): Color {
     val width = bitmap.width
-    val height = bitmap.height
-    if (width <= 0 || height <= 0) return RoseContainer
+    val safeStart = startY.coerceIn(0, bitmap.height)
+    val safeEnd = endY.coerceIn(safeStart, bitmap.height)
+    if (width <= 0 || safeEnd <= safeStart) return RoseContainer
     val stepX = (width / 8).coerceAtLeast(1)
-    val stepY = (height / 8).coerceAtLeast(1)
+    val stepY = ((safeEnd - safeStart) / 4).coerceAtLeast(1)
     var redSum = 0L
     var greenSum = 0L
     var blueSum = 0L
     var weightSum = 0L
     val hsv = FloatArray(3)
-    var y = 0
-    while (y < height) {
+    var y = safeStart
+    while (y < safeEnd) {
         var x = 0
         while (x < width) {
             val pixel = bitmap[x, y]
@@ -136,9 +137,46 @@ internal fun sampleAmbientColor(key: String, bitmap: Bitmap): Color {
     // Strictly clamp saturation and brightness so ambient backdrop remains calm and nocturnal.
     hsv[1] = hsv[1].coerceIn(0.18f, 0.52f)
     hsv[2] = hsv[2].coerceIn(0.18f, 0.34f)
-    val color = Color(android.graphics.Color.HSVToColor(hsv))
-    ambientColorCache.put(key, color.toArgb())
-    return color
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+internal fun sampleAmbientPalette(key: String, bitmap: Bitmap): AmbientPalette {
+    ambientPaletteCache[key]?.let {
+        return it
+    }
+    val height = bitmap.height
+    if (bitmap.width <= 0 || height <= 0) return AmbientPalette(RoseContainer, PlumContainer)
+    val midY = (height / 2).coerceAtLeast(1)
+    val primary = sampleBandColor(bitmap, 0, height)
+    val upper = sampleBandColor(bitmap, 0, midY)
+    val lower = sampleBandColor(bitmap, midY.coerceAtMost(height - 1), height)
+    // Pick the band that contrasts more with primary as secondary glow; if monochrome, subtly
+    // shift hue by 24 deg while preserving nocturnal luminance.
+    val secondary =
+        if (upper != lower) lower
+        else {
+            val hsv = FloatArray(3)
+            android.graphics.Color.colorToHSV(primary.toArgb(), hsv)
+            hsv[0] = (hsv[0] + 24f) % 360f
+            hsv[1] = (hsv[1] * 0.92f).coerceIn(0.18f, 0.50f)
+            hsv[2] = (hsv[2] * 0.92f).coerceIn(0.18f, 0.34f)
+            Color(android.graphics.Color.HSVToColor(hsv))
+        }
+    val palette = AmbientPalette(primary, secondary)
+    ambientColorCache.put(key, primary.toArgb())
+    ambientPaletteCache.put(key, palette)
+    return palette
+}
+
+internal fun cachedAmbientPalette(key: String?): AmbientPalette? =
+    key?.let { ambientPaletteCache[it] }
+        ?: key?.let { ambientColorCache[it] }?.let { c -> AmbientPalette(Color(c), PlumContainer) }
+
+internal fun sampleAmbientColor(key: String, bitmap: Bitmap): Color {
+    ambientColorCache[key]?.let {
+        return Color(it)
+    }
+    return sampleAmbientPalette(key, bitmap).primary
 }
 
 internal fun cachedAmbientColor(key: String?): Color? =
@@ -163,33 +201,39 @@ internal fun Artwork(
     scale: ContentScale = ContentScale.Crop,
     sharedKey: String? = null,
     onAmbientColor: ((Color) -> Unit)? = null,
+    onAmbientPalette: ((AmbientPalette) -> Unit)? = null,
     onAspectRatio: ((Float) -> Unit)? = null,
 ) {
     val epoch = LocalImageCacheEpoch.current
     val reduced = LocalReducedMotion.current
     val platformContext = LocalPlatformContext.current
     val requestData = remember(image, epoch) { image?.withEpoch(epoch) }
+    val wantsAmbient = onAmbientColor != null || onAmbientPalette != null
     // Remember across recompositions for this requestData so populating ambientColorCache does not
     // flip allowHardware(false -> true) and trigger a second Coil decode/placeholder flash.
     val needSoftwareBitmap =
-        remember(requestData, onAmbientColor != null) {
-            onAmbientColor != null && cachedAmbientColor(requestData?.diskKey) == null
+        remember(requestData, wantsAmbient) {
+            wantsAmbient && cachedAmbientPalette(requestData?.diskKey) == null
         }
     val currentOnAmbient by rememberUpdatedState(onAmbientColor)
+    val currentOnPalette by rememberUpdatedState(onAmbientPalette)
     var pendingAmbientSample by
         remember(requestData) { mutableStateOf<Pair<String, coil3.Image>?>(null) }
-    if (onAmbientColor != null) {
+    if (wantsAmbient) {
         LaunchedEffect(pendingAmbientSample) {
             val (cacheKey, resultImage) = pendingAmbientSample ?: return@LaunchedEffect
             val sampled =
                 withContext(Dispatchers.Default) {
                     runCatching {
                         val bmp = resultImage.toBitmap(24, 24)
-                        sampleAmbientColor(cacheKey, bmp)
+                        sampleAmbientPalette(cacheKey, bmp)
                     }
                         .getOrNull()
                 }
-            if (sampled != null) currentOnAmbient?.invoke(sampled)
+            if (sampled != null) {
+                currentOnAmbient?.invoke(sampled.primary)
+                currentOnPalette?.invoke(sampled)
+            }
         }
     }
     val imageRequest =
@@ -286,11 +330,12 @@ internal fun Artwork(
                         val h = success.result.image.height
                         if (w > 0 && h > 0) onAspectRatio(w.toFloat() / h.toFloat())
                     }
-                    if (onAmbientColor != null) {
+                    if (wantsAmbient) {
                         val cacheKey = requestData.diskKey
-                        val cached = cachedAmbientColor(cacheKey)
+                        val cached = cachedAmbientPalette(cacheKey)
                         if (cached != null) {
-                            currentOnAmbient?.invoke(cached)
+                            currentOnAmbient?.invoke(cached.primary)
+                            currentOnPalette?.invoke(cached)
                         } else {
                             pendingAmbientSample = cacheKey to success.result.image
                         }
@@ -345,6 +390,7 @@ private val CompactWorkGridCells = WhispAdaptiveGridCells(minSize = 104.dp, minC
 private fun WorkBadges(
     favorite: Boolean,
     offline: Boolean,
+    hasSubtitles: Boolean,
     iconSize: Dp,
     spacing: Dp,
     offlineAlpha: Float,
@@ -355,11 +401,19 @@ private fun WorkBadges(
         horizontalArrangement = Arrangement.spacedBy(spacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (hasSubtitles) {
+            Icon(
+                WhispIcons.Outlined.Subtitles,
+                null,
+                tint = Lavender.copy(alpha = 0.92f),
+                modifier = Modifier.size(iconSize),
+            )
+        }
         if (offline) {
             Icon(
                 WhispIcons.Outlined.DownloadDone,
                 null,
-                tint = Cream.copy(alpha = offlineAlpha),
+                tint = Sage.copy(alpha = offlineAlpha),
                 modifier = Modifier.size(iconSize),
             )
         }
@@ -408,13 +462,16 @@ internal fun WorkCard(
     click: () -> Unit,
     progressFraction: Float? = null,
     offline: Boolean = false,
+    hasSubtitles: Boolean = false,
     compact: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
     WhispCard(
         radius = if (compact) 12.dp else 16.dp,
         padding = PaddingValues(0.dp),
         spacing = 0.dp,
         onClick = click,
+        onLongClick = onLongClick,
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 1.18f else 1.25f)) {
             Artwork(
@@ -423,18 +480,19 @@ internal fun WorkCard(
                 modifier = Modifier.matchParentSize(),
                 sharedKey = work.id,
             )
-            if (work.favorite || offline) {
+            if (work.favorite || offline || hasSubtitles) {
                 WorkBadges(
                     favorite = work.favorite,
                     offline = offline,
+                    hasSubtitles = hasSubtitles,
                     iconSize = if (compact) 10.dp else 12.dp,
                     spacing = if (compact) 3.dp else 4.dp,
-                    offlineAlpha = 0.9f,
+                    offlineAlpha = 0.94f,
                     modifier =
                         Modifier.align(Alignment.TopEnd)
                             .padding(if (compact) 5.dp else 8.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = .62f))
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = .66f))
                             .padding(
                                 horizontal = if (compact) 5.dp else 6.dp,
                                 vertical = if (compact) 3.dp else 4.dp,
@@ -494,7 +552,8 @@ internal fun WorkCard(
 
 @Composable
 internal fun WorkCardPlaceholder(compact: Boolean = false) {
-    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+    val breathing by rememberBreathingAlpha()
+    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = breathing)
     WhispCard(
         radius = if (compact) 12.dp else 16.dp,
         padding = PaddingValues(0.dp),
@@ -513,7 +572,11 @@ internal fun WorkCardPlaceholder(compact: Boolean = false) {
         ) {
             PlaceholderBar(0.86f, if (compact) 12.dp else 14.dp, shimmer)
             PlaceholderBar(0.58f, if (compact) 11.dp else 13.dp, shimmer)
-            PlaceholderBar(0.42f, if (compact) 10.dp else 11.dp, shimmer.copy(alpha = 0.35f))
+            PlaceholderBar(
+                0.42f,
+                if (compact) 10.dp else 11.dp,
+                shimmer.copy(alpha = breathing * 0.72f),
+            )
         }
     }
 }
@@ -525,8 +588,16 @@ internal fun CompactWorkRow(
     click: () -> Unit,
     progressFraction: Float? = null,
     offline: Boolean = false,
+    hasSubtitles: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
-    WhispCard(radius = 14.dp, padding = PaddingValues(0.dp), spacing = 0.dp, onClick = click) {
+    WhispCard(
+        radius = 14.dp,
+        padding = PaddingValues(0.dp),
+        spacing = 0.dp,
+        onClick = click,
+        onLongClick = onLongClick,
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -585,13 +656,14 @@ internal fun CompactWorkRow(
                     )
                 }
             }
-            if (offline || work.favorite) {
+            if (offline || work.favorite || hasSubtitles) {
                 WorkBadges(
                     favorite = work.favorite,
                     offline = offline,
+                    hasSubtitles = hasSubtitles,
                     iconSize = 15.dp,
                     spacing = 6.dp,
-                    offlineAlpha = 0.78f,
+                    offlineAlpha = 0.88f,
                 )
             }
         }
@@ -601,7 +673,8 @@ internal fun CompactWorkRow(
 
 @Composable
 internal fun CompactWorkRowPlaceholder() {
-    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+    val breathing by rememberBreathingAlpha()
+    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = breathing)
     WhispCardRow(radius = 14.dp, padding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
         Box(
             Modifier.size(width = 48.dp, height = 40.dp)
@@ -613,7 +686,7 @@ internal fun CompactWorkRowPlaceholder() {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             PlaceholderBar(0.75f, 14.dp, shimmer)
-            PlaceholderBar(0.42f, 11.dp, shimmer.copy(alpha = 0.35f))
+            PlaceholderBar(0.42f, 11.dp, shimmer.copy(alpha = breathing * 0.72f))
         }
     }
 }
@@ -628,14 +701,27 @@ private fun WorkGridShell(
     footer: (LazyGridScope.() -> Unit)?,
     body: LazyGridScope.() -> Unit,
 ) {
+    val bottomChrome = LocalBottomChromePadding.current
     LazyVerticalGrid(
         columns = if (compact) CompactWorkGridCells else StandardWorkGridCells,
         modifier =
             modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
         state = state,
         contentPadding =
-            if (compact) PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-            else PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            if (compact)
+                PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 10.dp,
+                    bottom = 10.dp + bottomChrome,
+                )
+            else
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = 12.dp + bottomChrome,
+                ),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
     ) {
@@ -654,11 +740,13 @@ private fun WorkListShell(
     footer: (LazyListScope.() -> Unit)?,
     body: LazyListScope.() -> Unit,
 ) {
+    val bottomChrome = LocalBottomChromePadding.current
     LazyColumn(
         modifier =
             modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
         state = state,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding =
+            PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp + bottomChrome),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         header?.invoke(this)
@@ -759,11 +847,10 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
             modifier = Modifier.weight(1f).padding(end = 10.dp),
         )
         if (active) {
-            Icon(
-                WhispIcons.Outlined.GraphicEq,
-                null,
-                tint = Rose,
-                modifier = Modifier.padding(end = 6.dp).size(16.dp),
+            AnimatedPlayingBars(
+                color = Rose,
+                active = true,
+                modifier = Modifier.padding(end = 8.dp),
             )
         }
         if (track.isVideo) {
@@ -778,7 +865,7 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
             Icon(
                 WhispIcons.Outlined.Subtitles,
                 "含字幕",
-                tint = if (active) Rose.copy(alpha = 0.85f) else Muted,
+                tint = if (active) Rose.copy(alpha = 0.85f) else Lavender.copy(alpha = 0.82f),
                 modifier = Modifier.padding(end = 8.dp).size(16.dp),
             )
         }
@@ -804,6 +891,8 @@ internal fun PagedWorkGrid(
     compact: Boolean = false,
     progressOf: ((WorkEntity) -> Float?)? = null,
     offlineOf: ((WorkEntity) -> Boolean)? = null,
+    hasSubtitlesOf: ((WorkEntity) -> Boolean)? = null,
+    onLongClick: ((WorkEntity) -> Unit)? = null,
     header: (LazyGridScope.() -> Unit)? = null,
     footer: (LazyGridScope.() -> Unit)? = null,
 ) {
@@ -823,7 +912,9 @@ internal fun PagedWorkGrid(
                     click = { onClick(item) },
                     progressFraction = progressOf?.invoke(item),
                     offline = offlineOf?.invoke(item) == true,
+                    hasSubtitles = hasSubtitlesOf?.invoke(item) == true,
                     compact = compact,
+                    onLongClick = onLongClick?.let { cb -> { cb(item) } },
                 )
             }
         }
@@ -840,6 +931,8 @@ internal fun PagedWorkList(
     tag: String? = null,
     progressOf: ((WorkEntity) -> Float?)? = null,
     offlineOf: ((WorkEntity) -> Boolean)? = null,
+    hasSubtitlesOf: ((WorkEntity) -> Boolean)? = null,
+    onLongClick: ((WorkEntity) -> Unit)? = null,
     header: (LazyListScope.() -> Unit)? = null,
     footer: (LazyListScope.() -> Unit)? = null,
 ) {
@@ -859,6 +952,8 @@ internal fun PagedWorkList(
                     click = { onClick(item) },
                     progressFraction = progressOf?.invoke(item),
                     offline = offlineOf?.invoke(item) == true,
+                    hasSubtitles = hasSubtitlesOf?.invoke(item) == true,
+                    onLongClick = onLongClick?.let { cb -> { cb(item) } },
                 )
             }
         }

@@ -135,4 +135,56 @@ class VisualHelpersTest {
         val frac = workProgressFraction(unknownDur, ProgressEntity("w1", "t1", 5_000))!!
         assertTrue("Unknown duration must not display as 100% completed ($frac)", frac < 0.5f)
     }
+
+    @Test
+    fun ambientPaletteSamplesDistinctNocturnalDualColors() {
+        val split =
+            Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+                for (y in 0 until 16) {
+                    val color =
+                        if (y < 8) AndroidColor.rgb(240, 80, 120)
+                        else AndroidColor.rgb(60, 120, 240)
+                    for (x in 0 until 16) setPixel(x, y, color)
+                }
+            }
+        try {
+            val palette = sampleAmbientPalette("test-split-cover", split)
+            assertEquals(palette, cachedAmbientPalette("test-split-cover"))
+            assertEquals(palette.primary, cachedAmbientColor("test-split-cover"))
+            assertNotEquals(palette.primary, palette.secondary)
+            val hsv = FloatArray(3)
+            for (c in listOf(palette.primary, palette.secondary)) {
+                AndroidColor.colorToHSV(c.toArgb(), hsv)
+                assertTrue(
+                    "Palette saturation must stay nocturnal (${hsv[1]})",
+                    hsv[1] in 0.17f..0.53f,
+                )
+                assertTrue(
+                    "Palette brightness must stay nocturnal (${hsv[2]})",
+                    hsv[2] in 0.17f..0.35f,
+                )
+            }
+        } finally {
+            split.recycle()
+        }
+    }
+
+    @Test
+    fun audioComfortPresetsApplyAndMatchRoundTrip() {
+        val base = Settings()
+        assertTrue(AudioComfortPreset.NATURAL.matches(base))
+        for (preset in AudioComfortPreset.entries) {
+            val applied = preset.apply(base).normalized()
+            assertTrue("Preset ${preset.name} must match after apply", preset.matches(applied))
+        }
+        val night = AudioComfortPreset.NIGHT_SLEEP.apply(base)
+        assertTrue(night.nightDynamics)
+        assertTrue(night.highPassFilter)
+        assertFalse(night.monoAudio)
+        assertTrue(night.volumeGain <= 0.85f)
+
+        val side = AudioComfortPreset.SIDE_SLEEP.apply(base)
+        assertTrue(side.monoAudio)
+        assertTrue(side.nightDynamics)
+    }
 }

@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -14,14 +15,18 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,6 +37,8 @@ import app.whisp.system.AppLockAuthenticator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,6 +73,11 @@ internal fun SettingsPage(
     val usage by rememberStorageUsage(graph)
     var backupBusy by remember { mutableStateOf(false) }
     var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
+    fun toggleSection(key: String) {
+        haptics.tick()
+        expandedSection = if (expandedSection == key) null else key
+    }
     var canScheduleExactAlarm by remember {
         mutableStateOf(app.whisp.playback.SleepTimerController.canScheduleExactAlarms(context))
     }
@@ -178,6 +190,73 @@ internal fun SettingsPage(
         it.offline + it.streaming + it.images + it.customArtwork + it.library
     }
 
+    val bottomChrome = LocalBottomChromePadding.current
+    val layoutSummary =
+        remember(settings.libraryLayout, settings.touchFeedback, settings.reduceMotion) {
+            val layoutName =
+                SettingsLayoutOptions.firstOrNull { it.first == settings.libraryLayout }?.second
+                    ?: "标准网格"
+            buildList {
+                    add(layoutName)
+                    add(if (settings.touchFeedback) "触觉开" else "触觉关")
+                    if (settings.reduceMotion) add("减少动效")
+                }
+                .joinToString(" · ")
+        }
+    val audioSummary =
+        remember(
+            settings.nightDynamics,
+            settings.highPassFilter,
+            settings.monoAudio,
+            settings.swapChannels,
+            settings.stereoBalance,
+            settings.volumeGain,
+            settings.speakerGuard,
+        ) {
+            val active = buildList {
+                if (settings.nightDynamics) add("夜间柔化")
+                if (settings.highPassFilter) add("低切")
+                if (settings.monoAudio) add("单声道")
+                if (settings.swapChannels) add("声道反转")
+                if (abs(settings.stereoBalance) > 0.02f) add("平衡")
+                if (settings.volumeGain < 0.99f)
+                    add("音量${(settings.volumeGain * 100f).roundToInt()}%")
+            }
+            if (active.isEmpty()) {
+                if (settings.speakerGuard) "原声双耳 · 外放拦截开" else "原声双耳"
+            } else {
+                active.joinToString(" · ")
+            }
+        }
+    val playbackSummary =
+        remember(
+            settings.skipSeconds,
+            settings.playbackSpeed,
+            settings.subtitleSize,
+            settings.editionPreference,
+        ) {
+            val ed =
+                SettingsEditionOptions.firstOrNull { it.first == settings.editionPreference }
+                    ?.second ?: "目录顺序"
+            "步长 ${settings.skipSeconds}秒 · ${formatSpeedLabel(settings.playbackSpeed)} · 字幕 ${settings.subtitleSize}sp · $ed"
+        }
+    val privacySummary =
+        remember(settings.hideArtwork, settings.hideRecents, settings.appLockEnabled) {
+            buildList {
+                    if (settings.hideArtwork) add("通知隐私")
+                    if (settings.hideRecents) add("隐藏多任务")
+                    if (settings.appLockEnabled) add("应用锁")
+                }
+                .joinToString(" · ")
+                .ifBlank { "未开启隐私遮蔽" }
+        }
+    val backupSummary =
+        remember(settings.wifiOnlyDownloads, settings.autoBackupUri) {
+            val wifi = if (settings.wifiOnlyDownloads) "仅 Wi-Fi 下载" else "允许移动网络"
+            val auto = if (settings.autoBackupUri.isNotBlank()) "每日自动备份开" else "手动备份"
+            "$wifi · $auto"
+        }
+
     Column(
         Modifier.fillMaxSize().statusBarsPadding().testTag("settings-page"),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -201,11 +280,51 @@ internal fun SettingsPage(
         LazyColumn(
             modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
             state = listState,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = 12.dp + bottomChrome,
+                ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "section-quick") {
+                WhispCard(
+                    padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                    spacing = 4.dp,
+                ) {
+                    Text(
+                        "常用开关",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Rose,
+                        modifier = Modifier.padding(bottom = 2.dp).semantics { heading() },
+                    )
+                    WhispToggleRow(
+                        label = "深夜纯黑背景",
+                        subtitle = "OLED 纯黑底色并柔化夜间播放按钮亮度",
+                        checked = settings.amoledBlack,
+                        tag = "settings-amoled-black",
+                        onCheckedChange = { v -> updateSettings { it.copy(amoledBlack = v) } },
+                    )
+                    WhispToggleRow(
+                        label = "隐藏通知封面与标题",
+                        subtitle = "系统媒体通知仅显示「正在收听」",
+                        checked = settings.hideArtwork,
+                        tag = "settings-notification-privacy",
+                        onCheckedChange = { v -> updateSettings { it.copy(hideArtwork = v) } },
+                    )
+                }
+            }
             item(key = "section-comfort") {
-                SettingsGroupCard("外观与交互") {
+                SettingsExpandableCard(
+                    icon = WhispIcons.Outlined.GridView,
+                    accent = Rose,
+                    title = "外观与交互",
+                    summary = layoutSummary,
+                    expanded = expandedSection == "comfort",
+                    onToggle = { toggleSection("comfort") },
+                ) {
                     Text("作品库布局", style = MaterialTheme.typography.labelLarge, color = Muted)
                     WhispSegmentedRow(
                         options = SettingsLayoutOptions,
@@ -216,13 +335,6 @@ internal fun SettingsPage(
                             updateSettings { it.copy(libraryLayout = mode) }
                         },
                         label = { it.second },
-                    )
-                    WhispToggleRow(
-                        label = "深夜纯黑背景",
-                        subtitle = "OLED 纯黑底色并柔化夜间播放按钮亮度",
-                        checked = settings.amoledBlack,
-                        tag = "settings-amoled-black",
-                        onCheckedChange = { v -> updateSettings { it.copy(amoledBlack = v) } },
                     )
                     WhispToggleRow(
                         label = "触觉反馈",
@@ -241,7 +353,14 @@ internal fun SettingsPage(
                 }
             }
             item(key = "section-audio") {
-                SettingsGroupCard("音声与听感") {
+                SettingsExpandableCard(
+                    icon = WhispIcons.Outlined.Headphones,
+                    accent = Lavender,
+                    title = "音声与听感",
+                    summary = audioSummary,
+                    expanded = expandedSection == "audio",
+                    onToggle = { toggleSection("audio") },
+                ) {
                     AudioComfortControls(
                         settings = settings,
                         tagPrefix = "settings-",
@@ -343,7 +462,14 @@ internal fun SettingsPage(
                 }
             }
             item(key = "section-playback") {
-                SettingsGroupCard("播放与字幕") {
+                SettingsExpandableCard(
+                    icon = WhispIcons.Outlined.Subtitles,
+                    accent = Rose,
+                    title = "播放与字幕",
+                    summary = playbackSummary,
+                    expanded = expandedSection == "playback",
+                    onToggle = { toggleSection("playback") },
+                ) {
                     Text("快进与后退步长", style = MaterialTheme.typography.labelLarge, color = Muted)
                     SkipSecondsSelector(settings.skipSeconds) { sec ->
                         updateSettings { it.copy(skipSeconds = sec) }
@@ -401,14 +527,14 @@ internal fun SettingsPage(
                 }
             }
             item(key = "section-privacy") {
-                SettingsGroupCard("隐私保护") {
-                    WhispToggleRow(
-                        label = "隐藏通知封面与标题",
-                        subtitle = "系统媒体通知仅显示「正在收听」",
-                        checked = settings.hideArtwork,
-                        tag = "settings-notification-privacy",
-                        onCheckedChange = { v -> updateSettings { it.copy(hideArtwork = v) } },
-                    )
+                SettingsExpandableCard(
+                    icon = WhispIcons.Outlined.Lock,
+                    accent = AmberWarm,
+                    title = "隐私与安全",
+                    summary = privacySummary,
+                    expanded = expandedSection == "privacy",
+                    onToggle = { toggleSection("privacy") },
+                ) {
                     if (Build.VERSION.SDK_INT >= 33) {
                         WhispToggleRow(
                             label = "隐藏最近任务预览",
@@ -434,7 +560,14 @@ internal fun SettingsPage(
                 }
             }
             item(key = "section-network-backup") {
-                SettingsGroupCard("网络与数据迁移") {
+                SettingsExpandableCard(
+                    icon = WhispIcons.Outlined.CloudQueue,
+                    accent = Sage,
+                    title = "网络与数据迁移",
+                    summary = backupSummary,
+                    expanded = expandedSection == "backup",
+                    onToggle = { toggleSection("backup") },
+                ) {
                     WhispToggleRow(
                         label = "仅在 Wi-Fi 下离线下载",
                         subtitle = "避免无损音声与视频意外消耗移动数据流量",
@@ -580,13 +713,13 @@ internal fun SettingsPage(
                     Box(
                         Modifier.size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Rose.copy(alpha = 0.14f)),
+                            .background(Sage.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             WhispIcons.Outlined.Storage,
                             null,
-                            tint = Rose,
+                            tint = Sage,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -620,12 +753,14 @@ internal fun SettingsPage(
                             }
                             .getOrDefault("—")
                     }
-                SettingsGroupCard("关于 Whisp") {
-                    Text(
-                        "版本 $versionLabel · LGPL-3.0-or-later",
-                        style = MaterialTheme.typography.bodyMedium.tnum,
-                        color = Cream,
-                    )
+                SettingsExpandableCard(
+                    icon = WhispIcons.Outlined.Info,
+                    accent = Muted,
+                    title = "关于 Whisp",
+                    summary = "版本 $versionLabel · LGPL-3.0-or-later",
+                    expanded = expandedSection == "about",
+                    onToggle = { toggleSection("about") },
+                ) {
                     Text(
                         "本地数据仅保存在当前设备，凭据经 Android Keystore 加密，已禁用系统云备份。",
                         style = MaterialTheme.typography.bodySmall,
@@ -667,17 +802,70 @@ private fun SubtitleLangSelector(
 }
 
 @Composable
-private fun SettingsGroupCard(
+private fun SettingsExpandableCard(
+    icon: ImageVector,
+    accent: Color,
     title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    WhispCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            color = Rose,
-            modifier = Modifier.semantics { heading() },
-        )
-        content()
+    WhispCard(
+        radius = 20.dp,
+        padding = PaddingValues(0.dp),
+        spacing = 0.dp,
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Cream,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall.tnum,
+                    color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Icon(
+                if (expanded) WhispIcons.Outlined.KeyboardArrowUp
+                else WhispIcons.Outlined.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起$title" else "展开$title",
+                tint = if (expanded) accent else Muted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        WhispExpandVisibility(visible = expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Spacer(Modifier.height(2.dp))
+                content()
+            }
+        }
     }
 }

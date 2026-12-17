@@ -6,14 +6,26 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,7 +42,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -50,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.whisp.R
 import app.whisp.data.TextEncoding
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun WhispSearchBar(
@@ -214,6 +231,80 @@ internal fun WhispEmptyState(
 }
 
 @Composable
+internal fun rememberBreathingAlpha(
+    minAlpha: Float = 0.28f,
+    maxAlpha: Float = 0.54f,
+): State<Float> {
+    val reduced = LocalReducedMotion.current
+    if (reduced) {
+        return remember(minAlpha, maxAlpha) { mutableFloatStateOf((minAlpha + maxAlpha) * 0.5f) }
+    }
+    val transition = rememberInfiniteTransition(label = "whisp-breathe")
+    return transition.animateFloat(
+        initialValue = minAlpha,
+        targetValue = maxAlpha,
+        animationSpec =
+            infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+        label = "whisp-breathe-alpha",
+    )
+}
+
+@Composable
+internal fun AnimatedPlayingBars(
+    color: Color,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+) {
+    val reduced = LocalReducedMotion.current
+    val phase =
+        if (active && !reduced) {
+            val transition = rememberInfiniteTransition(label = "playing-bars")
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(durationMillis = 1200, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                label = "playing-bars-phase",
+            )
+        } else {
+            null
+        }
+    Canvas(modifier.size(16.dp)) {
+        val barWidth = size.width * 0.20f
+        val gap = (size.width - barWidth * 3f) / 2f
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+        val p = phase?.value
+        val heights =
+            if (p != null) {
+                val twoPi = (Math.PI * 2.0)
+                floatArrayOf(
+                    (0.38f + 0.50f * ((kotlin.math.sin(p * twoPi) + 1.0) * 0.5).toFloat()),
+                    (0.45f + 0.52f * ((kotlin.math.sin(p * twoPi + 2.1) + 1.0) * 0.5).toFloat()),
+                    (0.32f + 0.54f * ((kotlin.math.sin(p * twoPi + 4.2) + 1.0) * 0.5).toFloat()),
+                )
+            } else {
+                floatArrayOf(0.46f, 0.86f, 0.62f)
+            }
+        heights.forEachIndexed { idx, frac ->
+            val h = size.height * frac.coerceIn(0.24f, 0.96f)
+            val left = idx * (barWidth + gap)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(left, size.height - h),
+                size = Size(barWidth, h),
+                cornerRadius = radius,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun IconAction(
     icon: ImageVector,
     label: String,
@@ -226,12 +317,27 @@ internal fun IconAction(
 ) {
     val haptics = rememberWhispHaptics()
     val backdrop = LocalCoverControls.current
+    val reduced = LocalReducedMotion.current
+    val scope = rememberCoroutineScope()
+    val popScale = remember { Animatable(1f) }
     IconButton(
         onClick = {
             when (haptic) {
                 HapticKind.Confirm -> haptics.confirm()
                 HapticKind.Tick -> haptics.tick()
                 HapticKind.None -> Unit
+            }
+            if (feedback && !reduced) {
+                scope.launch {
+                    popScale.snapTo(1.24f)
+                    popScale.animateTo(
+                        1f,
+                        spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                    )
+                }
             }
             action()
         },
@@ -249,7 +355,19 @@ internal fun IconAction(
                     else Modifier,
                 ),
     ) {
-        Icon(icon, label, tint = if (enabled) tint else tint.copy(alpha = .35f))
+        Icon(
+            icon,
+            label,
+            tint = if (enabled) tint else tint.copy(alpha = .35f),
+            modifier =
+                if (feedback && !reduced)
+                    Modifier.graphicsLayer {
+                        val s = popScale.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                else Modifier,
+        )
     }
 }
 
@@ -340,6 +458,7 @@ internal fun EncodingChips(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun WhispCard(
     modifier: Modifier = Modifier,
@@ -349,16 +468,29 @@ internal fun WhispCard(
     padding: PaddingValues = PaddingValues(18.dp),
     spacing: Dp = 10.dp,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(radius)
+    val interactionModifier =
+        when {
+            onClick != null && onLongClick != null ->
+                Modifier.combinedClickable(
+                    hapticFeedbackEnabled = LocalTouchFeedback.current,
+                    onClick = onClick,
+                    onLongClickLabel = "快捷操作",
+                    onLongClick = onLongClick,
+                )
+            onClick != null -> Modifier.clickable(onClick = onClick)
+            else -> Modifier
+        }
     Column(
         modifier
             .fillMaxWidth()
             .clip(shape)
             .background(color)
             .border(0.5.dp, border, shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(interactionModifier)
             .padding(padding),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,

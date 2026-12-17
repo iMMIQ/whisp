@@ -23,6 +23,92 @@ import kotlin.math.roundToInt
 
 private val NightStrengthOptions = listOf(1 to "轻柔", 2 to "标准", 3 to "强力")
 
+internal enum class AudioComfortPreset(val label: String) {
+    NATURAL("原声双耳"),
+    NIGHT_SLEEP("深夜助眠"),
+    SIDE_SLEEP("侧睡单耳"),
+    CLEAR_VOICE("人声清晰");
+
+    fun matches(s: Settings): Boolean =
+        when (this) {
+            NATURAL ->
+                !s.nightDynamics &&
+                    !s.highPassFilter &&
+                    !s.monoAudio &&
+                    !s.swapChannels &&
+                    abs(s.stereoBalance) < 0.02f &&
+                    s.volumeGain >= 0.99f
+            NIGHT_SLEEP ->
+                s.nightDynamics && s.highPassFilter && !s.monoAudio && s.volumeGain <= 0.86f
+            SIDE_SLEEP -> s.monoAudio && s.nightDynamics
+            CLEAR_VOICE ->
+                s.highPassFilter &&
+                    !s.monoAudio &&
+                    s.nightDynamics &&
+                    s.nightDynamicsStrength == 1 &&
+                    s.volumeGain >= 0.95f
+        }
+
+    fun apply(s: Settings): Settings =
+        when (this) {
+            NATURAL ->
+                s.copy(
+                    swapChannels = false,
+                    monoAudio = false,
+                    nightDynamics = false,
+                    nightDynamicsStrength = 2,
+                    stereoBalance = 0f,
+                    highPassFilter = false,
+                    volumeGain = 1f,
+                )
+            NIGHT_SLEEP ->
+                s.copy(
+                    nightDynamics = true,
+                    nightDynamicsStrength = 2,
+                    highPassFilter = true,
+                    monoAudio = false,
+                    volumeGain = 0.78f,
+                )
+            SIDE_SLEEP ->
+                s.copy(
+                    monoAudio = true,
+                    nightDynamics = true,
+                    nightDynamicsStrength = 2,
+                    highPassFilter = true,
+                )
+            CLEAR_VOICE ->
+                s.copy(
+                    nightDynamics = true,
+                    nightDynamicsStrength = 1,
+                    highPassFilter = true,
+                    monoAudio = false,
+                    volumeGain = 1f,
+                )
+        }
+}
+
+@Composable
+internal fun AudioComfortPresetRow(
+    settings: Settings,
+    onApply: (AudioComfortPreset) -> Unit,
+) {
+    val haptics = rememberWhispHaptics()
+    Text("快捷听感预设", style = MaterialTheme.typography.labelLarge, color = Muted)
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(AudioComfortPreset.entries, key = { it.name }) { preset ->
+            val selected = preset.matches(settings)
+            FilterChip(
+                selected = selected,
+                onClick = {
+                    haptics.tick()
+                    onApply(preset)
+                },
+                label = { Text(preset.label, style = MaterialTheme.typography.labelMedium) },
+            )
+        }
+    }
+}
+
 @Composable
 internal fun PlaybackSpeedChips(currentSpeed: Float, onSelect: (Float) -> Unit) {
     val haptics = rememberWhispHaptics()
@@ -189,6 +275,9 @@ internal fun AudioComfortControls(
     extraAfterBalance: (@Composable () -> Unit)? = null,
 ) {
     val haptics = rememberWhispHaptics()
+    AudioComfortPresetRow(settings = settings) { preset ->
+        onUpdateSettings { preset.apply(it) }
+    }
     WhispToggleRow(
         label = "左右声道互换",
         subtitle = "修正双耳声道录反或睡眠耳机反戴",

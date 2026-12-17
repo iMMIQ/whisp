@@ -3,7 +3,10 @@ package app.whisp.ui
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,10 +20,20 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -200,14 +213,59 @@ internal fun PlayerQueueSheet(
             }
         }
         val showReorder = reorderMode && onMoveTrack != null && !shuffleEnabled
+        val rowHeightPx = with(LocalDensity.current) { 54.dp.toPx() }
+        var draggingTrackId by remember { mutableStateOf<String?>(null) }
+        var dragAccumulatedY by remember { mutableFloatStateOf(0f) }
+        val latestTracks by rememberUpdatedState(queueTracks)
+        if (showReorder) {
+            Text(
+                "按住右侧手柄上下拖动排序，或点击移除",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp).navigationBarsPadding(),
         ) {
             items(queueTracks.size, key = { queueTracks[it].id }) { index ->
                 val item = queueTracks[index]
+                val isDragging = draggingTrackId == item.id
                 Row(
-                    Modifier.fillMaxWidth().padding(end = if (showReorder) 10.dp else 0.dp),
+                    Modifier.fillMaxWidth()
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationY = dragAccumulatedY
+                                scaleX = 1.02f
+                                scaleY = 1.02f
+                            }
+                        }
+                        .padding(end = if (showReorder) 10.dp else 0.dp)
+                        .semantics {
+                            if (showReorder) {
+                                val actions = buildList {
+                                    if (index > 0) {
+                                        add(
+                                            CustomAccessibilityAction("上移曲目") {
+                                                onMoveTrack(item.id, -1)
+                                                true
+                                            },
+                                        )
+                                    }
+                                    if (index < queueTracks.lastIndex) {
+                                        add(
+                                            CustomAccessibilityAction("下移曲目") {
+                                                onMoveTrack(item.id, 1)
+                                                true
+                                            },
+                                        )
+                                    }
+                                }
+                                if (actions.isNotEmpty()) customActions = actions
+                            }
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f)) {
@@ -218,23 +276,60 @@ internal fun PlayerQueueSheet(
                         }
                     }
                     if (showReorder) {
-                        IconAction(
-                            WhispIcons.Outlined.KeyboardArrowUp,
-                            "上移曲目",
-                            Muted,
-                            enabled = index > 0,
-                            haptic = HapticKind.Tick,
+                        Box(
+                            Modifier.size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isDragging) Rose.copy(alpha = 0.16f) else Color.Transparent,
+                                )
+                                .pointerInput(item.id, rowHeightPx) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingTrackId = item.id
+                                            dragAccumulatedY = 0f
+                                            haptics.tick()
+                                        },
+                                        onDragEnd = {
+                                            draggingTrackId = null
+                                            dragAccumulatedY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggingTrackId = null
+                                            dragAccumulatedY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragAccumulatedY += dragAmount.y
+                                            val curIdx = latestTracks.indexOfFirst {
+                                                it.id == item.id
+                                            }
+                                            if (curIdx >= 0) {
+                                                if (
+                                                    dragAccumulatedY >= rowHeightPx &&
+                                                        curIdx < latestTracks.lastIndex
+                                                ) {
+                                                    onMoveTrack(item.id, 1)
+                                                    dragAccumulatedY -= rowHeightPx
+                                                    haptics.tick()
+                                                } else if (
+                                                    dragAccumulatedY <= -rowHeightPx && curIdx > 0
+                                                ) {
+                                                    onMoveTrack(item.id, -1)
+                                                    dragAccumulatedY += rowHeightPx
+                                                    haptics.tick()
+                                                }
+                                            }
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            onMoveTrack(item.id, -1)
-                        }
-                        IconAction(
-                            WhispIcons.Outlined.KeyboardArrowDown,
-                            "下移曲目",
-                            Muted,
-                            enabled = index < queueTracks.lastIndex,
-                            haptic = HapticKind.Tick,
-                        ) {
-                            onMoveTrack(item.id, 1)
+                            Icon(
+                                WhispIcons.Outlined.DragHandle,
+                                contentDescription = "拖动排序",
+                                tint = if (isDragging) Rose else Muted,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                         if (onRemoveTrack != null && queueTracks.size > 1) {
                             IconAction(
@@ -479,6 +574,7 @@ internal fun SleepTimerDialog(
     stopAfterTrack: Boolean,
     sleepFadeSeconds: Int = 15,
     shakeExtendTimer: Boolean = false,
+    bedsideDimMode: Boolean = false,
     timerStartAnchor: TimerStartAnchor? = null,
     haptics: WhispHaptics,
     onSelectMinutes: (Int) -> Unit,
@@ -486,6 +582,7 @@ internal fun SleepTimerDialog(
     onStopAfterTrack: (Boolean) -> Unit,
     onSelectFadeSeconds: ((Int) -> Unit)? = null,
     onToggleShakeExtend: ((Boolean) -> Unit)? = null,
+    onToggleBedsideDim: ((Boolean) -> Unit)? = null,
     onJumpToStartAnchor: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -689,6 +786,14 @@ internal fun SleepTimerDialog(
                     onCheckedChange = toggleShake,
                 )
             }
+            onToggleBedsideDim?.let { toggleDim ->
+                WhispToggleRow(
+                    label = "床头微光模式",
+                    subtitle = "压低屏幕亮度并覆盖暖色低蓝光滤镜",
+                    checked = bedsideDimMode,
+                    onCheckedChange = toggleDim,
+                )
+            }
             Text(
                 "定时到期前按听觉曲线平滑淡出音量，避免突然中断",
                 style = MaterialTheme.typography.bodySmall,
@@ -762,15 +867,78 @@ internal fun SaveBookmarkDialog(
 }
 
 @Composable
+private fun BentoQuickTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    accent: Color = Rose,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val bg =
+        if (active) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow
+    val border =
+        if (active) accent.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant
+    Column(
+        modifier
+            .clip(shape)
+            .background(bg)
+            .border(0.5.dp, border, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Icon(
+                icon,
+                null,
+                tint = if (active) accent else Muted,
+                modifier = Modifier.size(20.dp),
+            )
+            if (active) {
+                Text(
+                    "已开",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (active) accent else Cream,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 internal fun PlayerMoreSheet(
     context: Context,
     currentSpeed: Float,
     audioOutputLabel: String = "切换蓝牙耳机或系统输出设备",
     bedsideDimMode: Boolean = false,
+    nightDynamics: Boolean = false,
     hasSubtitles: Boolean,
     hasWorkSubtitles: Boolean = hasSubtitles,
     onSpeedChange: (Float) -> Unit,
     onToggleBedsideDim: () -> Unit,
+    onToggleNightDynamics: () -> Unit = {},
     onOpenDetail: () -> Unit,
     onSubtitleTune: () -> Unit,
     onSubtitlePicker: () -> Unit,
@@ -780,6 +948,7 @@ internal fun PlayerMoreSheet(
     onRestart: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val haptics = rememberWhispHaptics()
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         @Composable
         fun actionRow(icon: ImageVector, title: String, subtitle: String, action: () -> Unit) {
@@ -790,9 +959,61 @@ internal fun PlayerMoreSheet(
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BentoQuickTile(
+                        icon = WhispIcons.Outlined.DarkMode,
+                        title = if (bedsideDimMode) "床头微光" else "床头微光模式",
+                        subtitle = if (bedsideDimMode) "点击退出低蓝光" else "低亮暖色常亮",
+                        active = bedsideDimMode,
+                        accent = AmberWarm,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        haptics.tick()
+                        onToggleBedsideDim()
+                        dismiss()
+                    }
+                    BentoQuickTile(
+                        icon = WhispIcons.Outlined.GraphicEq,
+                        title = "夜间防炸耳",
+                        subtitle = if (nightDynamics) "柔化峰值保护双耳" else "点击开启柔化",
+                        active = nightDynamics,
+                        accent = Rose,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        haptics.tick()
+                        onToggleNightDynamics()
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BentoQuickTile(
+                        icon = WhispIcons.Outlined.Headphones,
+                        title = "音频输出",
+                        subtitle = audioOutputLabel,
+                        active = false,
+                        accent = Lavender,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        haptics.tick()
+                        openAudioOutput(context)
+                        dismiss()
+                    }
+                    BentoQuickTile(
+                        icon = WhispIcons.Outlined.Tune,
+                        title = stringResource(R.string.label_playback_settings),
+                        subtitle = "音效、步长与隐私",
+                        active = false,
+                        accent = Lavender,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        haptics.tick()
+                        onPreferences()
+                        dismiss()
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
                 Text(
                     stringResource(R.string.label_playback_speed),
                     style = MaterialTheme.typography.labelLarge,
@@ -824,26 +1045,7 @@ internal fun PlayerMoreSheet(
                 "切换字幕文件或叠加第二语言字幕",
                 onSubtitlePicker,
             )
-            actionRow(
-                WhispIcons.Outlined.Tune,
-                stringResource(R.string.label_playback_settings),
-                "音效增强、倍速、步长、字幕与隐私",
-                onPreferences,
-            )
             actionRow(WhispIcons.Outlined.AvTimer, "精确跳转", "在当前位置前后 30 秒内按秒微调", onPreciseSeek)
-            actionRow(
-                WhispIcons.Outlined.Headphones,
-                "音频输出",
-                "当前：$audioOutputLabel · 点击切换输出设备",
-            ) {
-                openAudioOutput(context)
-            }
-            actionRow(
-                WhispIcons.Outlined.Bedtime,
-                if (bedsideDimMode) "退出床头微光模式" else "床头微光模式",
-                "压低屏幕亮度并保持字幕常亮，退出自动恢复",
-                onToggleBedsideDim,
-            )
             actionRow(WhispIcons.Outlined.Replay, "从头播放", "回到作品首曲开头重新收听", onRestart)
             Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }

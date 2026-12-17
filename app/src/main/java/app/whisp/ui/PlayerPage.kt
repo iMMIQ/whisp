@@ -87,6 +87,7 @@ internal fun PlayerPage(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var fullscreenBrightness by remember { mutableStateOf<Float?>(null) }
     var showScript by rememberSaveable(detail?.work?.id) { mutableStateOf(false) }
+    var coverCollapsed by rememberSaveable(detail?.work?.id) { mutableStateOf(false) }
     var refreshingSource by remember { mutableStateOf(false) }
     var followSignal by remember(track?.id) { mutableIntStateOf(0) }
     val sheets = rememberPlayerSheetState(track?.id)
@@ -236,15 +237,24 @@ internal fun PlayerPage(
 
     val coverImage =
         remember(detail.work.coverId) { detail.work.coverId?.let { WhispImage.Asset(it) } }
-    var ambientSeed by
+    var ambientPaletteSeed by
         remember(detail.work.coverId) {
-            mutableStateOf(cachedAmbientColor(coverImage?.diskKey) ?: RoseContainer)
+            mutableStateOf(
+                cachedAmbientPalette(coverImage?.diskKey)
+                    ?: AmbientPalette(RoseContainer, PlumContainer),
+            )
         }
-    val ambientState =
+    val ambientPrimaryState =
         animateColorAsState(
-            ambientSeed,
-            tween(if (reduced) 0 else 420, easing = FastOutSlowInEasing),
-            label = "player-ambient",
+            ambientPaletteSeed.primary,
+            tween(if (reduced) 0 else 480, easing = FastOutSlowInEasing),
+            label = "player-ambient-primary",
+        )
+    val ambientSecondaryState =
+        animateColorAsState(
+            ambientPaletteSeed.secondary,
+            tween(if (reduced) 0 else 560, easing = FastOutSlowInEasing),
+            label = "player-ambient-secondary",
         )
 
     val video =
@@ -260,6 +270,9 @@ internal fun PlayerPage(
             subtitleError != null ||
             (track.subtitleId == null && embeddedSubtitle.isNotBlank() && state.trackId == track.id)
     val coverFocusMode = !showVideo && !hasAnySubtitles && !(showScript && scripts.isNotEmpty())
+    LaunchedEffect(showVideo, coverFocusMode) {
+        if (showVideo || coverFocusMode) coverCollapsed = false
+    }
 
     // Continuous finger-following pull-down dismiss across ALL player modes.
     var dismissDragY by remember { mutableFloatStateOf(0f) }
@@ -365,31 +378,47 @@ internal fun PlayerPage(
                 }
                 .background(bg)
                 .drawWithCache {
-                    val center = Offset(size.width * 0.5f, size.height * 0.18f)
-                    val radius = maxOf(size.width, size.height) * 0.72f
-                    var cachedColor: Color = Color.Unspecified
-                    var cachedBrush: Brush? = null
+                    val primaryCenter = Offset(size.width * 0.36f, size.height * 0.16f)
+                    val primaryRadius = maxOf(size.width, size.height) * 0.72f
+                    val secondaryCenter = Offset(size.width * 0.78f, size.height * 0.62f)
+                    val secondaryRadius = maxOf(size.width, size.height) * 0.64f
+                    var cachedPrimary: Color = Color.Unspecified
+                    var cachedSecondary: Color = Color.Unspecified
+                    var cachedPrimaryBrush: Brush? = null
+                    var cachedSecondaryBrush: Brush? = null
                     onDrawBehind {
-                        val ambientColor = ambientState.value
-                        val brush =
-                            if (cachedBrush != null && cachedColor == ambientColor) {
-                                cachedBrush!!
+                        val pColor = ambientPrimaryState.value
+                        val sColor = ambientSecondaryState.value
+                        val pAlpha = if (amoled) 0.16f else 0.34f
+                        val sAlpha = if (amoled) 0.10f else 0.24f
+                        val pBrush =
+                            if (cachedPrimaryBrush != null && cachedPrimary == pColor) {
+                                cachedPrimaryBrush!!
                             } else {
-                                cachedColor = ambientColor
+                                cachedPrimary = pColor
                                 Brush.radialGradient(
                                         colors =
-                                            listOf(
-                                                ambientColor.copy(
-                                                    alpha = if (amoled) 0.18f else 0.34f,
-                                                ),
-                                                Color.Transparent,
-                                            ),
-                                        center = center,
-                                        radius = radius,
+                                            listOf(pColor.copy(alpha = pAlpha), Color.Transparent),
+                                        center = primaryCenter,
+                                        radius = primaryRadius,
                                     )
-                                    .also { cachedBrush = it }
+                                    .also { cachedPrimaryBrush = it }
                             }
-                        drawRect(brush = brush)
+                        val sBrush =
+                            if (cachedSecondaryBrush != null && cachedSecondary == sColor) {
+                                cachedSecondaryBrush!!
+                            } else {
+                                cachedSecondary = sColor
+                                Brush.radialGradient(
+                                        colors =
+                                            listOf(sColor.copy(alpha = sAlpha), Color.Transparent),
+                                        center = secondaryCenter,
+                                        radius = secondaryRadius,
+                                    )
+                                    .also { cachedSecondaryBrush = it }
+                            }
+                        drawRect(brush = pBrush)
+                        drawRect(brush = sBrush)
                     }
                 }
                 .navigationBarsPadding()
@@ -447,7 +476,14 @@ internal fun PlayerPage(
                             scope.launch { graph.library.toggleFavorite(detail.work.id) }
                         },
                         onOpenWorkDetail = { currentOpenDetail(detail.work.id) },
-                        onAmbientColor = { ambientSeed = it },
+                        onAmbientPalette = { ambientPaletteSeed = it },
+                        onToggleBedsideDim = {
+                            updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
+                        },
+                        onExtendTimerQuick = {
+                            haptics.tick()
+                            playback.extendTimer(15)
+                        },
                         onDirectSeekCue = { cue ->
                             val targetPos = (cue.startMs + currentTrackOffsetMs).coerceAtLeast(0L)
                             haptics.tick()
@@ -517,6 +553,10 @@ internal fun PlayerPage(
                     dismissDragModifier = dismissDragModifier,
                 )
             }
+            val toggleBedsideDim =
+                remember(scope, graph) {
+                    { updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) } }
+                }
             if (width > height) {
                 Row(Modifier.fillMaxSize().displayCutoutPadding()) {
                     if (showVideo) {
@@ -531,11 +571,13 @@ internal fun PlayerPage(
                             audioOnly = audioOnly,
                             hasScripts = scripts.isNotEmpty(),
                             showScript = showScript,
+                            bedsideDimMode = settings.bedsideDimMode,
                             playback = playback,
                             dismissDragModifier = dismissDragModifier,
                             onToggleScript = { showScript = !showScript },
+                            onToggleBedsideDim = toggleBedsideDim,
                             onOpenWorkDetail = onOpenWorkDetail,
-                            onAmbientColor = { ambientSeed = it },
+                            onAmbientPalette = { ambientPaletteSeed = it },
                             back = back,
                             onFullscreen = { fullscreen = true },
                             modifier = Modifier.fillMaxHeight().width(width * .55f),
@@ -548,11 +590,14 @@ internal fun PlayerPage(
                             audioOnly = audioOnly,
                             hasScripts = scripts.isNotEmpty(),
                             showScript = showScript,
+                            bedsideDimMode = settings.bedsideDimMode,
+                            playing = state.playing,
                             playback = playback,
                             dismissDragModifier = dismissDragModifier,
                             onToggleScript = { showScript = !showScript },
+                            onToggleBedsideDim = toggleBedsideDim,
                             onOpenWorkDetail = onOpenWorkDetail,
-                            onAmbientColor = { ambientSeed = it },
+                            onAmbientPalette = { ambientPaletteSeed = it },
                             back = back,
                             modifier = Modifier.fillMaxHeight().width(width * .40f),
                         )
@@ -570,14 +615,35 @@ internal fun PlayerPage(
                             audioOnly = audioOnly,
                             hasScripts = scripts.isNotEmpty(),
                             showScript = showScript,
+                            bedsideDimMode = settings.bedsideDimMode,
                             onToggleAudioOnly = { playback.setAudioOnly(!audioOnly) },
                             onToggleScript = { showScript = !showScript },
+                            onToggleBedsideDim = toggleBedsideDim,
                             onOpenWorkDetail = onOpenWorkDetail,
                             back = back,
                             overlayBackdrop = false,
                             modifier = dismissDragModifier,
                         )
                         controls(Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(), false)
+                    } else if (!showVideo && coverCollapsed) {
+                        CollapsedPlayerCoverBar(
+                            detail = detail,
+                            coverImage = coverImage,
+                            video = video,
+                            audioOnly = audioOnly,
+                            hasScripts = scripts.isNotEmpty(),
+                            showScript = showScript,
+                            bedsideDimMode = settings.bedsideDimMode,
+                            onToggleAudioOnly = { playback.setAudioOnly(!audioOnly) },
+                            onToggleScript = { showScript = !showScript },
+                            onToggleBedsideDim = toggleBedsideDim,
+                            onExpandCover = { coverCollapsed = false },
+                            onOpenWorkDetail = onOpenWorkDetail,
+                            onAmbientPalette = { ambientPaletteSeed = it },
+                            back = back,
+                            modifier = dismissDragModifier,
+                        )
+                        controls(Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(), true)
                     } else {
                         PlayerCover(
                             detail = detail,
@@ -590,11 +656,17 @@ internal fun PlayerPage(
                             audioOnly = audioOnly,
                             hasScripts = scripts.isNotEmpty(),
                             showScript = showScript,
+                            bedsideDimMode = settings.bedsideDimMode,
                             playback = playback,
                             dismissDragModifier = dismissDragModifier,
                             onToggleScript = { showScript = !showScript },
+                            onToggleBedsideDim = toggleBedsideDim,
+                            onCollapseCover =
+                                if (!showVideo) {
+                                    { coverCollapsed = true }
+                                } else null,
                             onOpenWorkDetail = onOpenWorkDetail,
-                            onAmbientColor = { ambientSeed = it },
+                            onAmbientPalette = { ambientPaletteSeed = it },
                             back = back,
                             onFullscreen = { fullscreen = true },
                             modifier =
@@ -637,7 +709,8 @@ internal fun PlayerPage(
                 )
             }
             if (playerWindow.bedsideDimOverlayVisible) {
-                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.28f)))
+                // Warm low-blue-light nocturnal filter veil over the player in bedside dim mode.
+                Box(Modifier.matchParentSize().background(Color(0xFF140B07).copy(alpha = 0.36f)))
             }
         }
     }

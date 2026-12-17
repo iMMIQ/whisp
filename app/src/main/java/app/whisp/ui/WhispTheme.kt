@@ -24,6 +24,12 @@ val Raised = Color(0xFF33253E)
 val Rose = Color(0xFFEE9EBE)
 val RoseContainer = Color(0xFF4A2A40)
 val PlumContainer = Color(0xFF3B2744)
+val Lavender = Color(0xFFD5B1E6)
+val LavenderContainer = Color(0xFF39274A)
+val Sage = Color(0xFF8FD3B6)
+val SageContainer = Color(0xFF1D3A31)
+val AmberWarm = Color(0xFFE7B68A)
+val AmberContainer = Color(0xFF3F2B1D)
 val Cream = Color(0xFFF9EDF3)
 val Muted = Color(0xFFBBA9C5)
 val ErrorRose = Color(0xFFF28B95)
@@ -39,6 +45,8 @@ private val AmoledRaised = Color(0xFF261D31)
 internal val LocalReducedMotion = staticCompositionLocalOf { false }
 
 internal val LocalAmoledBlack = staticCompositionLocalOf { false }
+
+internal val LocalBottomChromePadding = staticCompositionLocalOf { 0.dp }
 
 internal val TabularNumeralStyle = TextStyle(fontFeatureSettings = "tnum")
 
@@ -119,9 +127,9 @@ private fun whispColorScheme(amoledBlack: Boolean): ColorScheme {
         onSecondary = Ink,
         secondaryContainer = PlumContainer,
         onSecondaryContainer = Rose,
-        tertiary = Color(0xFFD5B1E6),
+        tertiary = Lavender,
         onTertiary = Ink,
-        tertiaryContainer = Color(0xFF39274A),
+        tertiaryContainer = LavenderContainer,
         onTertiaryContainer = Cream,
         background = bg,
         onBackground = Cream,

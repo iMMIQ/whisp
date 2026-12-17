@@ -57,6 +57,7 @@ internal fun LibraryPage(
         remember(graph) { graph.library.observeRecentProgress(limit = 2) }
             .collectAsStateWithLifecycle(initialValue = emptyList())
     val progressSummariesState = graph.library.workProgressSummaries.collectAsStateWithLifecycle()
+    val subtitleWorkIdsState = graph.library.subtitleWorkIds.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(LibraryTab.ALL) }
     var series by rememberSaveable { mutableStateOf<String?>(null) }
@@ -75,6 +76,7 @@ internal fun LibraryPage(
     var activePlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingPlaylist by rememberSaveable { mutableStateOf(false) }
     var newPlaylistName by rememberSaveable { mutableStateOf("") }
+    var quickActionWork by remember { mutableStateOf<WorkEntity?>(null) }
     val allGridState = rememberLazyGridState()
     val allListState = rememberLazyListState()
     val favGridState = rememberLazyGridState()
@@ -103,12 +105,13 @@ internal fun LibraryPage(
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
 
-    val hasAdvancedFilter =
-        filterSourceId != null ||
-            filterListen != ListenFilter.ALL ||
-            filterSubtitlesOnly ||
-            filterArtist.isNotBlank() ||
-            filterTag.isNotBlank()
+    val activeFilterCount =
+        (if (filterSourceId != null) 1 else 0) +
+            (if (filterListen != ListenFilter.ALL) 1 else 0) +
+            (if (filterSubtitlesOnly) 1 else 0) +
+            (if (filterArtist.isNotBlank()) 1 else 0) +
+            (if (filterTag.isNotBlank()) 1 else 0)
+    val hasAdvancedFilter = activeFilterCount > 0
 
     fun clearFilters() {
         filterSourceId = null
@@ -235,6 +238,8 @@ internal fun LibraryPage(
                 else graph.library.loadResumeWork(candidate.workId)?.to(candidate)
         }
 
+    val showWorkListControls =
+        tab != LibraryTab.PLAYLISTS && (tab != LibraryTab.SERIES || series != null)
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
@@ -250,8 +255,6 @@ internal fun LibraryPage(
                     modifier = Modifier.semantics { heading() },
                 )
             }
-            val showWorkListControls =
-                tab != LibraryTab.PLAYLISTS && (tab != LibraryTab.SERIES || series != null)
             IconAction(
                 WhispIcons.Outlined.Search,
                 stringResource(R.string.action_search_works),
@@ -260,32 +263,6 @@ internal fun LibraryPage(
             ) {
                 searching = !searching
                 if (!searching) query = ""
-            }
-            if (showWorkListControls) {
-                IconAction(
-                    libraryLayoutIcon(settings.libraryLayout),
-                    stringResource(R.string.action_switch_layout),
-                    tint = if (settings.libraryLayout != LibraryLayout.GRID) Rose else Cream,
-                    haptic = HapticKind.Tick,
-                ) {
-                    layoutSheet = true
-                }
-                IconAction(
-                    WhispIcons.Outlined.Tune,
-                    "筛选作品",
-                    tint = if (hasAdvancedFilter) Rose else Cream,
-                    haptic = HapticKind.Tick,
-                ) {
-                    filterSheet = true
-                }
-                IconAction(
-                    WhispIcons.Outlined.SwapVert,
-                    stringResource(R.string.action_toggle_order),
-                    tint = if (settings.librarySort != LibrarySort.ADDED_DESC) Rose else Cream,
-                    haptic = HapticKind.Tick,
-                ) {
-                    sortSheet = true
-                }
             }
         }
         WhispExpandVisibility(visible = searching) {
@@ -336,6 +313,16 @@ internal fun LibraryPage(
                     }
                 } else null,
         )
+        if (showWorkListControls && visibleCount > 0) {
+            LibraryViewStatusBar(
+                sortKey = settings.librarySort,
+                layout = settings.libraryLayout,
+                activeFilterCount = activeFilterCount,
+                onOpenSort = { sortSheet = true },
+                onOpenFilter = { filterSheet = true },
+                onOpenLayout = { layoutSheet = true },
+            )
+        }
         WhispExpandVisibility(visible = hasAdvancedFilter && tab != LibraryTab.PLAYLISTS) {
             val activeChips = buildList {
                 filterSourceId?.let { srcId ->
@@ -407,10 +394,17 @@ internal fun LibraryPage(
                         )
                     }
                 } else {
+                    val bottomChrome = LocalBottomChromePadding.current
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         state = seriesListState,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        contentPadding =
+                            PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 10.dp,
+                                bottom = 10.dp + bottomChrome,
+                            ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(filteredSeries, key = { it.series }) { item ->
@@ -485,6 +479,8 @@ internal fun LibraryPage(
                     tag = "library-list",
                     progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
                     offlineOf = { it.offlineAttachments },
+                    hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
+                    onLongClick = { quickActionWork = it },
                     header =
                         latestResume?.let { (work, progress) ->
                             {
@@ -492,6 +488,8 @@ internal fun LibraryPage(
                                     ContinueListeningBanner(
                                         work = work,
                                         progress = progress,
+                                        progressFraction =
+                                            progressSummariesState.value[work.id]?.fraction(),
                                         onOpenDetail = { open(work.id) },
                                         onResumePlay = { resumePlay(work.id) },
                                     )
@@ -509,6 +507,8 @@ internal fun LibraryPage(
                     compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
                     progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
                     offlineOf = { it.offlineAttachments },
+                    hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
+                    onLongClick = { quickActionWork = it },
                     header =
                         latestResume?.let { (work, progress) ->
                             {
@@ -519,6 +519,8 @@ internal fun LibraryPage(
                                     ContinueListeningBanner(
                                         work = work,
                                         progress = progress,
+                                        progressFraction =
+                                            progressSummariesState.value[work.id]?.fraction(),
                                         onOpenDetail = { open(work.id) },
                                         onResumePlay = { resumePlay(work.id) },
                                     )
@@ -590,6 +592,26 @@ internal fun LibraryPage(
                 )
             },
             onDismiss = { layoutSheet = false },
+        )
+    }
+
+    quickActionWork?.let { targetWork ->
+        WorkQuickActionsSheet(
+            work = targetWork,
+            onPlay = { resumePlay(targetWork.id) },
+            onToggleFavorite = {
+                scope.launch { graph.library.toggleFavorite(targetWork.id) }
+            },
+            onDownload = {
+                scope.launchGuarded(
+                    onError = { graph.messages.tryEmit(it.message ?: "下载失败") },
+                ) {
+                    graph.offline.downloadWork(targetWork.id)
+                    graph.messages.tryEmit("已开始离线下载")
+                }
+            },
+            onOpenDetail = { open(targetWork.id) },
+            onDismiss = { quickActionWork = null },
         )
     }
 

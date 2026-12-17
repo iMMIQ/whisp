@@ -420,6 +420,13 @@ class LibraryStore(
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
     }
 
+    val subtitleWorkIds: StateFlow<Set<String>> by lazy {
+        dao.observeSubtitleWorkIds()
+            .map { it.toSet() }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptySet())
+    }
+
     val bookmarks: StateFlow<List<BookmarkEntity>> by lazy {
         dao.observeBookmarks().stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
     }

@@ -58,7 +58,9 @@ internal data class PlayerSubtitleViewState(
 internal data class PlayerSheetActions(
     val onToggleFavorite: () -> Unit,
     val onOpenWorkDetail: () -> Unit,
-    val onAmbientColor: (Color) -> Unit,
+    val onAmbientPalette: (AmbientPalette) -> Unit,
+    val onToggleBedsideDim: () -> Unit,
+    val onExtendTimerQuick: () -> Unit,
     val onDirectSeekCue: (Cue) -> Unit,
     val onLongPressSubtitle: (Cue) -> Unit,
     val onSaveLoopAsBookmark: () -> Unit,
@@ -267,6 +269,13 @@ private fun TimelineLabels(
     }
 }
 
+private data class StatusPillSpec(
+    val key: String,
+    val text: String,
+    val accent: Color,
+    val onClick: () -> Unit,
+)
+
 @Composable
 internal fun ActiveModifiersRow(
     state: PlaybackState,
@@ -274,6 +283,8 @@ internal fun ActiveModifiersRow(
     trackOffsetMs: Long,
     markA: Long,
     workVolumeDb: Float = 0f,
+    onToggleBedsideDim: () -> Unit = {},
+    onExtendTimerQuick: () -> Unit = {},
     onOpenPreferences: () -> Unit,
     onOpenSubtitleTune: () -> Unit,
     onOpenTimer: () -> Unit,
@@ -285,6 +296,7 @@ internal fun ActiveModifiersRow(
         remember(
             state.speed,
             state.shuffleEnabled,
+            settings.bedsideDimMode,
             settings.swapChannels,
             settings.nightDynamics,
             settings.highPassFilter,
@@ -301,9 +313,30 @@ internal fun ActiveModifiersRow(
             state.timerStopAfterTrack,
         ) {
             buildList {
+                if (settings.bedsideDimMode) {
+                    add(StatusPillSpec("mod-bedside", "床头微光", AmberWarm, onToggleBedsideDim))
+                    if (state.timerEnd > 0L && remainingMin > 0) {
+                        add(
+                            StatusPillSpec(
+                                "mod-extend-15",
+                                "+15分",
+                                AmberWarm,
+                                onExtendTimerQuick,
+                            ),
+                        )
+                    }
+                }
                 if (abs(state.speed - 1f) > 0.01f)
-                    add(Triple("mod-speed", formatSpeedLabel(state.speed), onOpenPreferences))
-                if (state.shuffleEnabled) add(Triple("mod-shuffle", "随机", onToggleShuffle))
+                    add(
+                        StatusPillSpec(
+                            "mod-speed",
+                            formatSpeedLabel(state.speed),
+                            Rose,
+                            onOpenPreferences,
+                        ),
+                    )
+                if (state.shuffleEnabled)
+                    add(StatusPillSpec("mod-shuffle", "随机", Lavender, onToggleShuffle))
                 if (
                     settings.hasDspEffects ||
                         settings.volumeGain < 0.99f ||
@@ -323,23 +356,38 @@ internal fun ActiveModifiersRow(
                             add("音量${(settings.volumeGain * 100f).roundToInt()}%")
                     }
                         .joinToString("·")
-                    add(Triple("mod-audio", label, onOpenPreferences))
+                    add(StatusPillSpec("mod-audio", label, Rose, onOpenPreferences))
                 }
                 if (trackOffsetMs != 0L) {
                     val sign = if (trackOffsetMs > 0) "+" else ""
-                    add(Triple("mod-offset", "字幕 $sign${trackOffsetMs}ms", onOpenSubtitleTune))
+                    add(
+                        StatusPillSpec(
+                            "mod-offset",
+                            "字幕 $sign${trackOffsetMs}ms",
+                            Lavender,
+                            onOpenSubtitleTune,
+                        ),
+                    )
                 }
                 if (state.loopStart >= 0L || markA >= 0L) {
                     val text =
                         if (state.loopStart >= 0L)
                             "A–B ${clock(state.loopStart)}–${clock(state.loopEnd)}"
                         else "A ${clock(markA)}"
-                    add(Triple("mod-loop", text, onToggleInlineAb))
+                    add(StatusPillSpec("mod-loop", text, Rose, onToggleInlineAb))
                 }
                 when {
                     state.timerEnd > 0L && remainingMin > 0 ->
-                        add(Triple("mod-timer", "定时 ${remainingMin}分", onOpenTimer))
-                    state.timerStopAfterTrack -> add(Triple("mod-stop-track", "播完本曲停", onOpenTimer))
+                        add(
+                            StatusPillSpec(
+                                "mod-timer",
+                                "定时 ${remainingMin}分",
+                                Lavender,
+                                onOpenTimer,
+                            ),
+                        )
+                    state.timerStopAfterTrack ->
+                        add(StatusPillSpec("mod-stop-track", "播完本曲停", Lavender, onOpenTimer))
                 }
             }
         }
@@ -350,7 +398,7 @@ internal fun ActiveModifiersRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(pills, key = { it.first }) { (_, text, onClick) -> StatusPill(text, onClick) }
+        items(pills, key = { it.key }) { pill -> StatusPill(pill.text, pill.accent, pill.onClick) }
     }
 }
 
@@ -404,7 +452,7 @@ internal fun PlayerErrorBanner(
 }
 
 @Composable
-private fun StatusPill(text: String, onClick: () -> Unit) {
+private fun StatusPill(text: String, accent: Color = Rose, onClick: () -> Unit) {
     val shape = RoundedCornerShape(999.dp)
     // Enlarged 48dp minimum touch area while preserving compact visual capsule.
     Box(
@@ -416,11 +464,11 @@ private fun StatusPill(text: String, onClick: () -> Unit) {
     ) {
         Box(
             Modifier.clip(shape)
-                .background(Rose.copy(alpha = 0.14f))
-                .border(0.5.dp, Rose.copy(alpha = 0.32f), shape)
+                .background(accent.copy(alpha = 0.14f))
+                .border(0.5.dp, accent.copy(alpha = 0.34f), shape)
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
-            Text(text, color = Rose, style = MaterialTheme.typography.labelSmall.tnum)
+            Text(text, color = accent, style = MaterialTheme.typography.labelSmall.tnum)
         }
     }
 }
@@ -673,10 +721,11 @@ internal fun PlayerControls(
                     track = track,
                     coverImage = coverImage,
                     video = video,
+                    playing = state.playing,
                     dismissDragModifier = dismissDragModifier,
                     onToggleFavorite = actions.onToggleFavorite,
                     onOpenWorkDetail = actions.onOpenWorkDetail,
-                    onAmbientColor = actions.onAmbientColor,
+                    onAmbientPalette = actions.onAmbientPalette,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             else ->
@@ -718,6 +767,8 @@ internal fun PlayerControls(
                 trackOffsetMs = subtitles.trackOffsetMs,
                 markA = markA,
                 workVolumeDb = detail.work.volumeOffsetDb,
+                onToggleBedsideDim = actions.onToggleBedsideDim,
+                onExtendTimerQuick = actions.onExtendTimerQuick,
                 onOpenPreferences = actions.onOpenPreferences,
                 onOpenSubtitleTune = actions.onOpenSubtitleTune,
                 onOpenTimer = actions.onOpenTimer,
@@ -794,13 +845,30 @@ internal fun PlayerControls(
                         }
                     },
                 )
+                val playCornerRadius by
+                    animateDpAsState(
+                        targetValue = if (state.playWhenReady) 20.dp else 31.dp,
+                        animationSpec =
+                            if (reduced) snap()
+                            else
+                                spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                        label = "play-shape-morph",
+                    )
                 FilledIconButton(
                     onClick = {
                         haptics.confirm()
                         playback.togglePlay()
                     },
-                    modifier = Modifier.size(62.dp),
-                    shape = CircleShape,
+                    modifier =
+                        Modifier.size(64.dp).graphicsLayer {
+                            val s = scaleState.value
+                            scaleX = s
+                            scaleY = s
+                        },
+                    shape = RoundedCornerShape(playCornerRadius),
                     interactionSource = interaction,
                     colors =
                         if (amoled)
@@ -821,11 +889,7 @@ internal fun PlayerControls(
                         Icon(
                             if (playing) WhispIcons.Filled.Pause else WhispIcons.Filled.PlayArrow,
                             playControlLabel(state),
-                            Modifier.size(32.dp).graphicsLayer {
-                                val s = scaleState.value
-                                scaleX = s
-                                scaleY = s
-                            },
+                            Modifier.size(32.dp),
                         )
                     }
                 }

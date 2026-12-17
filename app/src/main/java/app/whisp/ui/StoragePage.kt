@@ -67,9 +67,16 @@ internal fun StoragePage(
                 modifier = Modifier.padding(start = 6.dp).semantics { heading() },
             )
         }
+        val bottomChrome = LocalBottomChromePadding.current
         LazyColumn(
             Modifier.widthIn(max = 760.dp).fillMaxSize().testTag("storage-page"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding =
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 14.dp,
+                    bottom = 14.dp + bottomChrome,
+                ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(key = "storage-overview") { StorageOverviewCard(usage) }

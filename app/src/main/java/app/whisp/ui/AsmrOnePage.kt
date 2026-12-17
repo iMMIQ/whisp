@@ -375,10 +375,17 @@ internal fun AsmrOnePage(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
                     if (!requiresAuthForActiveTab && useListView) {
+                        val bottomChrome = LocalBottomChromePadding.current
                         LazyColumn(
                             Modifier.fillMaxSize().testTag("asmr-results"),
                             state = list,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            contentPadding =
+                                PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 10.dp,
+                                    bottom = 10.dp + bottomChrome,
+                                ),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(gridItems, key = { it.entity.id }) { item ->

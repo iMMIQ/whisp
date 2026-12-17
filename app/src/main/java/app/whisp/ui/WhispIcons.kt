@@ -139,6 +139,7 @@ object WhispIcons {
             outlined(
                 "M5,18h14v2L5,20v-2ZM9.6,15.3L5,10.7l2,-1.9l2.6,2.6L17,4l2,2l-9.4,9.3Z",
             )
+        val DragHandle by outlined("M20,9H4v2h16V9ZM4,15h16v-2H4v2Z")
         val ErrorOutline by
             outlined(
                 "M11,15h2v2h-2v-2ZM11,7h2v6h-2L11,7ZM11.99,2C6.47,2,2,6.48,2,12s4.47,10,9.99,10C17.52,22,22,17.52,22,12S17.52,2,11.99,2ZM12,20c-4.42,0,-8,-3.58,-8,-8s3.58,-8,8,-8s8,3.58,8,8s-3.58,8,-8,8Z",
