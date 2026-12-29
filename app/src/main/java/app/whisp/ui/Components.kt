@@ -806,17 +806,26 @@ internal fun WhispTextField(
         val state = rememberTextFieldState(initialText = value)
         val latestOnValueChange by rememberUpdatedState(onValueChange)
         var lastSyncedValue by remember { mutableStateOf(value) }
+        val pendingLocalValues = remember { ArrayDeque<String>() }
         LaunchedEffect(state) {
             snapshotFlow { state.text.toString() }
                 .collect { current ->
                     if (current != lastSyncedValue) {
                         lastSyncedValue = current
+                        pendingLocalValues.addLast(current)
+                        if (pendingLocalValues.size > 32) pendingLocalValues.removeFirst()
                         latestOnValueChange(current)
                     }
                 }
         }
         LaunchedEffect(value) {
+            val pendingIndex = pendingLocalValues.indexOf(value)
+            if (pendingIndex >= 0) {
+                repeat(pendingIndex + 1) { pendingLocalValues.removeFirst() }
+                return@LaunchedEffect
+            }
             if (value != lastSyncedValue) {
+                pendingLocalValues.clear()
                 lastSyncedValue = value
                 if (state.text.toString() != value) {
                     state.setTextAndPlaceCursorAtEnd(value)

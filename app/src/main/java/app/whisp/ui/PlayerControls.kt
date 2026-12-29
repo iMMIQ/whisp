@@ -931,7 +931,7 @@ internal fun PlayerControls(
                 onLongClick = if (subtitles.cues.isNotEmpty()) ({ jumpCue(-1) }) else null,
                 onClick = { playback.skip(-settings.skipSeconds * 1000L) },
             )
-            Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
                 val scaleState =

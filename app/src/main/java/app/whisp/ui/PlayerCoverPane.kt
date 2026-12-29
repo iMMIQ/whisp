@@ -689,7 +689,7 @@ internal fun SubtitleTeaserPillSurface(
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text?.takeIf { it.isNotBlank() } ?: "点击查看沉浸字幕",
+            text?.takeIf { it.isNotBlank() } ?: "点击查看字幕",
             style = MaterialTheme.typography.bodySmall,
             color = ext.textPrimary.copy(alpha = 0.92f),
             maxLines = 1,

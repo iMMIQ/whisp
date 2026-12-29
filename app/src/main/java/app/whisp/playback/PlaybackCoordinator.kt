@@ -540,7 +540,7 @@ class PlaybackCoordinator(
         }
         return scope.launch {
             if (isBlockedBySpeakerGuardSuspended()) {
-                messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
+                messages.tryEmit("已开启外放前确认，请连接耳机或打开应用确认")
                 return@launch
             }
             val current = activePlayer

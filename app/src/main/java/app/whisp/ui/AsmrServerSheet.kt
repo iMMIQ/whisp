@@ -161,7 +161,6 @@ internal fun AsmrServerSheet(
                 color = ext.textPrimary,
             )
 
-            // 1. 节点切换与测速
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "服务器节点",
@@ -239,7 +238,6 @@ internal fun AsmrServerSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-            // 2. 账号登录与会话管理
             Text(
                 "ASMR.ONE 账号",
                 style = MaterialTheme.typography.labelLarge,
@@ -350,7 +348,6 @@ internal fun AsmrServerSheet(
                 }
             }
 
-            // 3. 高级与自定义配置（默认折叠）
             Row(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))

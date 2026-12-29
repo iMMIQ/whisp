@@ -46,4 +46,46 @@ class WhispTextFieldPasswordTest {
         composeRule.waitForIdle()
         assertEquals("next", secret)
     }
+
+    @Test
+    fun delayedEchoDoesNotOverwriteSubsequentInput() {
+        var displayed by mutableStateOf("")
+        val emitted = mutableListOf<String>()
+        composeRule.setContent {
+            WhispTheme {
+                WhispTextField(
+                    value = displayed,
+                    onValueChange = { emitted += it },
+                    label = "密码",
+                    password = true,
+                    modifier = Modifier.testTag("secret-field"),
+                )
+            }
+        }
+
+        val field = composeRule.onNodeWithTag("secret-field")
+        field.performTextInput("a")
+        composeRule.waitForIdle()
+        field.performTextInput("b")
+        composeRule.waitForIdle()
+        assertEquals(listOf("a", "ab"), emitted)
+
+        // Deliver a stale echo for the earlier keystroke; local state must keep "ab".
+        composeRule.runOnUiThread { displayed = "a" }
+        composeRule.waitForIdle()
+
+        field.performTextInput("c")
+        composeRule.waitForIdle()
+        assertEquals("abc", emitted.last())
+
+        // Once caught up, an external reset still clears the field cleanly.
+        composeRule.runOnUiThread { displayed = "abc" }
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { displayed = "" }
+        composeRule.waitForIdle()
+
+        field.performTextInput("z")
+        composeRule.waitForIdle()
+        assertEquals("z", emitted.last())
+    }
 }

@@ -243,7 +243,7 @@ internal fun SettingsPage(
                     add("音量${(settings.volumeGain * 100f).roundToInt()}%")
             }
             if (active.isEmpty()) {
-                if (settings.speakerGuard) "原声双耳 · 外放拦截开" else "原声双耳"
+                if (settings.speakerGuard) "原声双耳 · 外放前确认开" else "原声双耳"
             } else {
                 active.joinToString(" · ")
             }

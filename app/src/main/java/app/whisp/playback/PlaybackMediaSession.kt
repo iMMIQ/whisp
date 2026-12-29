@@ -122,7 +122,7 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                             try {
                                 if (graph.playback.isBlockedBySpeakerGuardSuspended()) {
                                     graph.messages.tryEmit(
-                                        "已开启外放防社死，请连接耳机或打开应用确认",
+                                        "已开启外放前确认，请连接耳机或打开应用确认",
                                     )
                                     future.set(null)
                                     return@launch
@@ -340,8 +340,8 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     isForPlayback: Boolean,
                 ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.ioResult {
                     if (isForPlayback && graph.playback.isBlockedBySpeakerGuardSuspended()) {
-                        graph.messages.tryEmit("已开启外放防社死，请连接耳机或打开应用确认")
-                        error("已开启外放防社死")
+                        graph.messages.tryEmit("已开启外放前确认，请连接耳机或打开应用确认")
+                        error("已开启外放前确认")
                     }
                     val snapshot = catalog.snapshot() ?: error("暂无播放记录")
                     if (isForPlayback) {
