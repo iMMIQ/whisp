@@ -82,11 +82,12 @@ class LibraryMigrationTest {
                     LibraryDatabase.MIGRATION_2_3,
                     LibraryDatabase.MIGRATION_3_4,
                     LibraryDatabase.MIGRATION_4_5,
+                    LibraryDatabase.MIGRATION_5_6,
                 )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
             val dao = migrated.library()
             val work = dao.work("w1")
             assertNotNull(work)
@@ -165,11 +166,12 @@ class LibraryMigrationTest {
                     LibraryDatabase.MIGRATION_2_3,
                     LibraryDatabase.MIGRATION_3_4,
                     LibraryDatabase.MIGRATION_4_5,
+                    LibraryDatabase.MIGRATION_5_6,
                 )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
             val dao = migrated.library()
             val work = dao.work("w1")!!
             assertEquals("rain", work.userTags)

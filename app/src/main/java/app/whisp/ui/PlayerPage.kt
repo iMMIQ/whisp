@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -37,14 +38,18 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -271,20 +276,18 @@ internal fun PlayerPage(
                 label = "player-ambient-secondary",
             )
 
-        // Subtle organic mesh drift ONLY while actively playing (zero wakeups when paused).
+        // Subtle organic mesh drift ONLY while resumed & playing (~25fps, zero background wakeups).
+        val lifecycleOwner = LocalLifecycleOwner.current
         var meshPhase by remember { mutableFloatStateOf(0f) }
         val driftActive = state.playing && !reduced && !amoled
-        LaunchedEffect(driftActive) {
+        LaunchedEffect(driftActive, lifecycleOwner) {
             if (!driftActive) return@LaunchedEffect
-            var lastNanos = 0L
-            val twoPi = (2.0 * PI).toFloat()
-            while (isActive) {
-                withFrameNanos { frameNanos ->
-                    if (lastNanos != 0L) {
-                        val dtSec = ((frameNanos - lastNanos) * 1e-9f).coerceAtMost(0.1f)
-                        meshPhase = (meshPhase + dtSec * 0.24f) % twoPi
-                    }
-                    lastNanos = frameNanos
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val twoPi = (2.0 * PI).toFloat()
+                val step = 0.04f * 0.24f
+                while (isActive) {
+                    delay(40L)
+                    meshPhase = (meshPhase + step) % twoPi
                 }
             }
         }
@@ -454,92 +457,89 @@ internal fun PlayerPage(
                     },
             ) {
                 // Soft blurred artwork wash behind the fluid mesh on Android 12+ (non-AMOLED).
+                // Downsample to 128px before blurring so texture RAM & GPU ALU stay minimal.
                 if (Build.VERSION.SDK_INT >= 31 && !amoled && !showVideo && coverImage != null) {
                     Artwork(
                         image = coverImage,
                         description = null,
+                        decodeSizePx = 128,
                         modifier =
                             Modifier.matchParentSize()
                                 .alpha(if (ext.isDark) 0.14f else 0.08f)
-                                .blur(58.dp),
+                                .blur(20.dp),
                     )
                 }
-                // 3-blob breathing radial ambient mesh backdrop.
+                // 3-blob breathing radial ambient mesh backdrop: shaders cached at origin, only
+                // translated per tick for zero per-frame Shader/List allocation.
                 Box(
                     Modifier.matchParentSize().drawWithCache {
                         val maxDim = maxOf(size.width, size.height)
                         val pRadius = maxDim * 0.74f
                         val sRadius = maxDim * 0.66f
                         val aRadius = maxDim * 0.56f
+                        val pColor = ambientPrimaryState.value
+                        val sColor = ambientSecondaryState.value
+                        val aColor = ext.accent
+                        val pAlpha =
+                            when {
+                                amoled -> 0.12f
+                                ext.isDark -> 0.42f
+                                else -> 0.22f
+                            }
+                        val sAlpha =
+                            when {
+                                amoled -> 0.06f
+                                ext.isDark -> 0.30f
+                                else -> 0.15f
+                            }
+                        val aAlpha =
+                            when {
+                                amoled -> 0.0f
+                                ext.isDark -> 0.14f
+                                else -> 0.10f
+                            }
+                        val pBrush =
+                            Brush.radialGradient(
+                                colors = listOf(pColor.copy(alpha = pAlpha), Color.Transparent),
+                                center = Offset.Zero,
+                                radius = pRadius,
+                            )
+                        val sBrush =
+                            Brush.radialGradient(
+                                colors = listOf(sColor.copy(alpha = sAlpha), Color.Transparent),
+                                center = Offset.Zero,
+                                radius = sRadius,
+                            )
+                        val aBrush =
+                            if (aAlpha > 0f) {
+                                Brush.radialGradient(
+                                    colors = listOf(aColor.copy(alpha = aAlpha), Color.Transparent),
+                                    center = Offset.Zero,
+                                    radius = aRadius,
+                                )
+                            } else null
                         onDrawBehind {
                             val phase = meshPhase
-                            val pColor = ambientPrimaryState.value
-                            val sColor = ambientSecondaryState.value
-                            val aColor = ext.accent
-                            val pAlpha =
-                                when {
-                                    amoled -> 0.12f
-                                    ext.isDark -> 0.42f
-                                    else -> 0.22f
+                            val px = size.width * (0.34f + 0.08f * cos(phase))
+                            val py = size.height * (0.16f + 0.05f * sin(phase))
+                            val sx = size.width * (0.76f - 0.07f * sin(phase * 0.8f))
+                            val sy = size.height * (0.62f + 0.06f * cos(phase * 0.8f))
+                            translate(px, py) {
+                                drawCircle(brush = pBrush, radius = pRadius, center = Offset.Zero)
+                            }
+                            translate(sx, sy) {
+                                drawCircle(brush = sBrush, radius = sRadius, center = Offset.Zero)
+                            }
+                            if (aBrush != null) {
+                                val ax = size.width * (0.24f + 0.06f * sin(phase * 1.2f))
+                                val ay = size.height * (0.82f - 0.04f * cos(phase * 1.2f))
+                                translate(ax, ay) {
+                                    drawCircle(
+                                        brush = aBrush,
+                                        radius = aRadius,
+                                        center = Offset.Zero,
+                                    )
                                 }
-                            val sAlpha =
-                                when {
-                                    amoled -> 0.06f
-                                    ext.isDark -> 0.30f
-                                    else -> 0.15f
-                                }
-                            val aAlpha =
-                                when {
-                                    amoled -> 0.0f
-                                    ext.isDark -> 0.14f
-                                    else -> 0.10f
-                                }
-                            val pCenter =
-                                Offset(
-                                    size.width * (0.34f + 0.08f * cos(phase)),
-                                    size.height * (0.16f + 0.05f * sin(phase)),
-                                )
-                            val sCenter =
-                                Offset(
-                                    size.width * (0.76f - 0.07f * sin(phase * 0.8f)),
-                                    size.height * (0.62f + 0.06f * cos(phase * 0.8f)),
-                                )
-                            val aCenter =
-                                Offset(
-                                    size.width * (0.24f + 0.06f * sin(phase * 1.2f)),
-                                    size.height * (0.82f - 0.04f * cos(phase * 1.2f)),
-                                )
-                            drawRect(
-                                brush =
-                                    Brush.radialGradient(
-                                        colors =
-                                            listOf(pColor.copy(alpha = pAlpha), Color.Transparent),
-                                        center = pCenter,
-                                        radius = pRadius,
-                                    ),
-                            )
-                            drawRect(
-                                brush =
-                                    Brush.radialGradient(
-                                        colors =
-                                            listOf(sColor.copy(alpha = sAlpha), Color.Transparent),
-                                        center = sCenter,
-                                        radius = sRadius,
-                                    ),
-                            )
-                            if (aAlpha > 0f) {
-                                drawRect(
-                                    brush =
-                                        Brush.radialGradient(
-                                            colors =
-                                                listOf(
-                                                    aColor.copy(alpha = aAlpha),
-                                                    Color.Transparent,
-                                                ),
-                                            center = aCenter,
-                                            radius = aRadius,
-                                        ),
-                                )
                             }
                         }
                     },

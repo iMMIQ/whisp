@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -564,7 +566,7 @@ internal fun WorkDetailScreen(
             val density = LocalDensity.current
             val collapseRangePx = with(density) { 210.dp.toPx() }
             val collapseStartPx = with(density) { 80.dp.toPx() }
-            val collapseFraction by
+            val collapseFractionState =
                 remember(collapseRangePx, collapseStartPx) {
                     derivedStateOf {
                         if (listState.firstVisibleItemIndex >= 1) 1f
@@ -574,6 +576,10 @@ internal fun WorkDetailScreen(
                                 .coerceIn(0f, 1f)
                     }
                 }
+            val tabsPinned by
+                remember(listState) { derivedStateOf { listState.firstVisibleItemIndex >= 1 } }
+            val collapseFractionProvider: () -> Float =
+                remember(collapseFractionState) { { collapseFractionState.value } }
             val scrollOffsetPxProvider: () -> Float =
                 remember(listState) {
                     {
@@ -636,9 +642,15 @@ internal fun WorkDetailScreen(
                         )
                     }
                     stickyHeader(key = "detail-tabs", contentType = "tabs") {
+                        val reduced = LocalReducedMotion.current
                         val statusBarTop =
                             WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                        val stickyClearance = (statusBarTop + 52.dp) * collapseFraction
+                        val stickyClearance by
+                            animateDpAsState(
+                                targetValue = if (tabsPinned) statusBarTop + 52.dp else 0.dp,
+                                animationSpec = tween(if (reduced) 0 else 140),
+                                label = "detail-tabs-clearance",
+                            )
                         Column(
                             Modifier.fillMaxWidth().background(bg).padding(top = stickyClearance),
                         ) {
@@ -728,9 +740,11 @@ internal fun WorkDetailScreen(
                         Spacer(Modifier.height(28.dp + LocalBottomChromePadding.current))
                     }
                 }
-                // Continuously morphing glass top bar driven by scroll parallax fraction.
+                // Continuously morphing glass top bar driven by scroll parallax fraction in
+                // graphicsLayer so scrolling never recomposes WorkDetailScreen or
+                // DetailPinnedTopBar.
                 DetailPinnedTopBar(
-                    collapseFraction = collapseFraction,
+                    collapseFractionProvider = collapseFractionProvider,
                     title = detail.work.title,
                     isPreview = isPreview,
                     back = back,

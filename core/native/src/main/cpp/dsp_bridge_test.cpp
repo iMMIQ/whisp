@@ -328,6 +328,20 @@ int main() {
     for (float s : state.values)
         assert(std::isfinite(s));
 
+    // 17. Sudden loud transient on non-multiple-of-8 frame triggers immediate night gain clamping.
+    for (int i = 0; i < 8; ++i) {
+        in_f[i * 2] = (i < 3) ? 0.02f : 0.95f;
+        in_f[i * 2 + 1] = (i < 3) ? 0.02f : 0.95f;
+    }
+    state.values.assign(5, 0.0f);
+    assert(Java_app_whisp_playback_DspNative_processPcmFloatStereo(
+               &env, nullptr, reinterpret_cast<jobject>(&inf), 0, reinterpret_cast<jobject>(&outf),
+               0, 8, JNI_FALSE, JNI_FALSE, 3, 0.0f, 1.0f, 0.0f, 0.6f, 0.002f,
+               state_ref) == JNI_TRUE);
+    // At sample 3, envelope jumps to ~0.58 (> threshold 0.11); immediate gain recompute clamps
+    // output well below 0.95 * makeup (1.57 -> soft-clipped ~0.95) down to <= 0.72.
+    assert(std::fabs(out_f[3 * 2]) < 0.75f);
+
     std::puts("dsp_bridge_test passed");
     return 0;
 }

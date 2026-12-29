@@ -221,6 +221,8 @@ internal fun CatalogAppend(appending: Boolean, error: String?, retry: () -> Unit
     }
 }
 
+private val AsmrFilterKindTabs = listOf("va" to "声优", "circle" to "社团", "tagw" to "标签")
+
 @Composable
 internal fun AsmrFilters(
     query: AsmrQuery,
@@ -253,7 +255,7 @@ internal fun AsmrFilters(
         ) {
             Text("筛选", style = MaterialTheme.typography.headlineSmall, color = ext.textPrimary)
             WhispTabBar(
-                options = listOf("va" to "声优", "circle" to "社团", "tagw" to "标签"),
+                options = AsmrFilterKindTabs,
                 selected = kind,
                 onSelect = { value ->
                     kind = value

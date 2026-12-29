@@ -6,6 +6,8 @@ import android.content.Context
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
 import app.whisp.system.AudioDeviceMonitor
@@ -13,11 +15,13 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
 
 /**
@@ -39,6 +43,19 @@ class AppGraph(val context: Context) {
                 LibraryDatabase.MIGRATION_2_3,
                 LibraryDatabase.MIGRATION_3_4,
                 LibraryDatabase.MIGRATION_4_5,
+                LibraryDatabase.MIGRATION_5_6,
+            )
+            .addCallback(
+                object : RoomDatabase.Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        // WAL + synchronous=NORMAL is crash-safe on Android while avoiding extra
+                        // fsync stalls on frequent progress checkpoints and library scans.
+                        runCatching {
+                            db.execSQL("PRAGMA synchronous = NORMAL")
+                            db.execSQL("PRAGMA temp_store = MEMORY")
+                        }
+                    }
+                },
             )
             .build()
 
@@ -128,22 +145,37 @@ class AppGraph(val context: Context) {
         OfflineStore(context, library, media, images) { playbackOrNull()?.detachTracks(it) }
     }
 
+    private val uiStartedCounter = AtomicInteger(0)
+    val playbackInitialized = MutableStateFlow(false)
+
     private val playbackLazy = lazy {
         PlaybackCoordinator(
-            context,
-            mainScope,
-            library,
-            images,
-            settings,
-            audioDevices,
-            messages,
-        )
+                context,
+                mainScope,
+                library,
+                images,
+                settings,
+                audioDevices,
+                messages,
+                initialUiStartedCount = uiStartedCounter.get(),
+            )
+            .also { playbackInitialized.value = true }
     }
 
     val playback: PlaybackCoordinator by playbackLazy
 
     fun playbackOrNull(): PlaybackCoordinator? =
         if (playbackLazy.isInitialized()) playbackLazy.value else null
+
+    fun markUiStarted() {
+        uiStartedCounter.incrementAndGet()
+        playbackOrNull()?.onUiStarted()
+    }
+
+    fun markUiStopped() {
+        uiStartedCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+        playbackOrNull()?.onUiStopped()
+    }
 
     val sync: LibrarySync by lazy {
         LibrarySync(

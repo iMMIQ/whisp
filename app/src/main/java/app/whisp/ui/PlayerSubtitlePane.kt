@@ -26,19 +26,23 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -284,24 +288,39 @@ internal fun PlayerSubtitles(
                 val colAlign = if (alignLeft) Alignment.Start else Alignment.CenterHorizontally
                 val scaleOrigin =
                     if (alignLeft) TransformOrigin(0f, 0.5f) else TransformOrigin(0.5f, 0.5f)
+                val density = LocalDensity.current
+                val nearBlurEffect =
+                    remember(density) {
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            val px = with(density) { 0.85.dp.toPx() }
+                            BlurEffect(px, px, TileMode.Decal)
+                        } else null
+                    }
+                val farBlurEffect =
+                    remember(density) {
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            val px = with(density) { 1.6.dp.toPx() }
+                            BlurEffect(px, px, TileMode.Decal)
+                        } else null
+                    }
                 LazyColumn(
                     Modifier.fillMaxSize()
                         .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
+                        .drawWithCache {
                             val edgePx = 42.dp.toPx().coerceAtMost(size.height * 0.22f)
                             val frac =
                                 (edgePx / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
-                            drawRect(
-                                brush =
-                                    Brush.verticalGradient(
-                                        0f to Color.Transparent,
-                                        frac to Color.Black,
-                                        1f - frac to Color.Black,
-                                        1f to Color.Transparent,
-                                    ),
-                                blendMode = BlendMode.DstIn,
-                            )
+                            val fadeBrush =
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    frac to Color.Black,
+                                    1f - frac to Color.Black,
+                                    1f to Color.Transparent,
+                                )
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                            }
                         },
                     state = list,
                     contentPadding =
@@ -314,127 +333,36 @@ internal fun PlayerSubtitles(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     itemsIndexed(effectiveDisplay, key = { index, _ -> index }) { index, cue ->
+                        val hasActive = active >= 0
                         val isActive = index == active
-                        val distance = if (active >= 0) abs(index - active) else 0
-                        val targetColor =
-                            when {
-                                isActive -> ext.textPrimary
-                                active >= 0 && index < active ->
-                                    when {
-                                        distance == 1 -> ext.textSecondary.copy(alpha = 0.52f)
-                                        distance == 2 -> ext.textSecondary.copy(alpha = 0.36f)
-                                        else -> ext.textSecondary.copy(alpha = 0.26f)
-                                    }
-                                else ->
-                                    when {
-                                        distance <= 1 -> ext.textSecondary.copy(alpha = 0.76f)
-                                        distance == 2 -> ext.textSecondary.copy(alpha = 0.54f)
-                                        else -> ext.textSecondary.copy(alpha = 0.38f)
-                                    }
-                            }
-                        val color by
-                            animateColorAsState(
-                                targetColor,
-                                tween(if (reduced) 0 else 180),
-                                label = "subtitle-highlight",
-                            )
-                        val highlightAlphaState =
-                            animateFloatAsState(
-                                if (isActive) (if (ext.isDark) 0.13f else 0.10f) else 0f,
-                                tween(if (reduced) 0 else 200),
-                                label = "subtitle-bg",
-                            )
-                        val focusScaleState =
-                            animateFloatAsState(
-                                if (isActive && !reduced) 1.04f else 1f,
-                                if (reduced) snap()
-                                else
-                                    spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow,
-                                    ),
-                                label = "subtitle-scale",
-                            )
-                        val blurDp =
-                            if (canDepthBlur && !isActive && active >= 0) {
-                                when {
-                                    distance >= 3 -> 1.6.dp
-                                    distance == 2 -> 0.85.dp
-                                    else -> 0.dp
+                        val isPast = hasActive && index < active
+                        val distanceBucket =
+                            if (hasActive) abs(index - active).coerceAtMost(3) else 0
+                        val blurEffect =
+                            if (canDepthBlur && !isActive && hasActive) {
+                                when (distanceBucket) {
+                                    3 -> farBlurEffect
+                                    2 -> nearBlurEffect
+                                    else -> null
                                 }
-                            } else 0.dp
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .clip(cueShape)
-                                .drawBehind {
-                                    val alpha = highlightAlphaState.value
-                                    if (alpha > 0.001f) {
-                                        drawRect(ext.accent.copy(alpha = alpha))
-                                        if (alignLeft) {
-                                            val barW = 3.dp.toPx()
-                                            val padV = 8.dp.toPx()
-                                            drawRoundRect(
-                                                color =
-                                                    ext.accent.copy(
-                                                        alpha = (alpha * 5.8f).coerceAtMost(0.95f),
-                                                    ),
-                                                topLeft = Offset(4.dp.toPx(), padV),
-                                                size =
-                                                    Size(
-                                                        barW,
-                                                        (size.height - padV * 2f).coerceAtLeast(
-                                                            barW,
-                                                        ),
-                                                    ),
-                                                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                                            )
-                                        }
-                                    }
-                                }
-                                .combinedClickable(
-                                    hapticFeedbackEnabled = LocalTouchFeedback.current,
-                                    onClickLabel = "跳转到这句",
-                                    onClick = { onDirectSeek(cue.toCue()) },
-                                    onLongClickLabel = "字幕操作",
-                                    onLongClick = { onLongPress(cue.toCue()) },
-                                )
-                                .padding(
-                                    start = if (alignLeft) 16.dp else 14.dp,
-                                    end = 14.dp,
-                                    top = 8.dp,
-                                    bottom = 8.dp,
-                                )
-                                .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
-                                .graphicsLayer {
-                                    val s = focusScaleState.value
-                                    transformOrigin = scaleOrigin
-                                    scaleX = s
-                                    scaleY = s
-                                },
-                            horizontalAlignment = colAlign,
-                        ) {
-                            Text(
-                                cue.text,
-                                color = color,
-                                fontSize = subtitleSize.sp,
-                                lineHeight = (subtitleSize + 10).sp,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                textAlign = textAlign,
-                                modifier = Modifier.fillMaxWidth().testTag("subtitle-$index"),
-                            )
-                            if (!cue.secondaryText.isNullOrBlank()) {
-                                Text(
-                                    cue.secondaryText,
-                                    color =
-                                        if (isActive) ext.secondaryAccent.copy(alpha = 0.90f)
-                                        else color.copy(alpha = 0.65f),
-                                    fontSize = (subtitleSize - 4).coerceAtLeast(13).sp,
-                                    lineHeight = (subtitleSize + 3).sp,
-                                    textAlign = textAlign,
-                                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
-                                )
-                            }
-                        }
+                            } else null
+                        SubtitleCueRow(
+                            index = index,
+                            cue = cue,
+                            isActive = isActive,
+                            isPast = isPast,
+                            distanceBucket = distanceBucket,
+                            blurEffect = blurEffect,
+                            subtitleSize = subtitleSize,
+                            alignLeft = alignLeft,
+                            textAlign = textAlign,
+                            colAlign = colAlign,
+                            scaleOrigin = scaleOrigin,
+                            cueShape = cueShape,
+                            reduced = reduced,
+                            onDirectSeek = onDirectSeek,
+                            onLongPress = onLongPress,
+                        )
                     }
                 }
             }
@@ -506,6 +434,130 @@ internal fun PlayerSubtitles(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SubtitleCueRow(
+    index: Int,
+    cue: DisplayCue,
+    isActive: Boolean,
+    isPast: Boolean,
+    distanceBucket: Int,
+    blurEffect: RenderEffect?,
+    subtitleSize: Int,
+    alignLeft: Boolean,
+    textAlign: TextAlign,
+    colAlign: Alignment.Horizontal,
+    scaleOrigin: TransformOrigin,
+    cueShape: Shape,
+    reduced: Boolean,
+    onDirectSeek: (Cue) -> Unit,
+    onLongPress: (Cue) -> Unit,
+) {
+    val ext = whispColors
+    val targetColor =
+        when {
+            isActive -> ext.textPrimary
+            isPast ->
+                when (distanceBucket) {
+                    1 -> ext.textSecondary.copy(alpha = 0.52f)
+                    2 -> ext.textSecondary.copy(alpha = 0.36f)
+                    else -> ext.textSecondary.copy(alpha = 0.26f)
+                }
+            else ->
+                when {
+                    distanceBucket <= 1 -> ext.textSecondary.copy(alpha = 0.76f)
+                    distanceBucket == 2 -> ext.textSecondary.copy(alpha = 0.54f)
+                    else -> ext.textSecondary.copy(alpha = 0.38f)
+                }
+        }
+    val color by
+        animateColorAsState(
+            targetColor,
+            tween(if (reduced) 0 else 180),
+            label = "subtitle-highlight",
+        )
+    val highlightAlphaState =
+        animateFloatAsState(
+            if (isActive) (if (ext.isDark) 0.13f else 0.10f) else 0f,
+            tween(if (reduced) 0 else 200),
+            label = "subtitle-bg",
+        )
+    val focusScaleState =
+        animateFloatAsState(
+            if (isActive && !reduced) 1.04f else 1f,
+            if (reduced) snap()
+            else
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            label = "subtitle-scale",
+        )
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(cueShape)
+            .drawBehind {
+                val alpha = highlightAlphaState.value
+                if (alpha > 0.001f) {
+                    drawRect(ext.accent.copy(alpha = alpha))
+                    if (alignLeft) {
+                        val barW = 3.dp.toPx()
+                        val padV = 8.dp.toPx()
+                        drawRoundRect(
+                            color = ext.accent.copy(alpha = (alpha * 5.8f).coerceAtMost(0.95f)),
+                            topLeft = Offset(4.dp.toPx(), padV),
+                            size = Size(barW, (size.height - padV * 2f).coerceAtLeast(barW)),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                }
+            }
+            .combinedClickable(
+                hapticFeedbackEnabled = LocalTouchFeedback.current,
+                onClickLabel = "跳转到这句",
+                onClick = { onDirectSeek(cue.toCue()) },
+                onLongClickLabel = "字幕操作",
+                onLongClick = { onLongPress(cue.toCue()) },
+            )
+            .padding(
+                start = if (alignLeft) 16.dp else 14.dp,
+                end = 14.dp,
+                top = 8.dp,
+                bottom = 8.dp,
+            )
+            .graphicsLayer {
+                val s = focusScaleState.value
+                transformOrigin = scaleOrigin
+                scaleX = s
+                scaleY = s
+                renderEffect = blurEffect
+            },
+        horizontalAlignment = colAlign,
+    ) {
+        Text(
+            cue.text,
+            color = color,
+            fontSize = subtitleSize.sp,
+            lineHeight = (subtitleSize + 10).sp,
+            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+            textAlign = textAlign,
+            modifier = Modifier.fillMaxWidth().testTag("subtitle-$index"),
+        )
+        if (!cue.secondaryText.isNullOrBlank()) {
+            Text(
+                cue.secondaryText,
+                color =
+                    if (isActive) ext.secondaryAccent.copy(alpha = 0.90f)
+                    else color.copy(alpha = 0.65f),
+                fontSize = (subtitleSize - 4).coerceAtLeast(13).sp,
+                lineHeight = (subtitleSize + 3).sp,
+                textAlign = textAlign,
+                modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+            )
         }
     }
 }

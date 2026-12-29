@@ -16,6 +16,7 @@ import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.memory.MemoryCache
 import coil3.request.Options
+import coil3.request.allowRgb565
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -95,7 +96,16 @@ class WhispImages(
 
     val imageLoader: ImageLoader by lazy {
         ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    // Cap decoded image RAM at 16% of app heap so Coil coexists cleanly with
+                    // ExoPlayer's 32 MiB streaming buffer and PdfRenderer's 32 MiB page cache.
+                    .maxSizePercent(context, 0.16)
+                    .build()
+            }
             .diskCache { diskCache }
+            // Halves decoded RAM for opaque JPEG/WebP covers while keeping ARGB_8888 for alpha.
+            .allowRgb565(true)
             .components {
                 add(Keyer<WhispImage> { data, _ -> "${data.diskKey}#${data.epoch}" })
                 add(WhispImageFetcherFactory())

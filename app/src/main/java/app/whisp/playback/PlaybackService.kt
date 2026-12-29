@@ -20,7 +20,6 @@ import app.whisp.system.SleepShakeDetector
 import app.whisp.system.WhispShortcuts
 import app.whisp.system.WhispWidgetProvider
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.map
 
 /**
  * Thin MediaLibraryService owning ExoPlayer lifecycle, SystemUI media session, and
@@ -110,7 +109,7 @@ class PlaybackService : MediaLibraryService() {
                 audioDevices = graph.audioDevices,
                 isTrackDownloaded = { trackId -> trackId in graph.media.completedDownloads.value },
                 observeWorkVolumeDb = { workId ->
-                    graph.library.observeDetails(workId).map { it?.work?.volumeOffsetDb ?: 0f }
+                    graph.library.observeWorkVolumeOffset(workId)
                 },
                 onSaveProgress = { entity, immediate ->
                     if (immediate) graph.library.savePlaybackProgressImmediate(entity)

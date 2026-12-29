@@ -6,9 +6,8 @@ import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.util.ArrayDeque
 import javax.xml.XMLConstants
-import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.SAXParserFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -23,21 +22,18 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSink
-import org.w3c.dom.Element
-import org.w3c.dom.Node
-import org.xml.sax.EntityResolver
+import org.xml.sax.Attributes
+import org.xml.sax.InputSource
 import org.xml.sax.SAXException
+import org.xml.sax.helpers.DefaultHandler
 
 class LocalDirectory(private val context: Context) {
     suspend fun walk(root: String): List<FileEntry> =
         withContext(Dispatchers.IO) {
             val tree = root.toUri()
+            val rootDocId = DocumentsContract.getTreeDocumentId(tree)
             val files = mutableListOf<FileEntry>()
-            val seen = mutableSetOf<String>()
-            val queue =
-                ArrayDeque<Triple<String, String, Int>>().apply {
-                    add(Triple(DocumentsContract.getTreeDocumentId(tree), "", 0))
-                }
+            val seen = mutableSetOf(rootDocId)
             val projection =
                 arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -46,35 +42,50 @@ class LocalDirectory(private val context: Context) {
                     DocumentsContract.Document.COLUMN_SIZE,
                     DocumentsContract.Document.COLUMN_LAST_MODIFIED,
                 )
-            while (queue.isNotEmpty()) {
-                currentCoroutineContext().ensureActive()
-                val (id, prefix, depth) = queue.removeFirst()
-                check(seen.size < 100_000) { "目录过大" }
-                if (!seen.add(id)) continue
-                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
-                val cursor =
-                    context.contentResolver.query(children, projection, null, null, null)
-                        ?: if (depth == 0) throw IOException("无法读取目录") else continue
-                cursor.use {
-                    while (it.moveToNext()) {
-                        currentCoroutineContext().ensureActive()
-                        check(files.size < 100_000) { "目录过大" }
-                        val docId = it.getString(0)?.takeIf(String::isNotBlank) ?: continue
-                        val name = it.getString(1)?.takeIf(String::isNotBlank) ?: continue
-                        val path = if (prefix.isBlank()) name else "$prefix/$name"
-                        val directory = it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
-                        files +=
-                            FileEntry(
-                                path,
-                                DocumentsContract.buildDocumentUriUsingTree(tree, docId).toString(),
-                                directory,
-                                if (it.isNull(3)) 0 else it.getLong(3),
-                                if (it.isNull(4)) 0 else it.getLong(4),
-                            )
-                        if (directory && depth < 32) queue.addLast(Triple(docId, path, depth + 1))
+            walkTreeConcurrent(
+                root = Triple(rootDocId, "", 0),
+                concurrency = 3,
+                listOne = { _, (id, prefix, depth) ->
+                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+                    val cursor =
+                        context.contentResolver.query(children, projection, null, null, null)
+                            ?: if (depth == 0) throw IOException("无法读取目录")
+                            else return@walkTreeConcurrent emptyList()
+                    val batch = mutableListOf<Pair<FileEntry, String?>>()
+                    cursor.use {
+                        while (it.moveToNext()) {
+                            currentCoroutineContext().ensureActive()
+                            check(batch.size < 100_000) { "目录过大" }
+                            val docId = it.getString(0)?.takeIf(String::isNotBlank) ?: continue
+                            val name = it.getString(1)?.takeIf(String::isNotBlank) ?: continue
+                            val path = if (prefix.isBlank()) name else "$prefix/$name"
+                            val directory =
+                                it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+                            val entry =
+                                FileEntry(
+                                    path,
+                                    DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+                                        .toString(),
+                                    directory,
+                                    if (it.isNull(3)) 0 else it.getLong(3),
+                                    if (it.isNull(4)) 0 else it.getLong(4),
+                                )
+                            batch += entry to if (directory && depth < 32) docId else null
+                        }
                     }
-                }
-            }
+                    batch
+                },
+                onDirectory = { (_, _, depth), batch, enqueue ->
+                    for ((entry, childDocId) in batch) {
+                        check(files.size < 100_000) { "目录过大" }
+                        files += entry
+                        if (childDocId != null && seen.add(childDocId)) {
+                            check(seen.size < 100_000) { "目录过大" }
+                            enqueue(Triple(childDocId, entry.path, depth + 1))
+                        }
+                    }
+                },
+            )
             files
         }
 }
@@ -96,6 +107,34 @@ class WebDavClient(private val http: OkHttpClient) {
             """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"""
                 .toByteArray(Charsets.UTF_8)
         private val xmlMediaType = "application/xml; charset=utf-8".toMediaType()
+        private const val FIELD_NONE = 0
+        private const val FIELD_HREF = 1
+        private const val FIELD_STATUS = 2
+        private const val FIELD_DISPLAYNAME = 3
+        private const val FIELD_LENGTH = 4
+        private const val FIELD_MODIFIED = 5
+
+        private val saxFactory: SAXParserFactory =
+            SAXParserFactory.newInstance().apply {
+                isNamespaceAware = true
+                isValidating = false
+                runCatching {
+                    setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                }
+                runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                runCatching {
+                    setFeature("http://xml.org/sax/features/external-general-entities", false)
+                }
+                runCatching {
+                    setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                }
+                runCatching {
+                    setFeature(
+                        "http://apache.org/xml/features/nonvalidating/load-external-dtd",
+                        false,
+                    )
+                }
+            }
 
         fun sameOrigin(a: HttpUrl, b: HttpUrl) =
             a.scheme == b.scheme && a.host == b.host && a.port == b.port
@@ -129,105 +168,185 @@ class WebDavClient(private val http: OkHttpClient) {
             return false
         }
 
-        private fun Element.davChildren(localName: String): List<Element> = buildList {
-            var child: Node? = firstChild
-            while (child != null) {
-                if (
-                    child is Element && child.namespaceURI == DAV_NS && child.localName == localName
-                ) {
-                    add(child)
-                }
-                child = child.nextSibling
-            }
-        }
-
-        private fun Element.davText(localName: String): String? =
-            davChildren(localName).firstOrNull()?.textContent?.trim()
-
         fun parse(bytes: ByteArray, requested: HttpUrl): List<DavEntry> {
             require(!hasDoctypeMarker(bytes)) { "不支持 DTD" }
-            val factory =
-                DocumentBuilderFactory.newInstance().apply {
-                    isNamespaceAware = true
-                    isExpandEntityReferences = false
-                    runCatching {
-                        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            val entries = mutableListOf<DavEntry>()
+            val handler =
+                object : DefaultHandler() {
+                    private var depth = 0
+                    private var responseDepth = -1
+                    private var propstatDepth = -1
+                    private var propDepth = -1
+                    private var resourceTypeDepth = -1
+                    private var captureField = FIELD_NONE
+                    private var captureDepth = -1
+                    private val textBuf = StringBuilder(128)
+
+                    private var href: String? = null
+                    private var validPropstat = false
+                    private var displayName: String? = null
+                    private var length: String? = null
+                    private var modified: String? = null
+                    private var collection = false
+
+                    private var psStatus: String? = null
+                    private var psDisplayName: String? = null
+                    private var psLength: String? = null
+                    private var psModified: String? = null
+                    private var psCollection = false
+
+                    override fun resolveEntity(publicId: String?, systemId: String?): InputSource {
+                        throw IllegalArgumentException("不支持 DTD")
                     }
-                    runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
-                    runCatching {
-                        setFeature("http://xml.org/sax/features/external-general-entities", false)
+
+                    override fun notationDecl(name: String?, publicId: String?, systemId: String?) {
+                        throw IllegalArgumentException("不支持 DTD")
                     }
-                    runCatching {
-                        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+
+                    override fun unparsedEntityDecl(
+                        name: String?,
+                        publicId: String?,
+                        systemId: String?,
+                        notationName: String?,
+                    ) {
+                        throw IllegalArgumentException("不支持 DTD")
                     }
-                    runCatching {
-                        setFeature(
-                            "http://apache.org/xml/features/nonvalidating/load-external-dtd",
-                            false,
-                        )
+
+                    private fun startCapture(field: Int) {
+                        captureField = field
+                        captureDepth = depth
+                        textBuf.setLength(0)
                     }
-                }
-            val builder =
-                factory.newDocumentBuilder().apply {
-                    setEntityResolver(
-                        EntityResolver { _, _ -> throw IllegalArgumentException("不支持 DTD") },
-                    )
-                }
-            val doc =
-                try {
-                    builder.parse(ByteArrayInputStream(bytes))
-                } catch (e: IllegalArgumentException) {
-                    throw e
-                } catch (e: SAXException) {
-                    if (e.message?.contains("DOCTYPE", ignoreCase = true) == true) {
-                        throw IllegalArgumentException("不支持 DTD", e)
-                    }
-                    throw IOException("WebDAV 目录格式错误", e)
-                }
-            require(doc.doctype == null) { "不支持 DTD" }
-            val responses = doc.getElementsByTagNameNS(DAV_NS, "response")
-            return buildList {
-                for (i in 0 until responses.length) {
-                    val resp = responses.item(i) as? Element ?: continue
-                    val rawHref = resp.davText("href") ?: continue
-                    val url = requested.resolve(rawHref) ?: continue
-                    if (!sameOrigin(url, requested)) continue
-                    var validPropstat = false
-                    var displayName: String? = null
-                    var length: String? = null
-                    var modified: String? = null
-                    var collection = false
-                    for (propstat in resp.davChildren("propstat")) {
-                        val status = propstat.davText("status").orEmpty()
-                        if (!status2xxPattern.containsMatchIn("$status ")) continue
-                        validPropstat = true
-                        for (prop in propstat.davChildren("prop")) {
-                            if (displayName == null) displayName = prop.davText("displayname")
-                            if (length == null) length = prop.davText("getcontentlength")
-                            if (modified == null) modified = prop.davText("getlastmodified")
-                            if (
-                                !collection &&
-                                    prop.davChildren("resourcetype").any {
-                                        it.davChildren("collection").isNotEmpty()
-                                    }
-                            ) {
-                                collection = true
+
+                    override fun startElement(
+                        uri: String?,
+                        localName: String?,
+                        qName: String?,
+                        attributes: Attributes?,
+                    ) {
+                        depth++
+                        if (uri != DAV_NS) return
+                        val name = if (!localName.isNullOrEmpty()) localName else qName.orEmpty()
+                        if (responseDepth < 0) {
+                            if (name == "response") {
+                                responseDepth = depth
+                                href = null
+                                validPropstat = false
+                                displayName = null
+                                length = null
+                                modified = null
+                                collection = false
                             }
+                            return
+                        }
+                        if (depth == responseDepth + 1) {
+                            when (name) {
+                                "href" -> if (href == null) startCapture(FIELD_HREF)
+                                "propstat" -> {
+                                    propstatDepth = depth
+                                    psStatus = null
+                                    psDisplayName = null
+                                    psLength = null
+                                    psModified = null
+                                    psCollection = false
+                                }
+                            }
+                        } else if (propstatDepth >= 0 && depth == propstatDepth + 1) {
+                            when (name) {
+                                "status" -> if (psStatus == null) startCapture(FIELD_STATUS)
+                                "prop" -> propDepth = depth
+                            }
+                        } else if (propDepth >= 0 && depth == propDepth + 1) {
+                            when (name) {
+                                "displayname" ->
+                                    if (psDisplayName == null) startCapture(FIELD_DISPLAYNAME)
+                                "getcontentlength" ->
+                                    if (psLength == null) startCapture(FIELD_LENGTH)
+                                "getlastmodified" ->
+                                    if (psModified == null) startCapture(FIELD_MODIFIED)
+                                "resourcetype" -> resourceTypeDepth = depth
+                            }
+                        } else if (
+                            resourceTypeDepth >= 0 &&
+                                depth == resourceTypeDepth + 1 &&
+                                name == "collection"
+                        ) {
+                            psCollection = true
                         }
                     }
-                    if (!validPropstat) continue
-                    add(
-                        DavEntry(
-                            url,
-                            displayName
-                                ?: url.pathSegments.lastOrNull { it.isNotEmpty() }.orEmpty(),
-                            collection,
-                            length?.toLongOrNull() ?: 0L,
-                            modified?.let(::parseRfc1123Millis) ?: 0L,
-                        ),
-                    )
+
+                    override fun characters(ch: CharArray, start: Int, length: Int) {
+                        if (captureField != FIELD_NONE) {
+                            textBuf.append(ch, start, length)
+                        }
+                    }
+
+                    override fun endElement(uri: String?, localName: String?, qName: String?) {
+                        if (captureField != FIELD_NONE && depth == captureDepth) {
+                            val value = textBuf.toString().trim()
+                            when (captureField) {
+                                FIELD_HREF -> href = value
+                                FIELD_STATUS -> psStatus = value
+                                FIELD_DISPLAYNAME -> psDisplayName = value
+                                FIELD_LENGTH -> psLength = value
+                                FIELD_MODIFIED -> psModified = value
+                            }
+                            captureField = FIELD_NONE
+                            captureDepth = -1
+                            textBuf.setLength(0)
+                        }
+                        if (depth == resourceTypeDepth) {
+                            resourceTypeDepth = -1
+                        }
+                        if (depth == propDepth) {
+                            propDepth = -1
+                        }
+                        if (depth == propstatDepth) {
+                            val status = psStatus.orEmpty()
+                            if (status2xxPattern.containsMatchIn("$status ")) {
+                                validPropstat = true
+                                if (displayName == null) displayName = psDisplayName
+                                if (length == null) length = psLength
+                                if (modified == null) modified = psModified
+                                if (!collection && psCollection) collection = true
+                            }
+                            propstatDepth = -1
+                        }
+                        if (depth == responseDepth) {
+                            val rawHref = href
+                            if (validPropstat && rawHref != null) {
+                                val url = requested.resolve(rawHref)
+                                if (url != null && sameOrigin(url, requested)) {
+                                    entries +=
+                                        DavEntry(
+                                            url,
+                                            displayName
+                                                ?: url.pathSegments
+                                                    .lastOrNull { it.isNotEmpty() }
+                                                    .orEmpty(),
+                                            collection,
+                                            length?.toLongOrNull() ?: 0L,
+                                            modified?.let(::parseRfc1123Millis) ?: 0L,
+                                        )
+                                }
+                            }
+                            responseDepth = -1
+                        }
+                        depth--
+                    }
                 }
+            val parser = synchronized(saxFactory) { saxFactory.newSAXParser() }
+            try {
+                parser.parse(ByteArrayInputStream(bytes), handler)
+            } catch (e: IllegalArgumentException) {
+                throw e
+            } catch (e: SAXException) {
+                if (e.message?.contains("DOCTYPE", ignoreCase = true) == true) {
+                    throw IllegalArgumentException("不支持 DTD", e)
+                }
+                throw IOException("WebDAV 目录格式错误", e)
             }
+            return entries
         }
     }
 

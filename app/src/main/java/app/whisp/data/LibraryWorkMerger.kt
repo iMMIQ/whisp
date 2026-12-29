@@ -143,15 +143,21 @@ internal class LibraryWorkMerger(
                 offlineFiles = offlineFiles,
                 customArtworkFiles = customArtworkFiles,
             )
-        library.dao.putWorks(listOf(plan.work))
+        if (plan.work != old?.work) {
+            library.dao.putWorks(listOf(plan.work))
+        }
         plan.obsoleteTracks.chunked(500).forEach { chunk ->
             library.dao.deleteProgressForTracks(chunk)
             library.dao.deleteBookmarksForTracks(chunk)
             library.dao.deleteTracks(chunk)
         }
-        library.dao.putTracks(plan.tracks)
+        val oldTracksById = old?.tracks.orEmpty().associateBy { it.id }
+        val changedTracks = plan.tracks.filter { oldTracksById[it.id] != it }
+        if (changedTracks.isNotEmpty()) library.dao.putTracks(changedTracks)
         plan.staleAttachments.chunked(500).forEach { library.dao.deleteAttachments(it) }
-        library.dao.putAttachments(plan.attachments)
+        val oldAttachmentsById = old?.attachments.orEmpty().associateBy { it.id }
+        val changedAttachments = plan.attachments.filter { oldAttachmentsById[it.id] != it }
+        if (changedAttachments.isNotEmpty()) library.dao.putAttachments(changedAttachments)
         metadata?.let { fresh ->
             library.saveDlsiteDetailsInTx(freshWork.id, fresh, plan.work.searchMetadata)
         }

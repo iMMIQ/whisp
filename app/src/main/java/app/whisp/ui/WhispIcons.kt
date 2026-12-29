@@ -24,7 +24,10 @@ private fun icon(
     autoMirror: Boolean = false,
 ): PropertyDelegateProvider<Any?, ReadOnlyProperty<Any?, ImageVector>> =
     PropertyDelegateProvider { _, prop ->
-        val cached = lazy { vectorIcon("$prefix.${prop.name}", autoMirror, *paths) }
+        val cached =
+            lazy(LazyThreadSafetyMode.PUBLICATION) {
+                vectorIcon("$prefix.${prop.name}", autoMirror, *paths)
+            }
         ReadOnlyProperty { _, _ -> cached.value }
     }
 

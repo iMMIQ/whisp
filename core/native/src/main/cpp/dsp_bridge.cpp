@@ -40,13 +40,15 @@ inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-inline float compute_night_gain(float peak, float attack_coeff, float release_coeff,
-                                const NightParams &params, float *envelope) {
-    float env = sanitize_float(*envelope);
+inline float update_night_envelope(float peak, float attack_coeff, float release_coeff,
+                                   float envelope) {
+    float env = sanitize_float(envelope);
     peak = sanitize_float(peak);
     env += ((peak > env) ? attack_coeff : release_coeff) * (peak - env);
-    env = flush_denormal(env);
-    *envelope = env;
+    return flush_denormal(env);
+}
+
+inline float night_gain_from_envelope(float env, const NightParams &params) {
     if (env <= params.threshold)
         return params.makeup;
     // 4:1 ratio: (env / threshold)^(1/4) == sqrt(sqrt(env / threshold)).
@@ -328,6 +330,8 @@ void process_stereo_impl(const Sample *in, Sample *out, int32_t frames, bool swa
 
     const NightParams params = night_params_for(night_strength);
     float env = sanitize_float(state[0]);
+    float night_gain = params.makeup;
+    float last_gain_env = -1.0f;
     float prev_in_l = sanitize_float(state[1]), prev_out_l = sanitize_float(state[2]);
     float prev_in_r = sanitize_float(state[3]), prev_out_r = sanitize_float(state[4]);
 
@@ -358,10 +362,14 @@ void process_stereo_impl(const Sample *in, Sample *out, int32_t frames, bool swa
         if (has_night) {
             const float al = fabsf(l);
             const float ar = fabsf(r);
-            const float gain =
-                compute_night_gain((al > ar) ? al : ar, attack_coeff, release_coeff, params, &env);
-            l *= gain;
-            r *= gain;
+            env = update_night_envelope((al > ar) ? al : ar, attack_coeff, release_coeff, env);
+            if ((i & 7) == 0 || env > last_gain_env * 1.08f ||
+                (env <= params.threshold) != (last_gain_env <= params.threshold)) {
+                night_gain = night_gain_from_envelope(env, params);
+                last_gain_env = env;
+            }
+            l *= night_gain;
+            r *= night_gain;
         }
         if (has_balance) {
             l *= left_mul;
@@ -387,6 +395,8 @@ void process_mono_impl(const Sample *in, Sample *out, int32_t frames, int32_t ni
     const bool has_night = night_strength > 0;
     const NightParams params = night_params_for(night_strength);
     float env = sanitize_float(state[0]);
+    float night_gain = params.makeup;
+    float last_gain_env = -1.0f;
     float prev_in = sanitize_float(state[1]);
     float prev_out = sanitize_float(state[2]);
 
@@ -401,9 +411,13 @@ void process_mono_impl(const Sample *in, Sample *out, int32_t frames, int32_t ni
         if (has_gain)
             x *= gain_linear;
         if (has_night) {
-            const float gain =
-                compute_night_gain(fabsf(x), attack_coeff, release_coeff, params, &env);
-            x *= gain;
+            env = update_night_envelope(fabsf(x), attack_coeff, release_coeff, env);
+            if ((i & 7) == 0 || env > last_gain_env * 1.08f ||
+                (env <= params.threshold) != (last_gain_env <= params.threshold)) {
+                night_gain = night_gain_from_envelope(env, params);
+                last_gain_env = env;
+            }
+            x *= night_gain;
         }
         out[i] = Traits::from_float(soft_clip(x));
     }

@@ -44,6 +44,32 @@ class WhispWidgetProvider : AppWidgetProvider() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         private val updateLock = Any()
         private var activeUpdateJob: Job? = null
+        private val artworkCacheLock = Any()
+        private var cachedArtworkKey: String? = null
+        private var cachedArtworkBitmap: Bitmap? = null
+
+        private fun cachedRoundedArtwork(
+            coverId: String,
+            bytes: ByteArray,
+            sizePx: Int,
+            radiusPx: Float,
+        ): Bitmap? {
+            val key = "$coverId|$sizePx|${bytes.size}"
+            synchronized(artworkCacheLock) {
+                val existing = cachedArtworkBitmap
+                if (cachedArtworkKey == key && existing != null && !existing.isRecycled) {
+                    return existing
+                }
+            }
+            val decoded = runCatching { decodeRoundedArtwork(bytes, sizePx, radiusPx) }.getOrNull()
+            if (decoded != null) {
+                synchronized(artworkCacheLock) {
+                    cachedArtworkKey = key
+                    cachedArtworkBitmap = decoded
+                }
+            }
+            return decoded
+        }
 
         fun requestUpdate(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
@@ -166,12 +192,17 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                     val workId = activeTrack?.workId ?: latestProgress?.workId
                                     val work =
                                         workId?.let { dao.work(it) } ?: return@withContext null
-                                    val artBytes =
-                                        work.coverId?.let { graph.images.thumbnailBytes(it) }
-                                    val artBitmap = artBytes?.let {
-                                        runCatching { decodeRoundedArtwork(it, artPx, artRadius) }
-                                            .getOrNull()
-                                    }
+                                    val artBitmap =
+                                        work.coverId?.let { coverId ->
+                                            graph.images.thumbnailBytes(coverId)?.let { bytes ->
+                                                cachedRoundedArtwork(
+                                                    coverId,
+                                                    bytes,
+                                                    artPx,
+                                                    artRadius,
+                                                )
+                                            }
+                                        }
                                     val dur =
                                         state.durationMs.takeIf { state.trackId != null && it > 0L }
                                             ?: activeTrack?.durationMs?.takeIf { it > 0L }

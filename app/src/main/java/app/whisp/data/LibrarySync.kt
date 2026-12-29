@@ -183,12 +183,10 @@ class LibrarySync(
                         val attachmentsToDelete = mutableListOf<String>()
                         for (work in workChunk) {
                             val oldWork = existingWorksById[work.id]
+                            val oldTracks = existingTracksByWork[work.id].orEmpty()
+                            val oldAttachments = existingAttachmentsByWork[work.id].orEmpty()
                             val oldDetail = oldWork?.let {
-                                WorkDetails(
-                                    it,
-                                    existingTracksByWork[work.id].orEmpty(),
-                                    existingAttachmentsByWork[work.id].orEmpty(),
-                                )
+                                WorkDetails(it, oldTracks, oldAttachments)
                             }
                             val plan =
                                 merger.planWorkMerge(
@@ -201,9 +199,27 @@ class LibrarySync(
                                     offlineFiles = offlineFiles,
                                     customArtworkFiles = customArtworkFiles,
                                 )
-                            worksToUpsert += plan.work
-                            tracksToUpsert += plan.tracks
-                            attachmentsToUpsert += plan.attachments
+                            // Diff against stored entities so unchanged rescans avoid tens of
+                            // thousands of SQLite writes and FTS4 inverted-index trigger rebuilds.
+                            if (plan.work != oldWork) {
+                                worksToUpsert += plan.work
+                            }
+                            if (oldTracks.isEmpty()) {
+                                tracksToUpsert += plan.tracks
+                            } else {
+                                val oldTracksById = oldTracks.associateBy { it.id }
+                                for (t in plan.tracks) {
+                                    if (oldTracksById[t.id] != t) tracksToUpsert += t
+                                }
+                            }
+                            if (oldAttachments.isEmpty()) {
+                                attachmentsToUpsert += plan.attachments
+                            } else {
+                                val oldAttachmentsById = oldAttachments.associateBy { it.id }
+                                for (a in plan.attachments) {
+                                    if (oldAttachmentsById[a.id] != a) attachmentsToUpsert += a
+                                }
+                            }
                             tracksToDelete += plan.obsoleteTracks
                             attachmentsToDelete += plan.staleAttachments
                             obsoleteTracks += plan.obsoleteTracks
@@ -216,7 +232,7 @@ class LibrarySync(
                         attachmentsToDelete.chunked(500).forEach {
                             library.dao.deleteAttachments(it)
                         }
-                        library.dao.putWorks(worksToUpsert)
+                        if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
                         tracksToUpsert.chunked(500).forEach { library.dao.putTracks(it) }
                         attachmentsToUpsert.chunked(500).forEach { library.dao.putAttachments(it) }
                     }

@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -192,11 +193,11 @@ fun WhispRoot(
         SideEffect { previousRouteRef.value = route }
         val snackbar = remember { SnackbarHostState() }
         val chromeScroll = remember { ChromeScrollState() }
-        var miniExpandProgress by remember { mutableFloatStateOf(0f) }
+        val miniExpandProgress = remember { mutableFloatStateOf(0f) }
         val scope = rememberCoroutineScope()
 
         LaunchedEffect(navigator.activeTabIndex, route) { chromeScroll.show() }
-        LaunchedEffect(isPlayerRoute) { if (isPlayerRoute) miniExpandProgress = 0f }
+        LaunchedEffect(isPlayerRoute) { if (isPlayerRoute) miniExpandProgress.floatValue = 0f }
 
         WhispRootSideEffects(
             graph = graph,
@@ -300,7 +301,9 @@ fun WhispRoot(
                                                     shareCover = miniTransition,
                                                     artworkDynamicAccent =
                                                         settings.artworkDynamicAccent,
-                                                    onExpandProgress = { miniExpandProgress = it },
+                                                    onExpandProgress = {
+                                                        miniExpandProgress.floatValue = it
+                                                    },
                                                     onClick = { navigator.push(WhispRoute.Player) },
                                                 )
                                             }
@@ -597,8 +600,9 @@ fun WhispRoot(
                                     onBack = navigator::popBack,
                                     modifier =
                                         Modifier.fillMaxSize().graphicsLayer {
-                                            if (!effectiveReduceMotion && miniExpandProgress > 0f) {
-                                                val s = 1f - miniExpandProgress * 0.022f
+                                            val progress = miniExpandProgress.floatValue
+                                            if (!effectiveReduceMotion && progress > 0f) {
+                                                val s = 1f - progress * 0.022f
                                                 scaleX = s
                                                 scaleY = s
                                             }
@@ -750,16 +754,10 @@ fun WhispRoot(
                                         }
                                     },
                                 )
-                                // Continuous veil responding to upward MiniPlayer drag-to-expand.
-                                if (!isPlayerRoute && miniExpandProgress > 0.005f) {
-                                    Box(
-                                        Modifier.fillMaxSize()
-                                            .background(
-                                                Color.Black.copy(
-                                                    alpha = miniExpandProgress * 0.36f,
-                                                ),
-                                            ),
-                                    )
+                                // Continuous veil responding to upward MiniPlayer drag-to-expand
+                                // in draw phase only so WhispRoot never recomposes during drags.
+                                if (!isPlayerRoute) {
+                                    MiniExpandDimVeil(miniExpandProgress)
                                 }
                             }
                         }
@@ -771,6 +769,18 @@ fun WhispRoot(
             }
         }
     }
+}
+
+@Composable
+private fun MiniExpandDimVeil(progressState: FloatState) {
+    Box(
+        Modifier.fillMaxSize().drawBehind {
+            val progress = progressState.floatValue
+            if (progress > 0.005f) {
+                drawRect(Color.Black.copy(alpha = progress * 0.36f))
+            }
+        },
+    )
 }
 
 @Composable

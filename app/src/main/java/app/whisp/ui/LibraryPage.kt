@@ -717,7 +717,7 @@ internal fun LibraryPage(
                         val ids = selectedWorkIds.toList()
                         haptics.confirm()
                         scope.launch {
-                            ids.forEach { id -> graph.library.toggleFavorite(id) }
+                            graph.library.toggleFavoriteBatch(ids)
                             graph.messages.tryEmit("已切换 ${ids.size} 部作品的收藏状态")
                         }
                         exitSelectionMode()

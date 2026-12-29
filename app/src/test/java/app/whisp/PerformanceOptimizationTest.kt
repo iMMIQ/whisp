@@ -222,17 +222,75 @@ class PerformanceOptimizationTest {
             assertEquals("sub-1", state.primarySubtitleId)
             assertEquals("sub-2", state.secondarySubtitleId)
 
-            // Verify clean v1 indexes (composite tracks index present, redundant single-col gone).
+            // Verify clean v6 indexes (composite indexes present, redundant single-col gone).
             val indexes = mutableSetOf<String>()
             db.openHelper.readableDatabase
                 .query("SELECT name FROM sqlite_master WHERE type = 'index'")
                 .use { cursor -> while (cursor.moveToNext()) indexes += cursor.getString(0) }
             assertTrue("index_works_coverId" in indexes)
             assertTrue("index_works_addedAt" in indexes)
+            assertTrue("index_works_sourceId_addedAt" in indexes)
+            assertTrue("index_works_favorite_addedAt" in indexes)
+            assertTrue("index_works_offlineAttachments_addedAt" in indexes)
+            assertFalse("index_works_sourceId" in indexes)
             assertTrue("index_tracks_workId_order_id" in indexes)
+            assertTrue("index_tracks_workId_bonus_parentDir_order" in indexes)
             assertFalse("index_tracks_workId" in indexes)
+            assertTrue("index_attachments_kind_workId" in indexes)
             assertTrue("index_progress_updatedAt" in indexes)
             assertTrue("index_bookmarks_positionMs" in indexes)
+
+            // Verify SQLite planner uses the new v6 composite indexes on hot filter+sort queries.
+            fun explainPlan(sql: String): String = buildString {
+                db.openHelper.readableDatabase.query("EXPLAIN QUERY PLAN $sql").use { c ->
+                    while (c.moveToNext()) {
+                        append(c.getString(c.columnCount - 1)).append('\n')
+                    }
+                }
+            }
+            assertTrue(
+                explainPlan("SELECT id FROM works WHERE favorite = 1 ORDER BY addedAt DESC")
+                    .contains("index_works_favorite_addedAt"),
+            )
+            assertTrue(
+                explainPlan("SELECT id FROM works WHERE sourceId = 's1' ORDER BY addedAt DESC")
+                    .contains("index_works_sourceId_addedAt"),
+            )
+
+            // Verify single-column volume offset observation, batch favorite toggle, batch track
+            // states, orphan cache pre-check, and FK-safe partial track state upsert.
+            assertEquals(0f, dao.observeWorkVolumeOffset("w1").first()!!, 0.0001f)
+            dao.updateWorkVolumeOffset("w1", -2.5f)
+            assertEquals(-2.5f, dao.observeWorkVolumeOffset("w1").first()!!, 0.0001f)
+
+            assertFalse(dao.work("w1")!!.favorite)
+            assertFalse(dao.work("w2")!!.favorite)
+            dao.toggleFavorites(listOf("w1", "w2"))
+            assertTrue(dao.work("w1")!!.favorite)
+            assertTrue(dao.work("w2")!!.favorite)
+            dao.toggleFavorites(listOf("w1"))
+            assertFalse(dao.work("w1")!!.favorite)
+
+            dao.upsertTrackPosition("missing-track", 999L, 600L)
+            assertNull(dao.trackState("missing-track"))
+            val batchStates = dao.trackStatesByIds(listOf("t1", "t2"))
+            assertEquals(listOf("t1"), batchStates.map { it.trackId })
+            assertEquals(12_000L, batchStates.single().positionMs)
+            assertEquals(750L, batchStates.single().subtitleOffsetMs)
+            assertEquals("sub-1", batchStates.single().primarySubtitleId)
+            assertEquals("sub-2", batchStates.single().secondarySubtitleId)
+
+            assertFalse(dao.hasOrphanOfflineCache())
+            dao.putOrphanOfflineCache(listOf(app.whisp.data.OrphanOfflineCacheEntity("w-orphan")))
+            assertTrue(dao.hasOrphanOfflineCache())
+            dao.clearOrphanOfflineCache()
+            assertFalse(dao.hasOrphanOfflineCache())
+
+            // Verify parentDir precomputation matches SQLite substr(relativePath, 1,
+            // len-len(name)).
+            assertEquals("", app.whisp.data.trackParentDir("01.flac", "01.flac"))
+            assertEquals("disc1/", app.whisp.data.trackParentDir("disc1/01.flac", "01.flac"))
+            assertEquals("a/b/", app.whisp.data.trackParentDir("a/b/01.flac", "01.flac"))
 
             // SQL-side Paging 3 query honors filter and sort modes directly inside SQLite.
             val pagingSource =

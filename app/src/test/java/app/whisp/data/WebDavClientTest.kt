@@ -175,4 +175,49 @@ class WebDavClientTest {
             "https://nas.example/".toHttpUrl(),
         )
     }
+
+    @Test(expected = java.io.IOException::class)
+    fun rejectsMalformedXmlWithIoException() {
+        WebDavClient.parse(
+            "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/ASMR/a.mp3".toByteArray(),
+            "https://nas.example/ASMR/".toHttpUrl(),
+        )
+    }
+
+    @Test
+    fun parsesHrefAfterPropstatAndStreamsLargeDirectory() {
+        val reordered =
+            """
+            <d:multistatus xmlns:d="DAV:">
+              <d:response>
+                <d:propstat>
+                  <d:prop>
+                    <d:getcontentlength>512</d:getcontentlength>
+                  </d:prop>
+                  <d:status>HTTP/1.1 200 OK</d:status>
+                </d:propstat>
+                <d:href>/ASMR/reordered.wav</d:href>
+              </d:response>
+            </d:multistatus>
+            """
+                .trimIndent()
+        val parsed =
+            WebDavClient.parse(reordered.toByteArray(), "https://nas.example/ASMR/".toHttpUrl())
+        assertEquals(1, parsed.size)
+        assertEquals("reordered.wav", parsed.single().name)
+        assertEquals(512L, parsed.single().size)
+
+        val largeBody = buildString {
+            append("""<d:multistatus xmlns:d="DAV:">""")
+            for (i in 1..400) {
+                append(response("/ASMR/track_$i.flac"))
+            }
+            append("</d:multistatus>")
+        }
+        val many =
+            WebDavClient.parse(largeBody.toByteArray(), "https://nas.example/ASMR/".toHttpUrl())
+        assertEquals(400, many.size)
+        assertEquals("track_1.flac", many.first().name)
+        assertEquals("track_400.flac", many.last().name)
+    }
 }

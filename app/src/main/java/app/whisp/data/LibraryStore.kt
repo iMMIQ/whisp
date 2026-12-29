@@ -98,7 +98,7 @@ class LibraryStore(
                         dao.clearOrphanOfflineCache()
                         rows.chunked(500).forEach { dao.putOrphanOfflineCache(it) }
                     }
-                } else {
+                } else if (syncedOrphanOverflow != null || dao.hasOrphanOfflineCache()) {
                     dao.clearOrphanOfflineCache()
                 }
                 syncedOrphanOverflow = overflowSet
@@ -415,8 +415,17 @@ class LibraryStore(
 
     val workProgressSummaries: StateFlow<Map<String, WorkProgressSummary>> by lazy {
         dao.observeWorkProgressSummaries()
+            .conflate()
             .map { list -> list.associateBy { it.workId } }
-            .distinctUntilChanged()
+            .distinctUntilChanged { old, new ->
+                if (old.size != new.size) return@distinctUntilChanged false
+                old.all { (id, prev) ->
+                    val cur = new[id] ?: return@all false
+                    val prevBucket = prev.fraction()?.let { (it * 100f).toInt() } ?: -1
+                    val curBucket = cur.fraction()?.let { (it * 100f).toInt() } ?: -1
+                    prevBucket == curBucket
+                }
+            }
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
     }
 
@@ -452,6 +461,9 @@ class LibraryStore(
     suspend fun flushPlaybackProgress() = progressWriter.flush()
 
     fun observeDetails(workId: String): Flow<WorkDetails?> = dao.observeDetails(workId)
+
+    fun observeWorkVolumeOffset(workId: String): Flow<Float> =
+        dao.observeWorkVolumeOffset(workId).map { it ?: 0f }.distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeWorksByRj(rj: String): Flow<List<WorkEntity>> =
@@ -529,6 +541,13 @@ class LibraryStore(
     suspend fun toggleFavorite(id: String) {
         dao.toggleFavorite(id)
         invalidateResumeWork(id)
+    }
+
+    suspend fun toggleFavoriteBatch(ids: List<String>) {
+        val unique = ids.distinct()
+        if (unique.isEmpty()) return
+        database.withTransaction { unique.chunked(500).forEach { dao.toggleFavorites(it) } }
+        unique.forEach(::invalidateResumeWork)
     }
 
     suspend fun editWorkIdentity(id: String, title: String, artist: String) {

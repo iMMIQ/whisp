@@ -681,6 +681,50 @@ internal fun PlayerCover(
 }
 
 @Composable
+internal fun SubtitleTeaserPillSurface(
+    text: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ext = whispColors
+    Row(
+        modifier
+            .widthIn(max = 340.dp)
+            .whispGlassSurface(
+                shape = CircleShape,
+                tint =
+                    if (ext.isDark)
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                borderColor = ext.accent.copy(alpha = 0.28f),
+            )
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "查看完整字幕",
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            WhispIcons.Outlined.Subtitles,
+            contentDescription = null,
+            tint = ext.accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text?.takeIf { it.isNotBlank() } ?: "点击查看沉浸字幕",
+            style = MaterialTheme.typography.bodySmall,
+            color = ext.textPrimary.copy(alpha = 0.92f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+@Composable
 internal fun CoverFocusPane(
     detail: WorkDetails,
     track: TrackEntity,
@@ -698,6 +742,7 @@ internal fun CoverFocusPane(
     dismissDragModifier: Modifier,
     subtitleTeaser: String? = null,
     onOpenSubtitles: (() -> Unit)? = null,
+    subtitleTeaserContent: (@Composable () -> Unit)? = null,
 ) {
     val ext = whispColors
     val trackTitle = (if (track.order < 9999) "%02d · ".format(track.order) else "") + track.title
@@ -756,44 +801,12 @@ internal fun CoverFocusPane(
                     action = onToggleFavorite,
                 )
             }
-            if (onOpenSubtitles != null) {
+            if (subtitleTeaserContent != null) {
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.widthIn(max = 340.dp)
-                        .whispGlassSurface(
-                            shape = CircleShape,
-                            tint =
-                                if (ext.isDark)
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                                        alpha = 0.62f,
-                                    )
-                                else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                            borderColor = ext.accent.copy(alpha = 0.28f),
-                        )
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = "查看完整字幕",
-                            onClick = onOpenSubtitles,
-                        )
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        WhispIcons.Outlined.Subtitles,
-                        contentDescription = null,
-                        tint = ext.accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        subtitleTeaser?.takeIf { it.isNotBlank() } ?: "点击查看沉浸字幕",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ext.textPrimary.copy(alpha = 0.92f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
+                subtitleTeaserContent()
+            } else if (onOpenSubtitles != null) {
+                Spacer(Modifier.height(10.dp))
+                SubtitleTeaserPillSurface(text = subtitleTeaser, onClick = onOpenSubtitles)
             }
         }
     }

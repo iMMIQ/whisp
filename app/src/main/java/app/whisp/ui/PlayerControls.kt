@@ -683,6 +683,33 @@ private fun UtilityActionSlot(
 }
 
 @Composable
+private fun LiveSubtitleTeaserPill(
+    playback: PlaybackCoordinator,
+    subtitles: PlayerSubtitleViewState,
+    onOpenSubtitles: () -> Unit,
+) {
+    // Isolate 10Hz positionMs collection inside this leaf pill so cover-focus mode never
+    // recomposes PlayerControls or SwipeableCoverArtwork on timeline ticks.
+    val timeline = playback.positionMs.collectAsStateWithLifecycle()
+    val teaserText by
+        remember(subtitles.cues, subtitles.trackOffsetMs, subtitles.embeddedSubtitle) {
+            derivedStateOf {
+                if (subtitles.cues.isNotEmpty()) {
+                    val idx =
+                        SubtitleTimeline.current(
+                            subtitles.cues,
+                            (timeline.value - subtitles.trackOffsetMs).coerceAtLeast(0L),
+                        )
+                    subtitles.cues.getOrNull(idx)?.text
+                } else {
+                    subtitles.embeddedSubtitle.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+    SubtitleTeaserPillSurface(text = teaserText, onClick = onOpenSubtitles)
+}
+
+@Composable
 internal fun PlayerControls(
     detail: WorkDetails,
     track: TrackEntity,
@@ -777,18 +804,6 @@ internal fun PlayerControls(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             coverFocusMode -> {
-                val liveTeaser =
-                    if (hasAnySubtitles && subtitles.cues.isNotEmpty()) {
-                        val pos by playback.positionMs.collectAsStateWithLifecycle()
-                        val idx =
-                            SubtitleTimeline.current(
-                                subtitles.cues,
-                                (pos - subtitles.trackOffsetMs).coerceAtLeast(0L),
-                            )
-                        subtitles.cues.getOrNull(idx)?.text
-                    } else if (hasAnySubtitles && subtitles.embeddedSubtitle.isNotBlank()) {
-                        subtitles.embeddedSubtitle
-                    } else null
                 CoverFocusPane(
                     detail = detail,
                     track = track,
@@ -803,8 +818,17 @@ internal fun PlayerControls(
                     onToggleFavorite = actions.onToggleFavorite,
                     onOpenWorkDetail = actions.onOpenWorkDetail,
                     onAmbientPalette = actions.onAmbientPalette,
-                    subtitleTeaser = liveTeaser,
                     onOpenSubtitles = if (hasAnySubtitles) onSwitchToSubtitles else null,
+                    subtitleTeaserContent =
+                        if (hasAnySubtitles && onSwitchToSubtitles != null) {
+                            {
+                                LiveSubtitleTeaserPill(
+                                    playback = playback,
+                                    subtitles = subtitles,
+                                    onOpenSubtitles = onSwitchToSubtitles,
+                                )
+                            }
+                        } else null,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }

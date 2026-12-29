@@ -41,8 +41,10 @@ import app.whisp.ui.WhispRoot
 import app.whisp.ui.WhispTheme
 import app.whisp.ui.WindowExperiencePolicy
 import app.whisp.ui.whispColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -74,7 +76,8 @@ class MainActivity : ComponentActivity() {
     private fun resolveActivityWindow(
         graph: AppGraph? = null,
     ): WindowExperiencePolicy.ActivityDecision {
-        val st = graph?.playback?.state?.value
+        val playback = graph?.playbackOrNull()
+        val st = playback?.state?.value
         return WindowExperiencePolicy.resolveActivity(
             WindowExperiencePolicy.ActivityInput(
                 sdkInt = Build.VERSION.SDK_INT,
@@ -85,8 +88,8 @@ class MainActivity : ComponentActivity() {
                 hideArtwork = hideArtwork,
                 hasVideo = st?.hasVideo == true,
                 videoPlaying = st?.playing == true,
-                audioOnly = graph?.playback?.audioOnly?.value == true,
-                videoOutputActive = graph?.playback?.isVideoOutputActive() == true,
+                audioOnly = playback?.audioOnly?.value == true,
+                videoOutputActive = playback?.isVideoOutputActive() == true,
             ),
         )
     }
@@ -247,11 +250,14 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         var initialLockChecked = lockStateResolved
+        var firstSettingsEmission = true
         lifecycleScope.launch {
             graph.settings.settingsUpdates
                 .map { Triple(it.hideRecents, it.hideArtwork, it.appLockEnabled) }
                 .distinctUntilChanged()
                 .collect { (recents, artwork, lockEnabled) ->
+                    val isColdEmission = firstSettingsEmission
+                    firstSettingsEmission = false
                     hideRecents = recents
                     hideArtwork = artwork
                     appLockEnabled = lockEnabled
@@ -292,8 +298,17 @@ class MainActivity : ComponentActivity() {
                     }
                     updateBackgroundProtection()
                     syncAutoPip(graph)
-                    WhispShortcuts.refresh(this@MainActivity, graph)
-                    WhispWidgetProvider.requestUpdate(this@MainActivity)
+                    if (isColdEmission) {
+                        // Defer launcher shortcuts & widget refresh off cold-start first frames.
+                        graph.scope.launch {
+                            delay(600L)
+                            WhispShortcuts.refresh(applicationContext, graph)
+                            WhispWidgetProvider.requestUpdate(applicationContext)
+                        }
+                    } else {
+                        WhispShortcuts.refresh(this@MainActivity, graph)
+                        WhispWidgetProvider.requestUpdate(this@MainActivity)
+                    }
                 }
         }
         if (Build.VERSION.SDK_INT >= 33) {
@@ -303,12 +318,15 @@ class MainActivity : ComponentActivity() {
         updateBackgroundProtection()
         if (Build.VERSION.SDK_INT >= 31) {
             lifecycleScope.launch {
+                // Keep PlaybackCoordinator lazily instantiated until playback actually starts.
+                graph.playbackInitialized.first { it }
+                val playback = graph.playback
                 combine(
-                        graph.playback.state.map {
+                        playback.state.map {
                             Triple(it.hasVideo, it.playing, it.videoAspectRatio)
                         },
-                        graph.playback.audioOnly,
-                        graph.playback.videoOutputActive,
+                        playback.audioOnly,
+                        playback.videoOutputActive,
                     ) { (hasVideo, playing, aspectRatio), audioOnly, videoOutputActive ->
                         Triple(
                             hasVideo && playing && !audioOnly && videoOutputActive,
@@ -387,11 +405,15 @@ class MainActivity : ComponentActivity() {
 
     private fun syncAutoPip(graph: AppGraph) {
         if (Build.VERSION.SDK_INT < 31) return
-        val st = graph.playback.state.value
+        val st = graph.playbackOrNull()?.state?.value
         val decision = resolveActivityWindow(graph)
         runCatching {
             setPictureInPictureParams(
-                buildPipParams(st.videoAspectRatio, decision.autoPipEligible, decision.pipTitle),
+                buildPipParams(
+                    st?.videoAspectRatio ?: (16f / 9f),
+                    decision.autoPipEligible,
+                    decision.pipTitle,
+                ),
             )
         }
     }
@@ -424,7 +446,7 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT >= 31) return
         val graph = (application as WhispApp).graph
-        val st = graph.playback.state.value
+        val st = graph.playbackOrNull()?.state?.value ?: return
         val decision = resolveActivityWindow(graph)
         if (decision.autoPipEligible) {
             runCatching {
@@ -452,7 +474,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val graph = (application as WhispApp).graph
-        graph.playback.onUiStarted()
+        graph.markUiStarted()
         evaluateRelockIfNeeded(graph, clearBackgroundStamp = false)
         updateBackgroundProtection()
         syncAutoPip(graph)
@@ -478,7 +500,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        (application as WhispApp).graph.playbackOrNull()?.onUiStopped()
+        (application as WhispApp).graph.markUiStopped()
         if (!isChangingConfigurations) {
             if (appLockEnabled && !appLocked && backgroundedAtElapsedMs == 0L) {
                 backgroundedAtElapsedMs = SystemClock.elapsedRealtime()

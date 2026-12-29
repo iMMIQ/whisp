@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -173,22 +176,39 @@ internal fun PrecisionSeekBar(
             animationSpec = tween(if (reduced) 0 else 280),
             label = "seek-squiggle-amp",
         )
+    val lifecycleOwner = LocalLifecycleOwner.current
     var wavePhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(squiggleActive) {
+    LaunchedEffect(squiggleActive, lifecycleOwner) {
         if (!squiggleActive) return@LaunchedEffect
-        var lastNanos = 0L
-        val twoPi = (2.0 * PI).toFloat()
-        while (isActive) {
-            withFrameNanos { frameNanos ->
-                if (lastNanos != 0L) {
-                    val dtSec = ((frameNanos - lastNanos) * 1e-9f).coerceAtMost(0.1f)
-                    wavePhase = (wavePhase + dtSec * 3.8f) % twoPi
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNanos = 0L
+            val twoPi = (2.0 * PI).toFloat()
+            while (isActive) {
+                withFrameNanos { frameNanos ->
+                    if (lastNanos != 0L) {
+                        val dtSec = ((frameNanos - lastNanos) * 1e-9f).coerceAtMost(0.1f)
+                        wavePhase = (wavePhase + dtSec * 3.8f) % twoPi
+                    }
+                    lastNanos = frameNanos
                 }
-                lastNanos = frameNanos
             }
         }
     }
     val wavePath = remember { Path() }
+    val cachedWaveStroke = remember {
+        object {
+            var widthPx = -1f
+            var stroke = Stroke(width = 1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+            fun get(w: Float): Stroke {
+                if (w != widthPx) {
+                    widthPx = w
+                    stroke = Stroke(width = w, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                }
+                return stroke
+            }
+        }
+    }
 
     fun clear() {
         drag = null
@@ -512,28 +532,31 @@ internal fun PrecisionSeekBar(
             val activeLen = (thumbX - pad).coerceAtLeast(0f)
             if (ampPx > 0.15f && activeLen > 12.dp.toPx()) {
                 val wavelengthPx = 22.dp.toPx()
-                val stepPx = 2.5.dp.toPx()
+                val stepPx = 4.dp.toPx()
                 val taperPx = 14.dp.toPx()
-                val twoPi = (2.0 * PI).toFloat()
+                val k = (2.0 * PI).toFloat() / wavelengthPx
+                val phase = wavePhase
                 wavePath.reset()
                 wavePath.moveTo(pad, y)
+                var prevX = pad
+                var prevY = y
                 var dx = stepPx
                 while (dx < activeLen) {
                     val edgeTaper = minOf(dx / taperPx, (activeLen - dx) / taperPx).coerceIn(0f, 1f)
-                    val wy = y + sin(dx / wavelengthPx * twoPi - wavePhase) * ampPx * edgeTaper
-                    wavePath.lineTo(pad + dx, wy)
+                    val curX = pad + dx
+                    val curY = y + sin(dx * k - phase) * ampPx * edgeTaper
+                    val midX = (prevX + curX) * 0.5f
+                    val midY = (prevY + curY) * 0.5f
+                    wavePath.quadraticTo(prevX, prevY, midX, midY)
+                    prevX = curX
+                    prevY = curY
                     dx += stepPx
                 }
-                wavePath.lineTo(thumbX, y)
+                wavePath.quadraticTo(prevX, prevY, thumbX, y)
                 drawPath(
                     path = wavePath,
                     color = tint,
-                    style =
-                        Stroke(
-                            width = trackStroke,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
+                    style = cachedWaveStroke.get(trackStroke),
                 )
             } else {
                 drawLine(tint, Offset(pad, y), Offset(thumbX, y), trackStroke, StrokeCap.Round)

@@ -49,6 +49,9 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -84,6 +87,7 @@ private val NightInvertMatrix =
 
 private val NightInvertColorFilter = ColorFilter.colorMatrix(NightInvertMatrix)
 
+@Stable
 private class PdfSession(
     val file: File,
     val descriptor: ParcelFileDescriptor,
@@ -227,6 +231,21 @@ internal fun PdfViewerDialog(
         } finally {
             loading = false
         }
+    }
+
+    // Pre-render the next page after the currently visible page settles so scrolling feels instant.
+    LaunchedEffect(session, effectiveRenderWidthPx) {
+        val active = session ?: return@LaunchedEffect
+        if (active.pageCount <= 1) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collectLatest { visibleIndex ->
+                delay(90L)
+                val nextIndex = visibleIndex + 1
+                if (nextIndex in 0 until active.pageCount) {
+                    active.renderPage(nextIndex, effectiveRenderWidthPx)
+                }
+            }
     }
 
     DisposableEffect(session) {

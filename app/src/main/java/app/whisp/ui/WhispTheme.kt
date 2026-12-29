@@ -4,7 +4,6 @@ package app.whisp.ui
 import android.app.Activity
 import android.content.ContextWrapper
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -147,7 +146,7 @@ private fun lightExtendedColors(
         isDark = false,
     )
 
-internal val LocalWhispColors = staticCompositionLocalOf {
+internal val LocalWhispColors = compositionLocalOf {
     darkExtendedColors(Rose, Ink, RoseContainer, Lavender, amoled = false)
 }
 
@@ -349,7 +348,6 @@ internal fun WhispArtworkAccentOverride(
 ) {
     val baseScheme = MaterialTheme.colorScheme
     val baseExt = whispColors
-    val reduced = LocalReducedMotion.current
     val targetPrimary =
         remember(ambientPrimary, enabled, baseExt.isDark, baseScheme.primary) {
             if (enabled && ambientPrimary != null) {
@@ -366,32 +364,27 @@ internal fun WhispArtworkAccentOverride(
                 baseScheme.primaryContainer
             }
         }
-    val animPrimary by
-        animateColorAsState(
-            targetPrimary,
-            tween(if (reduced) 0 else 420, easing = FastOutSlowInEasing),
-            label = "artwork-accent-primary",
-        )
-    val animContainer by
-        animateColorAsState(
-            targetContainer,
-            tween(if (reduced) 0 else 420, easing = FastOutSlowInEasing),
-            label = "artwork-accent-container",
-        )
-    val onAccent = if (animPrimary.luminance() > 0.45f) Ink else Color.White
+    // Apply artwork accent discretely without per-frame ColorScheme animation so changing covers
+    // recomposes PlayerPage at most once instead of 30-50 full-tree frames over 420ms.
+    val onAccent =
+        remember(targetPrimary) { if (targetPrimary.luminance() > 0.45f) Ink else Color.White }
     val overriddenScheme =
-        baseScheme.copy(
-            primary = animPrimary,
-            onPrimary = onAccent,
-            primaryContainer = animContainer,
-            inversePrimary = animPrimary,
-        )
+        remember(baseScheme, targetPrimary, onAccent, targetContainer) {
+            baseScheme.copy(
+                primary = targetPrimary,
+                onPrimary = onAccent,
+                primaryContainer = targetContainer,
+                inversePrimary = targetPrimary,
+            )
+        }
     val overriddenExt =
-        baseExt.copy(
-            accent = animPrimary,
-            onAccent = onAccent,
-            accentContainer = animContainer,
-        )
+        remember(baseExt, targetPrimary, onAccent, targetContainer) {
+            baseExt.copy(
+                accent = targetPrimary,
+                onAccent = onAccent,
+                accentContainer = targetContainer,
+            )
+        }
     CompositionLocalProvider(LocalWhispColors provides overriddenExt) {
         MaterialTheme(
             colorScheme = overriddenScheme,

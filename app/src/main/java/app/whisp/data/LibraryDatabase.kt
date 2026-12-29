@@ -54,6 +54,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM works ORDER BY addedAt DESC") fun observeWorks(): Flow<List<WorkEntity>>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM orphan_offline_cache LIMIT 1)")
+    suspend fun hasOrphanOfflineCache(): Boolean
+
     @Query("DELETE FROM orphan_offline_cache") suspend fun clearOrphanOfflineCache()
 
     @Upsert suspend fun putOrphanOfflineCache(items: List<OrphanOfflineCacheEntity>)
@@ -144,8 +147,7 @@ interface LibraryDao {
                             SELECT 1 FROM tracks nt
                             WHERE nt.workId = w.id
                               AND nt.bonus = lt.bonus
-                              AND substr(nt.relativePath, 1, length(nt.relativePath) - length(nt.fileName))
-                                  = substr(lt.relativePath, 1, length(lt.relativePath) - length(lt.fileName))
+                              AND nt.parentDir = lt.parentDir
                               AND (
                                   nt.`order` > lt.`order`
                                   OR (
@@ -440,8 +442,7 @@ interface LibraryDao {
         INNER JOIN tracks cur ON cur.id = p.trackId AND cur.workId = p.workId
         INNER JOIN tracks t ON t.workId = p.workId
             AND t.bonus = cur.bonus
-            AND substr(t.relativePath, 1, length(t.relativePath) - length(t.fileName))
-                = substr(cur.relativePath, 1, length(cur.relativePath) - length(cur.fileName))
+            AND t.parentDir = cur.parentDir
         GROUP BY p.workId
         ORDER BY p.updatedAt DESC
         """,
@@ -607,8 +608,14 @@ interface LibraryDao {
     @Query("UPDATE tracks SET durationMs = :duration WHERE id = :id AND durationMs != :duration")
     suspend fun updateDuration(id: String, duration: Long)
 
+    @Query("SELECT volumeOffsetDb FROM works WHERE id = :id")
+    fun observeWorkVolumeOffset(id: String): Flow<Float?>
+
     @Query("UPDATE works SET favorite = NOT favorite WHERE id = :id")
     suspend fun toggleFavorite(id: String)
+
+    @Query("UPDATE works SET favorite = NOT favorite WHERE id IN (:ids)")
+    suspend fun toggleFavorites(ids: List<String>)
 
     @Query("UPDATE works SET title = :title, artist = :artist WHERE id = :id")
     suspend fun updateWorkIdentity(id: String, title: String, artist: String)
@@ -638,11 +645,35 @@ interface LibraryDao {
     @Query("SELECT * FROM track_state WHERE trackId = :trackId")
     suspend fun trackState(trackId: String): TrackStateEntity?
 
+    @Query("SELECT * FROM track_state WHERE trackId IN (:trackIds)")
+    suspend fun trackStatesByIds(trackIds: List<String>): List<TrackStateEntity>
+
     @Upsert suspend fun putTrackState(state: TrackStateEntity)
 
     @Upsert suspend fun putTrackStates(states: List<TrackStateEntity>)
 
-    @Transaction
+    @Query(
+        """
+        INSERT OR REPLACE INTO track_state (
+            trackId,
+            positionMs,
+            subtitleOffsetMs,
+            primarySubtitleId,
+            secondarySubtitleId,
+            updatedAt
+        )
+        SELECT
+            t.id,
+            CASE WHEN :updatePos = 1 THEN :positionMs ELSE COALESCE(ts.positionMs, 0) END,
+            CASE WHEN :updateOffset = 1 THEN :offsetMs ELSE COALESCE(ts.subtitleOffsetMs, 0) END,
+            CASE WHEN :updateSubs = 1 THEN :primaryId ELSE ts.primarySubtitleId END,
+            CASE WHEN :updateSubs = 1 THEN :secondaryId ELSE ts.secondarySubtitleId END,
+            :updatedAt
+        FROM tracks t
+        LEFT JOIN track_state ts ON ts.trackId = t.id
+        WHERE t.id = :trackId
+        """,
+    )
     suspend fun upsertTrackStatePartial(
         trackId: String,
         positionMs: Long,
@@ -653,21 +684,7 @@ interface LibraryDao {
         updatePos: Boolean,
         updateOffset: Boolean,
         updateSubs: Boolean,
-    ) {
-        if (track(trackId) == null) return
-        val existing = trackState(trackId)
-        val merged =
-            TrackStateEntity(
-                trackId = trackId,
-                positionMs = if (updatePos) positionMs else existing?.positionMs ?: 0L,
-                subtitleOffsetMs = if (updateOffset) offsetMs else existing?.subtitleOffsetMs ?: 0L,
-                primarySubtitleId = if (updateSubs) primaryId else existing?.primarySubtitleId,
-                secondarySubtitleId =
-                    if (updateSubs) secondaryId else existing?.secondarySubtitleId,
-                updatedAt = updatedAt,
-            )
-        putTrackState(merged)
-    }
+    )
 
     suspend fun upsertTrackPosition(trackId: String, positionMs: Long, updatedAt: Long) =
         upsertTrackStatePartial(trackId, positionMs, 0, null, null, updatedAt, true, false, false)
@@ -856,7 +873,7 @@ interface LibraryDao {
             PlaylistItemEntity::class,
             OrphanOfflineCacheEntity::class,
         ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class LibraryDatabase : RoomDatabase() {
@@ -996,6 +1013,55 @@ abstract class LibraryDatabase : RoomDatabase() {
                         "CREATE INDEX IF NOT EXISTS `index_dlsite_purchases_sourceId_purchasedAt_workno` ON `dlsite_purchases` (`sourceId`, `purchasedAt`, `workno`)",
                     )
                     db.execSQL("DROP INDEX IF EXISTS `index_attachments_workId`")
+                }
+            }
+        /**
+         * v5 -> v6 migration (idempotent): adds indexed `tracks.parentDir` column to replace
+         * unindexable `substr()` joins in progress/listen queries, plus covering indices for
+         * favorites, offline, per-source recency, and subtitle attachment lookup.
+         */
+        val MIGRATION_5_6: Migration =
+            object : Migration(5, 6) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    val trackColumns = buildSet {
+                        db.query("PRAGMA table_info(`tracks`)").use { cursor ->
+                            val nameIdx = cursor.getColumnIndex("name")
+                            while (cursor.moveToNext()) {
+                                if (nameIdx >= 0) add(cursor.getString(nameIdx))
+                            }
+                        }
+                    }
+                    if ("parentDir" !in trackColumns) {
+                        db.execSQL(
+                            "ALTER TABLE `tracks` ADD COLUMN `parentDir` TEXT NOT NULL DEFAULT ''",
+                        )
+                    }
+                    db.execSQL(
+                        """
+                        UPDATE `tracks`
+                        SET `parentDir` = CASE
+                            WHEN length(`relativePath`) > length(`fileName`)
+                            THEN substr(`relativePath`, 1, length(`relativePath`) - length(`fileName`))
+                            ELSE ''
+                        END
+                        """,
+                    )
+                    db.execSQL("DROP INDEX IF EXISTS `index_works_sourceId`")
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_works_sourceId_addedAt` ON `works` (`sourceId`, `addedAt`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_works_favorite_addedAt` ON `works` (`favorite`, `addedAt`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_works_offlineAttachments_addedAt` ON `works` (`offlineAttachments`, `addedAt`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_attachments_kind_workId` ON `attachments` (`kind`, `workId`)",
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_tracks_workId_bonus_parentDir_order` ON `tracks` (`workId`, `bonus`, `parentDir`, `order`)",
+                    )
                 }
             }
     }

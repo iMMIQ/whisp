@@ -406,11 +406,12 @@ class AuditImprovementsRegressionTest {
                     LibraryDatabase.MIGRATION_2_3,
                     LibraryDatabase.MIGRATION_3_4,
                     LibraryDatabase.MIGRATION_4_5,
+                    LibraryDatabase.MIGRATION_5_6,
                 )
                 .allowMainThreadQueries()
                 .build()
         try {
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
             val indices = buildSet {
                 migrated.openHelper.readableDatabase
                     .query("SELECT name FROM sqlite_master WHERE type = 'index'")

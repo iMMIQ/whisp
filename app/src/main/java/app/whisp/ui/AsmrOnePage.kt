@@ -29,6 +29,13 @@ import app.whisp.data.*
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+private val AsmrPrimaryTabs =
+    listOf(
+        "create_date" to "最新",
+        "dl_count" to "热门",
+        AsmrQueryMode.REVIEWS to "我的列表",
+    )
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AsmrOnePage(
@@ -127,18 +134,36 @@ internal fun AsmrOnePage(
         if (nearEnd && state.items.isNotEmpty() && state.hasMore) catalog.loadNextPage()
     }
 
+    // Incrementally cache AsmrGridItem by work.id so appending pages is O(newItems) instead of
+    // re-hashing stableId() across every previously loaded page.
+    val gridItemCache = remember(sourceId) { HashMap<Long, Pair<AsmrWork, AsmrGridItem>>() }
     val gridItems =
         remember(state.items, sourceId) {
-            state.items.map { work ->
-                val entity = work.entity(sourceId)
-                val coverId = entity.coverId
-                val coverUrl = work.coverUrl
-                val image =
-                    if (coverId != null && coverUrl != null)
-                        WhispImage.Catalog(coverId, coverUrl, sourceId)
-                    else null
-                AsmrGridItem(work, entity, image)
+            val mapped = ArrayList<AsmrGridItem>(state.items.size)
+            for (work in state.items) {
+                val cached = gridItemCache[work.id]
+                val item =
+                    if (cached != null && cached.first == work) {
+                        cached.second
+                    } else {
+                        val entity = work.entity(sourceId)
+                        val coverId = entity.coverId
+                        val coverUrl = work.coverUrl
+                        val image =
+                            if (coverId != null && coverUrl != null)
+                                WhispImage.Catalog(coverId, coverUrl, sourceId)
+                            else null
+                        AsmrGridItem(work, entity, image).also {
+                            gridItemCache[work.id] = work to it
+                        }
+                    }
+                mapped.add(item)
             }
+            if (gridItemCache.size > (state.items.size * 2).coerceAtLeast(256)) {
+                val liveIds = state.items.mapTo(HashSet(state.items.size)) { it.id }
+                gridItemCache.keys.retainAll(liveIds)
+            }
+            mapped
         }
     val suggestedHistory =
         remember(editing, history, text) {
@@ -269,12 +294,7 @@ internal fun AsmrOnePage(
                 val activePrimaryTab =
                     if (query.isReviews || query.isPlaylist) AsmrQueryMode.REVIEWS else query.order
                 WhispTabBar(
-                    options =
-                        listOf(
-                            "create_date" to "最新",
-                            "dl_count" to "热门",
-                            AsmrQueryMode.REVIEWS to "我的列表",
-                        ),
+                    options = AsmrPrimaryTabs,
                     selected = activePrimaryTab,
                     onSelect = { selectedTab ->
                         haptics.tick()

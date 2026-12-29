@@ -150,7 +150,7 @@ internal fun DetailLoadingState(
 @Composable
 private fun DetailLoadingSkeleton(isDlsiteOwned: Boolean) {
     val ext = whispColors
-    val shimmer = rememberShimmerBrush()
+    val shimmerPhase = rememberShimmerPhase()
     Column(
         Modifier.fillMaxSize().padding(top = 56.dp, start = 20.dp, end = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -159,25 +159,25 @@ private fun DetailLoadingSkeleton(isDlsiteOwned: Boolean) {
             Modifier.fillMaxWidth()
                 .height(220.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .background(shimmer),
+                .whispShimmer(shimmerPhase),
         )
         Box(
             Modifier.fillMaxWidth(0.78f)
                 .height(24.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(shimmer),
+                .whispShimmer(shimmerPhase),
         )
         Box(
             Modifier.fillMaxWidth(0.46f)
                 .height(15.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(shimmer),
+                .whispShimmer(shimmerPhase),
         )
         Box(
             Modifier.fillMaxWidth()
                 .height(52.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(shimmer),
+                .whispShimmer(shimmerPhase),
         )
         Text(
             if (isDlsiteOwned) "正在读取曲目目录…" else "正在加载作品…",
@@ -190,7 +190,7 @@ private fun DetailLoadingSkeleton(isDlsiteOwned: Boolean) {
                 Modifier.fillMaxWidth(if (idx % 2 == 0) 1f else 0.9f)
                     .height(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(shimmer),
+                    .whispShimmer(shimmerPhase),
             )
         }
     }
@@ -594,20 +594,23 @@ internal fun DetailHeader(
 
 @Composable
 internal fun DetailPinnedTopBar(
-    collapseFraction: Float,
+    collapseFractionProvider: () -> Float,
     title: String,
     isPreview: Boolean,
     back: () -> Unit,
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (collapseFraction <= 0.02f) return
+    val visible by
+        remember(collapseFractionProvider) { derivedStateOf { collapseFractionProvider() > 0.02f } }
+    if (!visible) return
     val ext = whispColors
     val bg = MaterialTheme.colorScheme.background
+    val displayTitle = remember(title) { shortTitle(title).ifBlank { title } }
     Row(
         modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = collapseFraction }
+            .graphicsLayer { alpha = collapseFractionProvider() }
             .background(bg.copy(alpha = 0.94f))
             .statusBarsPadding()
             .heightIn(min = 52.dp)
@@ -621,14 +624,14 @@ internal fun DetailPinnedTopBar(
             action = back,
         )
         Text(
-            shortTitle(title).ifBlank { title },
+            displayTitle,
             style = MaterialTheme.typography.titleMedium,
             color = ext.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier =
                 Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer {
-                    translationY = (1f - collapseFraction) * 10f
+                    translationY = (1f - collapseFractionProvider()) * 10f
                 },
         )
         IconAction(

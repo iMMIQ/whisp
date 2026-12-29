@@ -12,10 +12,8 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -31,7 +29,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -46,8 +44,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
+import androidx.compose.ui.UiComposable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -55,6 +54,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.liveRegion
@@ -68,39 +75,158 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.whisp.R
 import app.whisp.data.TextEncoding
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Subtle tactile press scale micro-interaction respecting reduced motion. */
+/**
+ * Subtle tactile press scale micro-interaction backed by [ModifierNodeElement] so cards/rows never
+ * allocate legacy `Modifier.composed` subcompositions during fast scrolling.
+ */
 internal fun Modifier.whispPressScale(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.975f,
-): Modifier = composed {
-    val reduced = LocalReducedMotion.current
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by
-        animateFloatAsState(
-            targetValue = if (pressed && !reduced) pressedScale else 1f,
-            animationSpec =
-                if (reduced) snap()
-                else
-                    spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessHigh,
-                    ),
-            label = "whisp-press-scale",
-        )
-    graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+): Modifier = this then WhispPressScaleElement(interactionSource, pressedScale)
+
+private data class WhispPressScaleElement(
+    val interactionSource: InteractionSource,
+    val pressedScale: Float,
+) : ModifierNodeElement<WhispPressScaleNode>() {
+    override fun create(): WhispPressScaleNode =
+        WhispPressScaleNode(interactionSource, pressedScale)
+
+    override fun update(node: WhispPressScaleNode) {
+        node.update(interactionSource, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "whispPressScale"
+        properties["pressedScale"] = pressedScale
     }
 }
 
-/** Diagonal shimmer sweep brush for modern skeleton loading placeholders. */
+private class WhispPressScaleNode(
+    private var interactionSource: InteractionSource,
+    private var pressedScale: Float,
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    private val scale = Animatable(1f)
+    private var observeJob: Job? = null
+    private var animateJob: Job? = null
+
+    override fun onAttach() {
+        restartObservation()
+    }
+
+    override fun onDetach() {
+        observeJob?.cancel()
+        observeJob = null
+        animateJob?.cancel()
+        animateJob = null
+    }
+
+    fun update(nextSource: InteractionSource, nextScale: Float) {
+        pressedScale = nextScale
+        if (interactionSource !== nextSource) {
+            interactionSource = nextSource
+            if (isAttached) restartObservation()
+        }
+    }
+
+    private fun restartObservation() {
+        observeJob?.cancel()
+        observeJob = coroutineScope.launch {
+            val activePresses = mutableListOf<PressInteraction.Press>()
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> activePresses += interaction
+                    is PressInteraction.Release -> activePresses -= interaction.press
+                    is PressInteraction.Cancel -> activePresses -= interaction.press
+                }
+                val reduced = currentValueOf(LocalReducedMotion)
+                val target = if (activePresses.isNotEmpty() && !reduced) pressedScale else 1f
+                animateJob?.cancel()
+                animateJob = coroutineScope.launch {
+                    if (reduced) scale.snapTo(1f)
+                    else
+                        scale.animateTo(
+                            target,
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessHigh,
+                            ),
+                        )
+                }
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val s = scale.value
+                if (s != 1f) {
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
+    }
+}
+
+/** Shared shimmer phase state so skeleton grids/lists run a single InfiniteTransition. */
+@Composable
+internal fun rememberShimmerPhase(): State<Float> {
+    val reduced = LocalReducedMotion.current
+    if (reduced) return remember { mutableFloatStateOf(Float.NaN) }
+    val transition = rememberInfiniteTransition(label = "whisp-shimmer")
+    return transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec =
+            infiniteRepeatable(
+                animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+        label = "whisp-shimmer-x",
+    )
+}
+
+/** Draw-phase shimmer modifier reading [phaseState] without recomposing skeleton cards. */
+@Composable
+internal fun Modifier.whispShimmer(phaseState: State<Float>): Modifier {
+    val base = MaterialTheme.colorScheme.surfaceContainerHighest
+    val highlight = whispColors.textPrimary.copy(alpha = if (whispColors.isDark) 0.12f else 0.35f)
+    val baseColor = remember(base) { base.copy(alpha = 0.38f) }
+    val reducedColor = remember(base) { base.copy(alpha = 0.42f) }
+    val gradientColors = remember(baseColor, highlight) { listOf(baseColor, highlight, baseColor) }
+    return this.drawBehind {
+        val p = phaseState.value
+        if (p.isNaN()) {
+            drawRect(reducedColor)
+        } else {
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            drawRect(
+                Brush.linearGradient(
+                    colors = gradientColors,
+                    start = Offset(p * (w + 280f) - 280f, p * h * 0.4f - 80f),
+                    end = Offset(p * (w + 280f) + 180f, p * h * 0.4f + 120f),
+                ),
+            )
+        }
+    }
+}
+
+/** Diagonal shimmer sweep brush for standalone skeleton loading placeholders. */
 @Composable
 internal fun rememberShimmerBrush(): Brush {
     val reduced = LocalReducedMotion.current
@@ -111,22 +237,11 @@ internal fun rememberShimmerBrush(): Brush {
         }
     }
     val highlight = whispColors.textPrimary.copy(alpha = if (whispColors.isDark) 0.12f else 0.35f)
-    val transition = rememberInfiniteTransition(label = "whisp-shimmer")
-    val progress by
-        transition.animateFloat(
-            initialValue = -0.6f,
-            targetValue = 1.6f,
-            animationSpec =
-                infiniteRepeatable(
-                    animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart,
-                ),
-            label = "whisp-shimmer-x",
-        )
+    val phase by rememberShimmerPhase()
     return Brush.linearGradient(
         colors = listOf(base.copy(alpha = 0.38f), highlight, base.copy(alpha = 0.38f)),
-        start = Offset(progress * 700f - 280f, progress * 220f - 120f),
-        end = Offset(progress * 700f + 220f, progress * 220f + 160f),
+        start = Offset(phase * 700f - 280f, phase * 220f - 120f),
+        end = Offset(phase * 700f + 220f, phase * 220f + 160f),
     )
 }
 
@@ -196,12 +311,13 @@ internal fun WhispSearchBar(
 }
 
 @Composable
+@UiComposable
 internal fun <T> WhispTabBar(
     options: List<Pair<T, String>>,
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
-    trailing: (@Composable () -> Unit)? = null,
+    trailing: (@Composable @UiComposable () -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
     val colors = whispColors

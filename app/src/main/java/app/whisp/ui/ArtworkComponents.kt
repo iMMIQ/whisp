@@ -46,10 +46,14 @@ import app.whisp.data.TrackSummary
 import app.whisp.data.WhispImage
 import app.whisp.data.WorkEntity
 import app.whisp.data.isVideo
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +205,7 @@ internal fun Artwork(
     modifier: Modifier = Modifier,
     scale: ContentScale = ContentScale.Crop,
     sharedKey: String? = null,
+    decodeSizePx: Int? = null,
     onAmbientColor: ((Color) -> Unit)? = null,
     onAmbientPalette: ((AmbientPalette) -> Unit)? = null,
     onAspectRatio: ((Float) -> Unit)? = null,
@@ -211,23 +216,38 @@ internal fun Artwork(
     val colors = whispColors
     val requestData = remember(image, epoch) { image?.withEpoch(epoch) }
     val wantsAmbient = onAmbientColor != null || onAmbientPalette != null
-    // Remember across recompositions for this requestData so populating ambientColorCache does not
-    // flip allowHardware(false -> true) and trigger a second Coil decode/placeholder flash.
-    val needSoftwareBitmap =
-        remember(requestData, wantsAmbient) {
-            wantsAmbient && cachedAmbientPalette(requestData?.diskKey) == null
-        }
     val currentOnAmbient by rememberUpdatedState(onAmbientColor)
     val currentOnPalette by rememberUpdatedState(onAmbientPalette)
-    var pendingAmbientSample by
-        remember(requestData) { mutableStateOf<Pair<String, coil3.Image>?>(null) }
+    var loaded by remember(requestData) { mutableStateOf(false) }
+    var failed by remember(requestData) { mutableStateOf(false) }
+
+    // Keep display ImageRequests on GPU-backed hardware bitmaps; extract 24x24 ambient palette
+    // asynchronously from Coil's disk cache with memoryCachePolicy(DISABLED) (~2.3 KiB transient).
     if (wantsAmbient) {
-        LaunchedEffect(pendingAmbientSample) {
-            val (cacheKey, resultImage) = pendingAmbientSample ?: return@LaunchedEffect
+        LaunchedEffect(requestData, loaded, platformContext) {
+            val data = requestData ?: return@LaunchedEffect
+            val cacheKey = data.diskKey
+            cachedAmbientPalette(cacheKey)?.let { cached ->
+                currentOnAmbient?.invoke(cached.primary)
+                currentOnPalette?.invoke(cached)
+                return@LaunchedEffect
+            }
+            if (!loaded) return@LaunchedEffect
             val sampled =
                 withContext(Dispatchers.Default) {
                     runCatching {
-                        val bmp = resultImage.toBitmap(24, 24)
+                        val sampleRequest =
+                            ImageRequest.Builder(platformContext)
+                                .data(data)
+                                .size(24, 24)
+                                .allowHardware(false)
+                                .memoryCachePolicy(CachePolicy.DISABLED)
+                                .build()
+                        val result =
+                            SingletonImageLoader.get(platformContext).execute(sampleRequest)
+                        val successImage =
+                            (result as? SuccessResult)?.image ?: return@runCatching null
+                        val bmp = successImage.toBitmap(24, 24)
                         sampleAmbientPalette(cacheKey, bmp)
                     }
                         .getOrNull()
@@ -239,17 +259,16 @@ internal fun Artwork(
         }
     }
     val imageRequest =
-        remember(requestData, reduced, platformContext, needSoftwareBitmap) {
+        remember(requestData, reduced, platformContext, decodeSizePx) {
             requestData?.let { data ->
                 ImageRequest.Builder(platformContext)
                     .data(data)
+                    .allowRgb565(true)
                     .crossfade(if (reduced) 0 else 200)
-                    .apply { if (needSoftwareBitmap) allowHardware(false) }
+                    .apply { if (decodeSizePx != null) size(decodeSizePx, decodeSizePx) }
                     .build()
             }
         }
-    var loaded by remember(requestData) { mutableStateOf(false) }
-    var failed by remember(requestData) { mutableStateOf(false) }
     val transition = LocalArtworkTransition.current
     val visibility = LocalArtworkVisibility.current
     val share = LocalShareArtwork.current && !reduced
@@ -331,16 +350,6 @@ internal fun Artwork(
                         val w = success.result.image.width
                         val h = success.result.image.height
                         if (w > 0 && h > 0) onAspectRatio(w.toFloat() / h.toFloat())
-                    }
-                    if (wantsAmbient) {
-                        val cacheKey = requestData.diskKey
-                        val cached = cachedAmbientPalette(cacheKey)
-                        if (cached != null) {
-                            currentOnAmbient?.invoke(cached.primary)
-                            currentOnPalette?.invoke(cached)
-                        } else {
-                            pendingAmbientSample = cacheKey to success.result.image
-                        }
                     }
                 },
             )
@@ -458,12 +467,12 @@ private fun WorkProgressBar(
 }
 
 @Composable
-private fun ShimmerBar(fraction: Float, height: Dp, brush: Brush) {
+private fun ShimmerBar(fraction: Float, height: Dp, phaseState: State<Float>) {
     Box(
         Modifier.fillMaxWidth(fraction)
             .height(height)
             .clip(RoundedCornerShape(6.dp))
-            .background(brush),
+            .whispShimmer(phaseState),
     )
 }
 
@@ -638,15 +647,18 @@ internal fun WorkCard(
 }
 
 @Composable
-internal fun WorkCardPlaceholder(compact: Boolean = false) {
-    val shimmer = rememberShimmerBrush()
+internal fun WorkCardPlaceholder(
+    compact: Boolean = false,
+    shimmerPhase: State<Float>? = null,
+) {
+    val phase = shimmerPhase ?: rememberShimmerPhase()
     WhispCard(
         radius = if (compact) 14.dp else 18.dp,
         padding = PaddingValues(0.dp),
         spacing = 0.dp,
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(if (compact) 1.22f else 1.28f).background(shimmer),
+            Modifier.fillMaxWidth().aspectRatio(if (compact) 1.22f else 1.28f).whispShimmer(phase),
         )
         Column(
             Modifier.fillMaxWidth()
@@ -656,9 +668,9 @@ internal fun WorkCardPlaceholder(compact: Boolean = false) {
                 ),
             verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
         ) {
-            ShimmerBar(0.88f, if (compact) 12.dp else 14.dp, shimmer)
-            ShimmerBar(0.60f, if (compact) 11.dp else 13.dp, shimmer)
-            ShimmerBar(0.42f, if (compact) 10.dp else 11.dp, shimmer)
+            ShimmerBar(0.88f, if (compact) 12.dp else 14.dp, phase)
+            ShimmerBar(0.60f, if (compact) 11.dp else 13.dp, phase)
+            ShimmerBar(0.42f, if (compact) 10.dp else 11.dp, phase)
         }
     }
 }
@@ -666,6 +678,7 @@ internal fun WorkCardPlaceholder(compact: Boolean = false) {
 @Composable
 internal fun WorkGridSkeleton(modifier: Modifier = Modifier, compact: Boolean = false) {
     val bottomChrome = LocalBottomChromePadding.current
+    val sharedShimmerPhase = rememberShimmerPhase()
     LazyVerticalGrid(
         columns = if (compact) CompactWorkGridCells else StandardWorkGridCells,
         modifier = modifier.fillMaxSize(),
@@ -688,13 +701,16 @@ internal fun WorkGridSkeleton(modifier: Modifier = Modifier, compact: Boolean = 
         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
     ) {
-        items(if (compact) 12 else 8) { WorkCardPlaceholder(compact = compact) }
+        items(if (compact) 12 else 8) {
+            WorkCardPlaceholder(compact = compact, shimmerPhase = sharedShimmerPhase)
+        }
     }
 }
 
 @Composable
 internal fun WorkListSkeleton(modifier: Modifier = Modifier) {
     val bottomChrome = LocalBottomChromePadding.current
+    val sharedShimmerPhase = rememberShimmerPhase()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         userScrollEnabled = false,
@@ -702,7 +718,7 @@ internal fun WorkListSkeleton(modifier: Modifier = Modifier) {
             PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp + bottomChrome),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(8) { CompactWorkRowPlaceholder() }
+        items(8) { CompactWorkRowPlaceholder(shimmerPhase = sharedShimmerPhase) }
     }
 }
 
@@ -843,20 +859,20 @@ internal fun CompactWorkRow(
 }
 
 @Composable
-internal fun CompactWorkRowPlaceholder() {
-    val shimmer = rememberShimmerBrush()
+internal fun CompactWorkRowPlaceholder(shimmerPhase: State<Float>? = null) {
+    val phase = shimmerPhase ?: rememberShimmerPhase()
     WhispCardRow(radius = 16.dp, padding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)) {
         Box(
             Modifier.size(width = 58.dp, height = 45.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(shimmer),
+                .whispShimmer(phase),
         )
         Column(
             Modifier.weight(1f).padding(start = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ShimmerBar(0.75f, 14.dp, shimmer)
-            ShimmerBar(0.42f, 11.dp, shimmer)
+            ShimmerBar(0.75f, 14.dp, phase)
+            ShimmerBar(0.42f, 11.dp, phase)
         }
     }
 }

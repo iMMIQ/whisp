@@ -39,6 +39,7 @@ class PlaybackCoordinator(
     private val audioDevices: AudioOutputPort,
     private val messages: MutableSharedFlow<String>,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    initialUiStartedCount: Int = 0,
 ) {
     val state = MutableStateFlow(PlaybackState())
     val positionMs = MutableStateFlow(0L)
@@ -128,7 +129,7 @@ class PlaybackCoordinator(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controllerWaiters = 0
-    private var uiStartedCount = 0
+    private var uiStartedCount = initialUiStartedCount.coerceAtLeast(0)
     private var queueLoadJob: Job? = null
     internal val queueSnapshot = mutableMapOf<String, TrackEntity>()
 

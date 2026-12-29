@@ -29,6 +29,15 @@ val WorkEntity.isRemovableOnline: Boolean
 val TrackEntity.isVideo: Boolean
     get() = MediaFormats.isVideo(fileName)
 
+/**
+ * Matches SQLite `substr(relativePath, 1, length(relativePath) - length(fileName))` so indexed
+ * `parentDir` comparisons stay 100% consistent with legacy queries.
+ */
+fun trackParentDir(relativePath: String, fileName: String): String {
+    val len = relativePath.length - fileName.length
+    return if (len > 0) relativePath.substring(0, len) else ""
+}
+
 @Entity(tableName = "sources")
 data class SourceEntity(
     @PrimaryKey val id: String,
@@ -52,7 +61,16 @@ data class SourceEntity(
                 onDelete = ForeignKey.SET_NULL,
             ),
         ],
-    indices = [Index("sourceId"), Index("coverId"), Index("addedAt"), Index("rj"), Index("series")],
+    indices =
+        [
+            Index(value = ["sourceId", "addedAt"]),
+            Index("coverId"),
+            Index("addedAt"),
+            Index("rj"),
+            Index("series"),
+            Index(value = ["favorite", "addedAt"]),
+            Index(value = ["offlineAttachments", "addedAt"]),
+        ],
 )
 data class WorkEntity(
     @PrimaryKey val id: String,
@@ -135,7 +153,11 @@ data class DlsitePurchaseEntity(
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index(value = ["workId", "order", "id"])],
+    indices =
+        [
+            Index(value = ["workId", "order", "id"]),
+            Index(value = ["workId", "bonus", "parentDir", "order"]),
+        ],
 )
 data class TrackEntity(
     @PrimaryKey val id: String,
@@ -150,6 +172,7 @@ data class TrackEntity(
     val bonus: Boolean = false,
     val uri: String = "",
     val size: Long = 0,
+    @ColumnInfo(defaultValue = "") val parentDir: String = trackParentDir(relativePath, fileName),
 )
 
 @Fts4(
@@ -197,7 +220,7 @@ data class TrackStateEntity(
                 onDelete = ForeignKey.CASCADE,
             ),
         ],
-    indices = [Index(value = ["workId", "kind"])],
+    indices = [Index(value = ["workId", "kind"]), Index(value = ["kind", "workId"])],
 )
 data class AttachmentEntity(
     @PrimaryKey val id: String,

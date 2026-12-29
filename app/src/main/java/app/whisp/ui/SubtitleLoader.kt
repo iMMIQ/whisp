@@ -4,6 +4,7 @@ package app.whisp.ui
 import android.content.Context
 import android.os.PowerManager
 import android.util.LruCache
+import app.whisp.data.AttachmentEntity
 import app.whisp.data.Cue
 import app.whisp.data.DisplayCue
 import app.whisp.data.LibraryIndexer
@@ -15,12 +16,15 @@ import app.whisp.data.TextEncoding
 import app.whisp.data.TrackEntity
 import app.whisp.data.TrackSubtitleSelection
 import app.whisp.data.WorkDetails
+import app.whisp.data.chunkedQuery
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class WorkSubtitleMatch(
     val track: TrackEntity,
@@ -150,6 +154,7 @@ class SubtitleLoader(
     private suspend fun resolveSubtitleIds(
         track: TrackEntity,
         selection: TrackSubtitleSelection?,
+        preloadedAttachments: List<AttachmentEntity>? = null,
     ): Pair<String?, String?> {
         if (selection != null) {
             val primary = selection.primaryId ?: track.subtitleId
@@ -162,7 +167,10 @@ class SubtitleLoader(
             return track.subtitleId to null
         }
         val attachments =
-            withContext(Dispatchers.IO) { library.dao.attachmentsForWorks(listOf(track.workId)) }
+            preloadedAttachments
+                ?: withContext(Dispatchers.IO) {
+                    library.dao.attachmentsForWorks(listOf(track.workId))
+                }
         return LibraryIndexer.pickAutoSubtitles(
             track = track,
             attachments = attachments,
@@ -290,7 +298,10 @@ class SubtitleLoader(
         nextJob.start()
     }
 
-    /** Searches across all subtitled tracks of [detail] for cues matching [query]. */
+    /**
+     * Searches across all subtitled tracks of [detail] for cues matching [query] using batched
+     * TrackState lookup, in-memory attachments, and bounded concurrent subtitle loading.
+     */
     suspend fun searchWorkSubtitles(
         detail: WorkDetails,
         query: String,
@@ -298,20 +309,48 @@ class SubtitleLoader(
     ): List<WorkSubtitleMatch> =
         withContext(Dispatchers.IO) {
             val q = query.trim()
-            if (q.isEmpty()) return@withContext emptyList()
+            if (q.isEmpty() || detail.tracks.isEmpty()) return@withContext emptyList()
             val requestedEncoding = encoding
+            val selectionsByTrack =
+                chunkedQuery(detail.tracks.map { it.id }) { library.dao.trackStatesByIds(it) }
+                    .associate { it.trackId to it.subtitleSelectionOrNull() }
+            val trackTargets =
+                detail.tracks.mapNotNull { track ->
+                    val (primaryId, secondaryId) =
+                        resolveSubtitleIds(
+                            track = track,
+                            selection = selectionsByTrack[track.id],
+                            preloadedAttachments = detail.attachments,
+                        )
+                    val ids = listOfNotNull(primaryId, secondaryId).distinct()
+                    if (ids.isEmpty()) null else track to ids
+                }
+            if (trackTargets.isEmpty()) return@withContext emptyList()
+            val allSubIds = trackTargets.flatMap { it.second }.distinct()
+            val semaphore = Semaphore(4)
+            val parsedById: Map<String, List<Cue>> = coroutineScope {
+                allSubIds
+                    .map { subId ->
+                        async {
+                            val cues =
+                                attachmentCache[subId]
+                                    ?: semaphore.withPermit {
+                                        runCatching { loadAttachmentCues(subId, requestedEncoding) }
+                                            .getOrNull()
+                                    }
+                            cues?.let { subId to it }
+                        }
+                    }
+                    .awaitAll()
+                    .filterNotNull()
+                    .toMap()
+            }
             val results = mutableListOf<WorkSubtitleMatch>()
-            for (track in detail.tracks) {
+            for ((track, ids) in trackTargets) {
                 currentCoroutineContext().ensureActive()
-                val selection = library.loadSubtitleSelection(track.id)
-                val (primaryId, secondaryId) = resolveSubtitleIds(track, selection)
-                val ids = listOfNotNull(primaryId, secondaryId).distinct()
-                if (ids.isEmpty()) continue
                 val seenStart = HashSet<Long>()
                 for (subId in ids) {
-                    val parsed =
-                        runCatching { loadAttachmentCues(subId, requestedEncoding) }.getOrNull()
-                            ?: continue
+                    val parsed = parsedById[subId] ?: continue
                     for (cue in parsed) {
                         if (cue.text.contains(q, ignoreCase = true) && seenStart.add(cue.startMs)) {
                             results += WorkSubtitleMatch(track, cue)

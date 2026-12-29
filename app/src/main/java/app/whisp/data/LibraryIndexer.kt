@@ -45,6 +45,7 @@ object SubtitleLang {
 object LibraryIndexer {
     private val workCodePattern = Regex("(?:RJ|VJ|BJ)\\d{6,8}", RegexOption.IGNORE_CASE)
     private val images = setOf("jpg", "jpeg", "png", "webp")
+    private val resourceExtensions = images + MediaFormats.subtitles + setOf("txt", "pdf")
     private val codePrefix = Regex("^[A-Za-z]\\d+[_-]")
     private val leadingNumber = Regex("^(\\d+)")
     private val leadingNumberSep = Regex("^\\d+[_ .-]*")
@@ -111,8 +112,8 @@ object LibraryIndexer {
 
     private fun stem(name: String) = name.replace(subtitleSuffix, "").replace(resourceSuffix, "")
 
-    internal fun subtitleBaseStem(name: String): String {
-        var current = stem(name)
+    private fun subtitleBaseStemFromStem(initialStem: String): String {
+        var current = initialStem
         while (true) {
             val stripped = current.replace(languageSuffix, "")
             if (stripped == current || stripped.isBlank()) break
@@ -120,6 +121,8 @@ object LibraryIndexer {
         }
         return current
     }
+
+    internal fun subtitleBaseStem(name: String): String = subtitleBaseStemFromStem(stem(name))
 
     /** Detects a coarse subtitle language code (`zh`, `ja`, `en`, `ko`) from file/path hints. */
     fun subtitleLanguage(fileName: String, relativePath: String = fileName): String? {
@@ -211,10 +214,12 @@ object LibraryIndexer {
     fun number(name: String): Int =
         leadingNumber.find(name.replace(codePrefix, ""))?.groupValues?.get(1)?.toIntOrNull() ?: 9999
 
-    fun trackTitle(name: String): String =
-        stem(name).replace(codePrefix, "").replace(leadingNumberSep, "").trim().ifBlank {
-            stem(name)
+    private fun trackTitleFromStem(stemValue: String): String =
+        stemValue.replace(codePrefix, "").replace(leadingNumberSep, "").trim().ifBlank {
+            stemValue
         }
+
+    fun trackTitle(name: String): String = trackTitleFromStem(stem(name))
 
     private fun rootOf(path: String): String {
         val dirs = path.split('/').dropLast(1)
@@ -233,6 +238,26 @@ object LibraryIndexer {
         return dirs.take(index + 1).joinToString("/")
     }
 
+    private class IndexedResource(
+        val entry: FileEntry,
+        val attachment: AttachmentEntity,
+        val dir: String,
+        val ext: String,
+        val exactStem: String,
+        val baseStem: String,
+    )
+
+    private class IndexedTrack(
+        val entry: FileEntry,
+        val fileName: String,
+        val relative: String,
+        val dir: String,
+        val exactStem: String,
+        val baseStem: String,
+        val order: Int,
+        val title: String,
+    )
+
     fun index(
         files: List<FileEntry>,
         sourceId: String,
@@ -240,55 +265,68 @@ object LibraryIndexer {
     ): IndexedLibrary {
         val fileGroups =
             files.filterNot { it.directory }.groupBy { workOverride?.rj ?: rootOf(it.path) }
-        val groups =
-            fileGroups
-                .mapValues { (_, entries) ->
-                    entries.filter { it.path.extension() in MediaFormats.playable }
-                }
-                .filterValues { it.isNotEmpty() }
         val works = mutableListOf<WorkEntity>()
         val tracks = mutableListOf<TrackEntity>()
         val attachments = mutableListOf<AttachmentEntity>()
-        groups.toSortedMap().forEach { (root, group) ->
+        fileGroups.toSortedMap().forEach { (root, inWork) ->
+            val playable = ArrayList<FileEntry>()
+            val resourceEntries = ArrayList<Pair<FileEntry, String>>()
+            for (file in inWork) {
+                val ext = file.path.extension()
+                when {
+                    ext in MediaFormats.playable -> playable.add(file)
+                    ext in resourceExtensions -> resourceEntries.add(file to ext)
+                }
+            }
+            if (playable.isEmpty()) return@forEach
             val name = root.basename().ifBlank { "未命名作品" }
             val rj = workCodePattern.find(name)?.value?.uppercase()
             // Per-source directory identity stays stable automatically when tracks are
             // added/removed.
             val workId = workOverride?.id ?: stableId("$sourceId|$root")
-            val inWork = fileGroups.getValue(root)
-            val resourceFiles = inWork.filter {
-                it.path.extension() !in MediaFormats.playable &&
-                    it.path.extension() in images + MediaFormats.subtitles + setOf("txt", "pdf")
-            }
-            val resources = resourceFiles.associateWith { file ->
-                val relative = file.path.removePrefix("$root/")
-                val fileName = file.path.basename()
-                val kind =
-                    when (file.path.extension()) {
-                        in MediaFormats.subtitles -> "subtitle"
-                        "txt" ->
-                            if (bonusPattern.containsMatchIn(relative.substringBeforeLast('/')))
-                                "extra-text"
-                            else "script"
-                        in images -> "image"
-                        else -> "document"
+            val rootPrefix = "$root/"
+            val resources =
+                ArrayList<IndexedResource>(resourceEntries.size).apply {
+                    for ((file, ext) in resourceEntries) {
+                        val relative = file.path.removePrefix(rootPrefix)
+                        val fileName = file.path.basename()
+                        val dir = file.path.substringBeforeLast('/', "")
+                        val stemVal = stem(fileName)
+                        val exactStem = stemVal.lowercase()
+                        val baseStem = subtitleBaseStemFromStem(stemVal).lowercase()
+                        val kind =
+                            when (ext) {
+                                in MediaFormats.subtitles -> "subtitle"
+                                "txt" ->
+                                    if (
+                                        bonusPattern.containsMatchIn(
+                                            relative.substringBeforeLast('/'),
+                                        )
+                                    )
+                                        "extra-text"
+                                    else "script"
+                                in images -> "image"
+                                else -> "document"
+                            }
+                        val attachment =
+                            AttachmentEntity(
+                                id = stableId("$workId|$relative"),
+                                workId = workId,
+                                title = trackTitleFromStem(stemVal),
+                                fileName = fileName,
+                                relativePath = relative,
+                                kind = kind,
+                                uri = file.uri,
+                                size = file.size,
+                            )
+                        add(IndexedResource(file, attachment, dir, ext, exactStem, baseStem))
                     }
-                AttachmentEntity(
-                    id = stableId("$workId|$relative"),
-                    workId = workId,
-                    title = trackTitle(fileName),
-                    fileName = fileName,
-                    relativePath = relative,
-                    kind = kind,
-                    uri = file.uri,
-                    size = file.size,
-                )
-            }
+                }
             val cover =
-                resources.entries
-                    .filter { it.value.kind == "image" }
+                resources
+                    .filter { it.attachment.kind == "image" }
                     .maxByOrNull {
-                        val n = it.key.path.lowercase()
+                        val n = it.entry.path.lowercase()
                         when {
                             ("封面" in n || "cover" in n || "folder" in n) &&
                                 "介绍" !in n &&
@@ -299,7 +337,7 @@ object LibraryIndexer {
                             else -> 10
                         }
                     }
-                    ?.value
+                    ?.attachment
                     ?.id
             val title =
                 name.replace(workCodePattern, "").replace(bracketPattern, "").trim().ifBlank {
@@ -326,69 +364,64 @@ object LibraryIndexer {
                         coverId = cover,
                         sourceId = sourceId,
                     )
-            attachments += resources.values
-            val resourcesByStem =
-                resources.entries.groupBy { stem(it.key.path.basename()).lowercase() }
+            for (res in resources) attachments.add(res.attachment)
+            val resourcesByStem = resources.groupBy { it.exactStem }
             val subtitlesByBaseStem =
-                resources.entries
-                    .filter { it.value.kind == "subtitle" }
-                    .groupBy { subtitleBaseStem(it.key.path.basename()).lowercase() }
-            group
-                .sortedWith(compareBy<FileEntry> { number(it.path.basename()) }.thenBy { it.path })
-                .forEach { file ->
-                    val fileName = file.path.basename()
-                    val relative = file.path.removePrefix("$root/")
-                    val exactStemKey = stem(fileName).lowercase()
-                    val baseStemKey = subtitleBaseStem(fileName).lowercase()
-                    val sameName = resourcesByStem[exactStemKey].orEmpty()
-                    fun match(kind: String) =
-                        sameName
-                            .filter { it.value.kind == kind }
-                            .minByOrNull {
-                                if (
-                                    it.key.path.substringBeforeLast('/', "") ==
-                                        file.path.substringBeforeLast('/', "")
-                                )
-                                    0
-                                else 1
-                            }
-                            ?.value
-                            ?.id
-                    val exactSubtitles = sameName.filter { it.value.kind == "subtitle" }
-                    val candidateSubtitles = exactSubtitles.ifEmpty {
-                        subtitlesByBaseStem[baseStemKey].orEmpty()
-                    }
-                    val subtitle =
-                        candidateSubtitles
-                            .minWithOrNull(
-                                compareBy<Map.Entry<FileEntry, AttachmentEntity>> {
-                                        if (
-                                            it.key.path.substringBeforeLast('/', "") ==
-                                                file.path.substringBeforeLast('/', "")
-                                        )
-                                            0
-                                        else 1
-                                    }
-                                    .thenBy { if (it.key.path.extension() == "vtt") 0 else 1 }
-                                    .thenBy { it.key.path },
-                            )
-                            ?.value
-                            ?.id
-                    tracks +=
-                        TrackEntity(
-                            id = stableId("$workId|$relative"),
-                            workId = workId,
-                            title = trackTitle(fileName),
+                resources.filter { it.attachment.kind == "subtitle" }.groupBy { it.baseStem }
+            val indexedTracks =
+                playable
+                    .map { file ->
+                        val fileName = file.path.basename()
+                        val relative = file.path.removePrefix(rootPrefix)
+                        val stemVal = stem(fileName)
+                        IndexedTrack(
+                            entry = file,
                             fileName = fileName,
-                            relativePath = relative,
+                            relative = relative,
+                            dir = file.path.substringBeforeLast('/', ""),
+                            exactStem = stemVal.lowercase(),
+                            baseStem = subtitleBaseStemFromStem(stemVal).lowercase(),
                             order = number(fileName),
-                            subtitleId = subtitle,
-                            scriptId = match("script"),
-                            bonus = bonusPattern.containsMatchIn(relative),
-                            uri = file.uri,
-                            size = file.size,
+                            title = trackTitleFromStem(stemVal),
                         )
+                    }
+                    .sortedWith(compareBy<IndexedTrack> { it.order }.thenBy { it.entry.path })
+            for (track in indexedTracks) {
+                val sameName = resourcesByStem[track.exactStem].orEmpty()
+                val scriptId =
+                    sameName
+                        .filter { it.attachment.kind == "script" }
+                        .minByOrNull { if (it.dir == track.dir) 0 else 1 }
+                        ?.attachment
+                        ?.id
+                val exactSubtitles = sameName.filter { it.attachment.kind == "subtitle" }
+                val candidateSubtitles = exactSubtitles.ifEmpty {
+                    subtitlesByBaseStem[track.baseStem].orEmpty()
                 }
+                val subtitle =
+                    candidateSubtitles
+                        .minWithOrNull(
+                            compareBy<IndexedResource> { if (it.dir == track.dir) 0 else 1 }
+                                .thenBy { if (it.ext == "vtt") 0 else 1 }
+                                .thenBy { it.entry.path },
+                        )
+                        ?.attachment
+                        ?.id
+                tracks +=
+                    TrackEntity(
+                        id = stableId("$workId|${track.relative}"),
+                        workId = workId,
+                        title = track.title,
+                        fileName = track.fileName,
+                        relativePath = track.relative,
+                        order = track.order,
+                        subtitleId = subtitle,
+                        scriptId = scriptId,
+                        bonus = bonusPattern.containsMatchIn(track.relative),
+                        uri = track.entry.uri,
+                        size = track.entry.size,
+                    )
+            }
         }
         return IndexedLibrary(works, tracks, attachments)
     }

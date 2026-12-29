@@ -27,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.R
 import app.whisp.data.*
 import app.whisp.playback.AudioDspTelemetry
@@ -111,22 +114,27 @@ internal fun AudioDspVisualizerCard(
 ) {
     val ext = whispColors
     val reduced = LocalReducedMotion.current
-    var telemetry by remember { mutableStateOf(AudioDspTelemetry()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Keep live telemetry inside a State holder read only by draw-phase meter canvases & the
+    // quantized gain-reduction label so 16Hz updates cause 0 AudioDspVisualizerCard recompositions.
+    val telemetryState = remember { mutableStateOf(AudioDspTelemetry()) }
     val dspActive = settings.hasDspEffects || abs(workVolumeDb) > 0.25f
 
     DisposableEffect(playback) {
         playback?.setDspTelemetryEnabled(true)
         onDispose { playback?.setDspTelemetryEnabled(false) }
     }
-    LaunchedEffect(playback, dspActive, reduced) {
+    LaunchedEffect(playback, dspActive, reduced, lifecycleOwner) {
         if (playback == null || !dspActive) {
-            telemetry = AudioDspTelemetry()
+            telemetryState.value = AudioDspTelemetry()
             return@LaunchedEffect
         }
         val pollMs = if (reduced) 200L else 60L
-        while (isActive) {
-            telemetry = playback.currentDspTelemetry()
-            delay(pollMs)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                telemetryState.value = playback.currentDspTelemetry()
+                delay(pollMs)
+            }
         }
     }
 
@@ -157,6 +165,10 @@ internal fun AudioDspVisualizerCard(
         }
 
     val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val staticLeft =
+        ((1f - settings.stereoBalance).coerceIn(0f, 1f) * settings.volumeGain).coerceIn(0.06f, 1f)
+    val staticRight =
+        ((1f + settings.stereoBalance).coerceIn(0f, 1f) * settings.volumeGain).coerceIn(0.06f, 1f)
     WhispCard(
         radius = 16.dp,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -183,54 +195,45 @@ internal fun AudioDspVisualizerCard(
                     color = ext.textPrimary,
                 )
             }
-            if (settings.nightDynamics && telemetry.active) {
-                Text(
-                    "压限 −${"%.1f".format(telemetry.gainReductionDb)} dB",
-                    style = MaterialTheme.typography.labelSmall.tnum,
-                    color = if (telemetry.gainReductionDb > 0.5f) ext.warm else ext.textSecondary,
-                )
-            } else {
-                Text(
-                    if (dspActive) "低延迟 PCM" else "零耗电直出",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (dspActive) ext.accent else ext.positive,
-                )
-            }
+            DspStatusBadgeText(
+                telemetryState = telemetryState,
+                nightDynamics = settings.nightDynamics,
+                dspActive = dspActive,
+            )
         }
-
-        // L / R channel level bars (live telemetry when DSP active, static balance ratio when
-        // offload)
-        val leftFraction =
-            if (telemetry.active) telemetry.leftLevel.coerceIn(0.04f, 1f)
-            else
-                ((1f - settings.stereoBalance).coerceIn(0f, 1f) * settings.volumeGain).coerceIn(
-                    0.06f,
-                    1f,
-                )
-        val rightFraction =
-            if (telemetry.active) telemetry.rightLevel.coerceIn(0.04f, 1f)
-            else
-                ((1f + settings.stereoBalance).coerceIn(0f, 1f) * settings.volumeGain).coerceIn(
-                    0.06f,
-                    1f,
-                )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             DspMeterBar(
-                "L",
-                leftFraction,
-                if (telemetry.active) ext.accent else ext.positive,
-                trackBg,
+                label = "L",
+                fractionProvider = {
+                    val t = telemetryState.value
+                    if (t.active) t.leftLevel.coerceIn(0.04f, 1f) else staticLeft
+                },
+                barColorProvider = {
+                    if (telemetryState.value.active) ext.accent else ext.positive
+                },
+                trackColor = trackBg,
             )
             DspMeterBar(
-                "R",
-                rightFraction,
-                if (telemetry.active) ext.secondaryAccent else ext.positive,
-                trackBg,
+                label = "R",
+                fractionProvider = {
+                    val t = telemetryState.value
+                    if (t.active) t.rightLevel.coerceIn(0.04f, 1f) else staticRight
+                },
+                barColorProvider = {
+                    if (telemetryState.value.active) ext.secondaryAccent else ext.positive
+                },
+                trackColor = trackBg,
             )
             if (settings.nightDynamics) {
-                val grFraction = (telemetry.gainReductionDb / 14f).coerceIn(0f, 1f)
-                DspMeterBar("柔", grFraction, ext.warm, trackBg)
+                DspMeterBar(
+                    label = "柔",
+                    fractionProvider = {
+                        (telemetryState.value.gainReductionDb / 14f).coerceIn(0f, 1f)
+                    },
+                    barColorProvider = { ext.warm },
+                    trackColor = trackBg,
+                )
             }
         }
 
@@ -257,7 +260,41 @@ internal fun AudioDspVisualizerCard(
 }
 
 @Composable
-private fun DspMeterBar(label: String, fraction: Float, barColor: Color, trackColor: Color) {
+private fun DspStatusBadgeText(
+    telemetryState: State<AudioDspTelemetry>,
+    nightDynamics: Boolean,
+    dspActive: Boolean,
+) {
+    val ext = whispColors
+    val quantizedGr by
+        remember(telemetryState, nightDynamics) {
+            derivedStateOf {
+                val t = telemetryState.value
+                if (nightDynamics && t.active) (t.gainReductionDb * 10f).roundToInt() else -1
+            }
+        }
+    if (quantizedGr >= 0) {
+        Text(
+            "压限 −${"%.1f".format(quantizedGr / 10f)} dB",
+            style = MaterialTheme.typography.labelSmall.tnum,
+            color = if (quantizedGr > 5) ext.warm else ext.textSecondary,
+        )
+    } else {
+        Text(
+            if (dspActive) "低延迟 PCM" else "零耗电直出",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (dspActive) ext.accent else ext.positive,
+        )
+    }
+}
+
+@Composable
+private fun DspMeterBar(
+    label: String,
+    fractionProvider: () -> Float,
+    barColorProvider: () -> Color,
+    trackColor: Color,
+) {
     val ext = whispColors
     Row(
         Modifier.fillMaxWidth(),
@@ -271,12 +308,13 @@ private fun DspMeterBar(label: String, fraction: Float, barColor: Color, trackCo
             modifier = Modifier.width(16.dp),
         )
         Canvas(Modifier.weight(1f).height(6.dp)) {
+            val fraction = fractionProvider()
             val r = size.height / 2f
             drawRoundRect(color = trackColor, cornerRadius = CornerRadius(r, r))
             val w = (size.width * fraction.coerceIn(0f, 1f)).coerceAtLeast(size.height)
             if (fraction > 0.005f) {
                 drawRoundRect(
-                    color = barColor,
+                    color = barColorProvider(),
                     topLeft = Offset.Zero,
                     size = Size(w, size.height),
                     cornerRadius = CornerRadius(r, r),
