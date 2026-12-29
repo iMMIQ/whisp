@@ -189,7 +189,9 @@ object LanDiscovery {
                     }
                     infoCallbacks.clear()
                 }
-                runCatching { nsd.stopServiceDiscovery(discoveryListener) }
+                try {
+                    nsd.stopServiceDiscovery(discoveryListener)
+                } catch (_: Exception) {}
             }
         }
 
@@ -221,7 +223,9 @@ object LanDiscovery {
 
                     override fun onServiceLost() {
                         callbacks.remove(key, this)
-                        runCatching { nsd.unregisterServiceInfoCallback(this) }
+                        try {
+                            nsd.unregisterServiceInfoCallback(this)
+                        } catch (_: Exception) {}
                         onLost()
                     }
 
@@ -242,7 +246,9 @@ object LanDiscovery {
         key: String,
     ) {
         val cb = callbacks.remove(key) as? NsdManager.ServiceInfoCallback ?: return
-        runCatching { nsd.unregisterServiceInfoCallback(cb) }
+        try {
+            nsd.unregisterServiceInfoCallback(cb)
+        } catch (_: Exception) {}
     }
 
     @RequiresApi(34)
@@ -252,7 +258,9 @@ object LanDiscovery {
     ) {
         callbacks.values.forEach { cb ->
             if (cb is NsdManager.ServiceInfoCallback) {
-                runCatching { nsd.unregisterServiceInfoCallback(cb) }
+                try {
+                    nsd.unregisterServiceInfoCallback(cb)
+                } catch (_: Exception) {}
             }
         }
     }

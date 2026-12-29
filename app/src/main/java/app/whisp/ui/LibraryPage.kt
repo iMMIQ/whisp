@@ -186,7 +186,9 @@ internal fun LibraryPage(
 
     LaunchedEffect(searching) {
         if (searching) {
-            runCatching { searchFocus.requestFocus() }
+            try {
+                searchFocus.requestFocus()
+            } catch (_: Exception) {}
         }
     }
 

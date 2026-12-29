@@ -8,6 +8,7 @@ import app.whisp.data.SettingsStore
 import app.whisp.data.SubtitleTimeline
 import app.whisp.ui.clock
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,7 +25,11 @@ internal class PlaybackLoopControls(
     private val coordinator: PlaybackCoordinator,
 ) {
     fun startSleepTimerFromSystem(minutes: Int): kotlinx.coroutines.Job = scope.launch {
-        runCatching { coordinator.ensurePlayer() }
+        try {
+            coordinator.ensurePlayer()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
         coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
     }
 

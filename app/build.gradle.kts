@@ -42,7 +42,12 @@ val releaseSecrets = releaseSecretsText?.let { raw ->
 
 android {
     namespace = "app.whisp"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk {
+        version =
+            release(libs.versions.compileSdk.get().toInt()) {
+                minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+            }
+    }
     ndkVersion = libs.versions.ndk.get()
     defaultConfig {
         applicationId = "app.whisp"
@@ -252,7 +257,6 @@ dependencies {
     androidTestImplementation(composeBom)
     implementation(libs.compose.ui)
     debugImplementation(libs.compose.ui.tooling)
-    // Material 3 beta provides the public MotionScheme used by the app theme.
     implementation(libs.compose.material3)
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)

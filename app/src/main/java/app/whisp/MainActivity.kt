@@ -407,7 +407,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 31) return
         val st = graph.playbackOrNull()?.state?.value
         val decision = resolveActivityWindow(graph)
-        runCatching {
+        try {
             setPictureInPictureParams(
                 buildPipParams(
                     st?.videoAspectRatio ?: (16f / 9f),
@@ -415,7 +415,7 @@ class MainActivity : ComponentActivity() {
                     decision.pipTitle,
                 ),
             )
-        }
+        } catch (_: Exception) {}
     }
 
     private fun buildPipParams(
@@ -449,11 +449,11 @@ class MainActivity : ComponentActivity() {
         val st = graph.playbackOrNull()?.state?.value ?: return
         val decision = resolveActivityWindow(graph)
         if (decision.autoPipEligible) {
-            runCatching {
+            try {
                 enterPictureInPictureMode(
                     buildPipParams(st.videoAspectRatio, autoEnter = false, decision.pipTitle),
                 )
-            }
+            } catch (_: Exception) {}
         }
     }
 
@@ -544,20 +544,20 @@ internal fun AppLockScreen(
     onBack: () -> Unit = {},
 ) {
     BackHandler(enabled = true, onBack = onBack)
-    Box(
-        Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .pointerInput(Unit) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // Intercepts background touches so underlying WhispRoot cannot be interacted with while
+        // locked, without sitting in the parent pointer chain of the unlock button.
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
                         awaitPointerEvent().changes.forEach { it.consume() }
                     }
                 }
-            }
-            .padding(32.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+            },
+        )
         Column(
+            modifier = Modifier.align(Alignment.Center).padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {

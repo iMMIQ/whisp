@@ -220,7 +220,7 @@ class SubtitleLoader(
         prefetchJob?.cancel()
         val requestedEncoding = encoding
         prefetchJob = scope.launch {
-            runCatching {
+            try {
                 val track = library.track(trackId) ?: return@launch
                 val selection = library.loadSubtitleSelection(trackId)
                 val (primaryId, _) = resolveSubtitleIds(track, selection)
@@ -228,7 +228,9 @@ class SubtitleLoader(
                     recordTrackAttachment(trackId, primaryId)
                     loadAttachmentCues(primaryId, requestedEncoding)
                 }
-            }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
         }
     }
 

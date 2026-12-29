@@ -282,8 +282,12 @@ class RepositoryMutationIntegrationTest {
             graph.sync.removeOnlineWork(second.id)
             assertFalse("The final owner's removal releases the offline file", cover.exists())
         } finally {
-            runCatching { graph.sync.removeOnlineWork(first.id) }
-            runCatching { graph.sync.removeOnlineWork(second.id) }
+            try {
+                graph.sync.removeOnlineWork(first.id)
+            } catch (_: Exception) {}
+            try {
+                graph.sync.removeOnlineWork(second.id)
+            } catch (_: Exception) {}
             cover.delete()
         }
     }

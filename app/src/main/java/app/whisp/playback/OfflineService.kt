@@ -64,18 +64,20 @@ class OfflineService :
     override fun onTimeout(startId: Int, fgsType: Int) {
         media.downloadManager.pauseDownloads()
         (application as? WhispApp)?.graph?.messages?.tryEmit("后台下载已达系统时长上限，已暂停，可前往存储页继续")
-        runCatching {
-            val nm = getSystemService(NotificationManager::class.java) ?: return@runCatching
-            val notice =
-                NotificationCompat.Builder(this, "offline")
-                    .setSmallIcon(R.drawable.ic_whisp)
-                    .setContentTitle("离线保存已暂停")
-                    .setContentText("后台下载达到系统时长限制，点此打开存储页继续")
-                    .setContentIntent(contentIntent)
-                    .setAutoCancel(true)
-                    .build()
-            nm.notify(1703, notice)
-        }
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm != null) {
+                val notice =
+                    NotificationCompat.Builder(this, "offline")
+                        .setSmallIcon(R.drawable.ic_whisp)
+                        .setContentTitle("离线保存已暂停")
+                        .setContentText("后台下载达到系统时长限制，点此打开存储页继续")
+                        .setContentIntent(contentIntent)
+                        .setAutoCancel(true)
+                        .build()
+                nm.notify(1703, notice)
+            }
+        } catch (_: Exception) {}
         stopSelf()
     }
 }

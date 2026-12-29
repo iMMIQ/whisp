@@ -158,9 +158,15 @@ private class PdfSession(
                 if (closed) return@withLock
                 closed = true
                 cache.evictAll()
-                runCatching { renderer.close() }
-                runCatching { descriptor.close() }
-                runCatching { file.delete() }
+                try {
+                    renderer.close()
+                } catch (_: Exception) {}
+                try {
+                    descriptor.close()
+                } catch (_: Exception) {}
+                try {
+                    file.delete()
+                } catch (_: Exception) {}
             }
         }
     }
@@ -215,7 +221,9 @@ internal fun PdfViewerDialog(
                     val renderer = PdfRenderer(pfd)
                     loaded = PdfSession(temp, pfd, renderer)
                 } catch (t: Throwable) {
-                    runCatching { pfd?.close() }
+                    try {
+                        pfd?.close()
+                    } catch (_: Exception) {}
                     temp.delete()
                     throw t
                 }

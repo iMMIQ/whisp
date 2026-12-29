@@ -505,7 +505,7 @@ internal fun SettingsPage(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    runCatching {
+                                    try {
                                         context.startActivity(
                                             android.content.Intent(
                                                 android.provider.Settings
@@ -513,7 +513,7 @@ internal fun SettingsPage(
                                                 "package:${context.packageName}".toUri(),
                                             ),
                                         )
-                                    }
+                                    } catch (_: Exception) {}
                                 },
                             ) {
                                 Text("前往授权")
@@ -848,7 +848,7 @@ internal fun SettingsPage(
                         color = ext.textSecondary,
                     )
                     Text(
-                        "原生网络组件使用 libnfs 8.0.0（LGPL-2.1-or-later / BSD）与 libsmb2 7.0.0（LGPL-2.1-or-later），完整许可声明见安装包 assets/licenses/。",
+                        "原生网络组件使用 libnfs 8.0.1（LGPL-2.1-or-later / BSD）与 libsmb2 7.0.0（LGPL-2.1-or-later），完整许可声明见安装包 assets/licenses/。",
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.textSecondary,
                     )

@@ -32,7 +32,12 @@ val libsmb2SourceDir =
 
 android {
     namespace = "app.whisp.core.nativebridge"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk {
+        version =
+            release(libs.versions.compileSdk.get().toInt()) {
+                minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+            }
+    }
     ndkVersion = libs.versions.ndk.get()
     externalNativeBuild {
         cmake {

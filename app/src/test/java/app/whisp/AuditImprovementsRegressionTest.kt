@@ -706,7 +706,7 @@ class AuditImprovementsRegressionTest {
             val progress = ProgressEntity("w1", "t1", 42_000L, 100L)
             writer.save(progress)
             repeat(5) {
-                runCatching { writer.flush() }
+                assertTrue(runCatching { writer.flush() }.isFailure)
             }
             assertNull(written)
             // After 5 failures dropped the entry, a subsequent save of the exact same position must

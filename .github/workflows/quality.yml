@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      ANDROID_COMPILE_SDK: '37.0'
-      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_COMPILE_SDK: '37.2'
+      ANDROID_BUILD_TOOLS: '37.0.0'
       ANDROID_NDK: '30.0.16248370'
       ANDROID_CMAKE: '3.31.6'
       BLACK_VERSION: '26.10.1'
@@ -31,17 +31,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Restore native compiler cache
         id: native-cache
-        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: native-${{ runner.os }}-ndk${{ env.ANDROID_NDK }}-cmake${{ env.ANDROID_CMAKE }}-v3-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts') }}
@@ -67,7 +67,7 @@ jobs:
           ./gradlew -Pccache -PsplitApks :app:assembleRelease
       - name: Upload test and lint reports on failure
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quality-failure-reports
           if-no-files-found: ignore
@@ -82,7 +82,7 @@ jobs:
         run: ccache --show-stats
       - name: Save native compiler cache
         if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.native-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.native-cache.outputs.cache-primary-key }}

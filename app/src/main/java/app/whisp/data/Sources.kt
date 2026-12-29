@@ -118,22 +118,19 @@ class WebDavClient(private val http: OkHttpClient) {
             SAXParserFactory.newInstance().apply {
                 isNamespaceAware = true
                 isValidating = false
-                runCatching {
-                    setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                fun tryFeature(name: String, value: Boolean) {
+                    try {
+                        setFeature(name, value)
+                    } catch (_: Exception) {}
                 }
-                runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
-                runCatching {
-                    setFeature("http://xml.org/sax/features/external-general-entities", false)
-                }
-                runCatching {
-                    setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-                }
-                runCatching {
-                    setFeature(
-                        "http://apache.org/xml/features/nonvalidating/load-external-dtd",
-                        false,
-                    )
-                }
+                tryFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                tryFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+                tryFeature("http://xml.org/sax/features/external-general-entities", false)
+                tryFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                tryFeature(
+                    "http://apache.org/xml/features/nonvalidating/load-external-dtd",
+                    false,
+                )
             }
 
         fun sameOrigin(a: HttpUrl, b: HttpUrl) =

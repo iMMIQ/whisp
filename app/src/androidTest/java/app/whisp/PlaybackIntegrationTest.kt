@@ -242,6 +242,8 @@ class PlaybackIntegrationTest {
 
     @After
     fun cleanup() {
-        runCatching { server.close() }
+        try {
+            server.close()
+        } catch (_: Exception) {}
     }
 }

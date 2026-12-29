@@ -66,9 +66,11 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
 
     init {
         val mainHandler = Handler(Looper.getMainLooper())
-        runCatching { audioManager?.registerAudioDeviceCallback(callback, mainHandler) }
+        try {
+            audioManager?.registerAudioDeviceCallback(callback, mainHandler)
+        } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= 30) {
-            runCatching {
+            try {
                 val router = MediaRouter2.getInstance(context)
                 val preference =
                     RouteDiscoveryPreference.Builder(
@@ -87,7 +89,7 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
                     routeCallback,
                     preference,
                 )
-            }
+            } catch (_: Exception) {}
         }
     }
 

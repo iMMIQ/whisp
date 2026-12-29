@@ -219,7 +219,9 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                     if (browser === view) browser = null
                                                     view.tag = "destroyed"
                                                     (view.parent as? ViewGroup)?.removeView(view)
-                                                    runCatching { view.destroy() }
+                                                    try {
+                                                        view.destroy()
+                                                    } catch (_: Exception) {}
                                                     this@DlsiteLoginActivity.error =
                                                         "登录页渲染进程异常退出，请关闭后重新进入登录"
                                                     return true
@@ -291,10 +293,18 @@ class DlsiteLoginActivity : ComponentActivity() {
                                     if (view.tag != "destroyed") {
                                         view.tag = "destroyed"
                                         (view.parent as? ViewGroup)?.removeView(view)
-                                        runCatching { view.stopLoading() }
-                                        runCatching { view.clearHistory() }
-                                        runCatching { view.clearCache(true) }
-                                        runCatching { view.destroy() }
+                                        try {
+                                            view.stopLoading()
+                                        } catch (_: Exception) {}
+                                        try {
+                                            view.clearHistory()
+                                        } catch (_: Exception) {}
+                                        try {
+                                            view.clearCache(true)
+                                        } catch (_: Exception) {}
+                                        try {
+                                            view.destroy()
+                                        } catch (_: Exception) {}
                                     }
                                 },
                             )
@@ -311,14 +321,14 @@ class DlsiteLoginActivity : ComponentActivity() {
                             TextButton(
                                 onClick = {
                                     socialLogin = false
-                                    runCatching {
+                                    try {
                                         startActivity(
                                             Intent(
                                                 Intent.ACTION_VIEW,
                                                 "https://login.dlsite.com/".toUri(),
                                             ),
                                         )
-                                    }
+                                    } catch (_: Exception) {}
                                 },
                             ) {
                                 Text("账号管理")

@@ -189,8 +189,16 @@ class SourceRegistry(
         dlsiteClients.keys.toList().forEach { id ->
             dlsiteClients.remove(id)?.let(clientsToClose::add)
         }
-        clientsToClose.forEach { runCatching { it.close() } }
-        scope.launch(Dispatchers.IO) { runCatching { smb.closeIdle() } }
+        clientsToClose.forEach {
+            try {
+                it.close()
+            } catch (_: Exception) {}
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                smb.closeIdle()
+            } catch (_: Exception) {}
+        }
     }
 
     suspend fun evictSource(sourceId: String) {

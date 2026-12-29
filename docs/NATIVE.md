@@ -8,7 +8,7 @@ Whisp 在独立原生模块 `:core:native` 中集成 NFS、SMB 2/3 网络文件�
 
 | 项目 | 固定版本 / Commit | SHA-256 | 上游许可 |
 | --- | --- | --- | --- |
-| **[sahlberg/libnfs](https://github.com/sahlberg/libnfs)** | `8.0.0` (`5b1bc60260b5ddac34900c5315010b88b73e7edd`) | `80b67a8905f7e2051245c6fadc1c4beb7a6481da278e7664fee146e3bbe4b0f1` | LGPL-2.1-or-later / BSD |
+| **[sahlberg/libnfs](https://github.com/sahlberg/libnfs)** | `8.0.1` (`504caa8c1c249da799b4a3bf88419f10b650e75b`) | `4372dfab0655d9ef2b68e7f3878e5284a133e7f5740d3c7a0bdba610619d6e1f` | LGPL-2.1-or-later / BSD |
 | **[sahlberg/libsmb2](https://github.com/sahlberg/libsmb2)** | `7.0.0` (`62a861a043fadb69ee375464efb17e94099f8f76`) | `b5a55dd1597f1de81f927015cf4cb865fe58ea48d80a0a6006f74c94eb915e29` | LGPL-2.1-or-later |
 
 | 构建工具链 | 固定值 |
@@ -25,7 +25,7 @@ Whisp 在独立原生模块 `:core:native` 中集成 NFS、SMB 2/3 网络文件�
 
 Android 原生部分拆分为 5 个独立共享库，所有支持的 64 位 ABI 均由相同源码构建：
 
-1. **`libnfs.so`**：由上游 `libnfs 8.0.0` 编译（关闭测试、工具、示例、文档、内部多线程与 TLS）。
+1. **`libnfs.so`**：由上游 `libnfs 8.0.1` 编译（关闭测试、工具、示例、文档、内部多线程与 TLS）。
 2. **`libsmb2.so`**：由上游 `libsmb2 7.0.0` 编译（关闭 Kerberos / GSSAPI / 工具 / 示例，内置 NTLMSSP 认证与 SMB3 AES 加密）。
 3. **`libwhisp_nfs.so`**：由 [core/native/src/main/cpp/nfs_bridge.cpp](../core/native/src/main/cpp/nfs_bridge.cpp) 编译，向 `NfsNative` 暴露只读目录遍历、`DirectByteBuffer` 零拷贝随机读与常规数组读接口。
 4. **`libwhisp_smb.so`**：由 [core/native/src/main/cpp/smb_bridge.cpp](../core/native/src/main/cpp/smb_bridge.cpp) 编译，向 `SmbNative` 暴露 SMB 2/3（默认强制 SMB3 加密，可选未加密局域网共享）只读目录遍历、`DirectByteBuffer` 零拷贝随机读与常规数组读接口，凭据字节在使用后立即清零。
@@ -76,6 +76,6 @@ cmake -S core/native/src/main/cpp -B build/native-offline \
 
 ## 许可证与源码分发义务
 
-- **libnfs 8.0.0**：`LGPL-2.1-or-later` / BSD；**libsmb2 7.0.0**：`LGPL-2.1-or-later`。
+- **libnfs 8.0.1**：`LGPL-2.1-or-later` / BSD；**libsmb2 7.0.0**：`LGPL-2.1-or-later`。
 - **Whisp 原生桥接与 DSP 层**：`LGPL-3.0-or-later`（见 [LICENSE](../LICENSE) 与 [NOTICE](../NOTICE)）。
 - **二进制分发要求**：每次发布原生安装包时均须同时提供配套源码归档，包含 Whisp 工程源码、构建脚本、JNI 桥接源码以及上述固定提交的完整 `libnfs` 与 `libsmb2` 源码。

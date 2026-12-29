@@ -60,7 +60,7 @@ python3 tools/check-public-content.py
 
 为满足 LGPL 分发义务（详见 [docs/NATIVE.md](NATIVE.md)）：
 
-1. 使用配套打包脚本生成确定性源码归档（自动从 `CMakeLists.txt` 读取并校验固定提交的 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 源码，并输出至 `third_party/`）：
+1. 使用配套打包脚本生成确定性源码归档（自动从 `CMakeLists.txt` 读取并校验固定提交的 `libnfs 8.0.1` 与 `libsmb2 7.0.0` 源码，并输出至 `third_party/`）：
 
 ```sh
 python3 tools/package-release-source.py --version <version> --output-dir <release-dir>

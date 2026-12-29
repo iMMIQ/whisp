@@ -144,9 +144,21 @@ class MediaSourceRouting(
     val streamingCache: SimpleCache by streamingCacheLazy
 
     internal fun releaseForTest() {
-        if (downloadCacheLazy.isInitialized()) runCatching { downloadCache.release() }
-        if (streamingCacheLazy.isInitialized()) runCatching { streamingCache.release() }
-        if (mediaDatabaseLazy.isInitialized()) runCatching { mediaDatabase.close() }
+        if (downloadCacheLazy.isInitialized()) {
+            try {
+                downloadCache.release()
+            } catch (_: Exception) {}
+        }
+        if (streamingCacheLazy.isInitialized()) {
+            try {
+                streamingCache.release()
+            } catch (_: Exception) {}
+        }
+        if (mediaDatabaseLazy.isInitialized()) {
+            try {
+                mediaDatabase.close()
+            } catch (_: Exception) {}
+        }
     }
 
     // Lazy scheme-dispatched DataSource: instantiates only the single backend needed for open().

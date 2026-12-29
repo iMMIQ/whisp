@@ -40,6 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -71,8 +73,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -813,6 +813,41 @@ internal fun WhispTextField(
     radius: Dp = 14.dp,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
+    if (password) {
+        val state = rememberTextFieldState(initialText = value)
+        val latestOnValueChange by rememberUpdatedState(onValueChange)
+        var lastSyncedValue by remember { mutableStateOf(value) }
+        LaunchedEffect(state) {
+            snapshotFlow { state.text.toString() }
+                .collect { current ->
+                    if (current != lastSyncedValue) {
+                        lastSyncedValue = current
+                        latestOnValueChange(current)
+                    }
+                }
+        }
+        LaunchedEffect(value) {
+            if (value != lastSyncedValue) {
+                lastSyncedValue = value
+                if (state.text.toString() != value) {
+                    state.setTextAndPlaceCursorAtEnd(value)
+                }
+            }
+        }
+        OutlinedSecureTextField(
+            state = state,
+            modifier = modifier.fillMaxWidth(),
+            label = label?.let { { Text(it) } },
+            placeholder = placeholder?.let { { Text(it) } },
+            enabled = enabled,
+            shape = RoundedCornerShape(radius),
+            keyboardOptions =
+                if (keyboardType != KeyboardType.Text) KeyboardOptions(keyboardType = keyboardType)
+                else KeyboardOptions.Default,
+            trailingIcon = trailingIcon,
+        )
+        return
+    }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -824,8 +859,6 @@ internal fun WhispTextField(
         minLines = minLines,
         maxLines = maxLines,
         shape = RoundedCornerShape(radius),
-        visualTransformation =
-            if (password) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions =
             if (keyboardType != KeyboardType.Text) KeyboardOptions(keyboardType = keyboardType)
             else KeyboardOptions.Default,

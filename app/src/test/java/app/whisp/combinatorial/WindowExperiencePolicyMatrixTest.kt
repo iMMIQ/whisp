@@ -249,6 +249,7 @@ class WindowExperiencePolicyMatrixTest {
         // action!
         composeRule.onNodeWithText("验证解锁").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Whisp 已锁定").assertDoesNotExist()
         composeRule.onNodeWithText("Route:Player").assertExists()
         assertEquals("Consumed launch action must not replay after unlock", 1, executedActions)
 

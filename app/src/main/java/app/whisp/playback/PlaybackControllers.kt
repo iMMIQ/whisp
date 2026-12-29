@@ -349,7 +349,9 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
         onWakeCallback = null
         expectedDeadlineMs = 0L
         if (receiverRegistered) {
-            runCatching { context.unregisterReceiver(receiver) }
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {}
             receiverRegistered = false
         }
     }
@@ -637,21 +639,23 @@ internal class SleepTimerController(
         releaseFadeWakeLock()
         val ctx = context ?: return
         val pm = ctx.getSystemService(PowerManager::class.java) ?: return
-        runCatching {
+        try {
             pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${ctx.packageName}:sleep-fade")
                 .apply {
                     setReferenceCounted(false)
                     acquire(timeoutMs.coerceIn(1_000L, 60_000L))
                 }
                 .also { fadeWakeLock = it }
-        }
+        } catch (_: Exception) {}
     }
 
     private fun releaseFadeWakeLock() {
         val lock = fadeWakeLock
         fadeWakeLock = null
         if (lock != null) {
-            runCatching { if (lock.isHeld) lock.release() }
+            try {
+                if (lock.isHeld) lock.release()
+            } catch (_: Exception) {}
         }
     }
 

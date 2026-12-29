@@ -32,9 +32,9 @@ object WhispShortcuts {
     }
 
     fun reportUsed(context: Context, shortcutId: String) {
-        runCatching {
+        try {
             context.getSystemService(ShortcutManager::class.java)?.reportShortcutUsed(shortcutId)
-        }
+        } catch (_: Exception) {}
     }
 
     suspend fun refresh(context: Context, graph: AppGraph) {

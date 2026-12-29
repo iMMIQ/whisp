@@ -99,9 +99,9 @@ Whisp 同时支持普通作品目录和带 `RJ` 编号的作品目录。以下�
 | 工具 | 固定版本 | 说明 |
 | --- | --- | --- |
 | **JDK** | 21 | 编译目标为 Java 17，Gradle 运行需 JDK 21 |
-| **Gradle** | 9.8.1 | 已由 `./gradlew` 锁定并校验 SHA-256 |
-| **Android SDK** | Platform 37（`compileSdk = 37`, `targetSdk = 36`, `minSdk = 28`） | 通过 `ANDROID_HOME` 或本机 `local.properties` 配置 |
-| **Build Tools** | 36.0.0 | 通过 Android SDK Manager 安装 |
+| **Gradle** | 9.9.4 | 已由 `./gradlew` 锁定并校验 SHA-256 |
+| **Android SDK** | Platform 37.2（`compileSdk = 37.2`, `targetSdk = 36`, `minSdk = 28`） | 通过 `ANDROID_HOME` 或本机 `local.properties` 配置 |
+| **Build Tools** | 37.0.0 | 通过 Android SDK Manager 安装 |
 | **Android NDK** | `30.0.16248370` | 用于编译 `libnfs.so`、`libsmb2.so`、`libwhisp_nfs.so`、`libwhisp_smb.so` 与 `libwhisp_dsp.so` |
 | **CMake** | `3.31.6` | 可使用 SDK 内 `cmake;3.31.6` 或在 `local.properties` 中通过 `cmake.dir` 指定同版本系统路径 |
 
@@ -111,7 +111,7 @@ Debian / Ubuntu 上可安装基础工具：
 sudo apt-get install openjdk-21-jdk-headless adb cmake ninja-build clang-format-19
 ```
 
-> 构建原生 NFS 与 SMB2 库时，CMake 默认按固定提交和 SHA-256 下载 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 源码；离线重建方式见 [原生依赖说明](docs/NATIVE.md)。
+> 构建原生 NFS 与 SMB2 库时，CMake 默认按固定提交和 SHA-256 下载 `libnfs 8.0.1` 与 `libsmb2 7.0.0` 源码；离线重建方式见 [原生依赖说明](docs/NATIVE.md)。
 
 ### 常用构建命令
 
@@ -150,7 +150,7 @@ python3 tools/check-public-content.py # 单独执行公开仓库敏感信息扫�
 | [架构与设计](docs/ARCHITECTURE.md) | 模块分层、`AppGraph` 依赖图、Room v6 数据模型、音频/播放引擎与来源协议实现细节 |
 | [工程质量与构建](docs/QUALITY.md) | 代码格式规范、`qualityCheck` 门禁、缓存与构建加速、公开内容检查及 CI 配置 |
 | [测试指南](docs/TESTING.md) | 单元测试、主机 JNI ASan/UBSan 测试、合成样本生成、隔离设备测试（`smoke`）与真实 NAS 合同测试 |
-| [原生依赖（libnfs / libsmb2 / NEON DSP）](docs/NATIVE.md) | `libnfs 8.0.0`、`libsmb2 7.0.0` 固定源码与校验、JNI 桥接架构、离线重建步骤与 LGPL/BSD 许可说明 |
+| [原生依赖（libnfs / libsmb2 / NEON DSP）](docs/NATIVE.md) | `libnfs 8.0.1`、`libsmb2 7.0.0` 固定源码与校验、JNI 桥接架构、离线重建步骤与 LGPL/BSD 许可说明 |
 | [版本发布指南](docs/RELEASING.md) | RC / 正式版命名与版本号规则、本地签名配置、发布构建、配套源码打包与审批流程 |
 
 ---
@@ -170,5 +170,5 @@ Whisp 项目源码采用 [GNU Lesser General Public License v3.0 或更新版本
 
 - 版权与第三方声明见 [NOTICE](NOTICE)
 - LGPL v3 引用的 GPL v3 正文见 [COPYING](COPYING)
-- 原生依赖 `libnfs 8.0.0` 与 `libsmb2 7.0.0` 的上游许可（LGPL-2.1-or-later / BSD）与配套源码重建说明见 [docs/NATIVE.md](docs/NATIVE.md)
+- 原生依赖 `libnfs 8.0.1` 与 `libsmb2 7.0.0` 的上游许可（LGPL-2.1-or-later / BSD）与配套源码重建说明见 [docs/NATIVE.md](docs/NATIVE.md)
 - Gradle Wrapper 与其余第三方依赖各自保留其原有许可证

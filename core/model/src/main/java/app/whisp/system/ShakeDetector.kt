@@ -185,7 +185,9 @@ class SleepShakeDetector(
             )
         if (registered && registeredLatencyUs == targetLatencyUs) return
         if (registered) {
-            runCatching { manager.unregisterListener(listener) }
+            try {
+                manager.unregisterListener(listener)
+            } catch (_: Exception) {}
             registered = false
             registeredLatencyUs = -1
         }
@@ -204,7 +206,11 @@ class SleepShakeDetector(
 
     private fun unregisterSensor() {
         if (!registered) return
-        sensorManager?.let { manager -> runCatching { manager.unregisterListener(listener) } }
+        sensorManager?.let { manager ->
+            try {
+                manager.unregisterListener(listener)
+            } catch (_: Exception) {}
+        }
         registered = false
         registeredLatencyUs = -1
     }
@@ -235,7 +241,9 @@ class SleepShakeDetector(
 
     private fun unregisterScreenReceiver() {
         if (!screenReceiverRegistered) return
-        runCatching { appContext.unregisterReceiver(screenReceiver) }
+        try {
+            appContext.unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {}
         screenReceiverRegistered = false
     }
 

@@ -197,6 +197,12 @@ internal fun <T> runBlockingIoInterruptible(block: suspend CoroutineScope.() -> 
         throw InterruptedIOException("操作已取消").apply { initCause(e) }
     }
 
+private fun Closeable.closeQuietly() {
+    try {
+        close()
+    } catch (_: Exception) {}
+}
+
 /**
  * Shared idle-session pool, 4-worker concurrent directory walker, and reconnect-on-reset handle
  * backing both [SmbClient] and [NfsClient].
@@ -248,7 +254,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
     private fun release(key: K, session: S, generation: Long, broken: Boolean) {
         val alive = if (session is PoolableSession) session.isAlive else true
         if (idleTimeoutMs <= 0L || broken || !alive) {
-            runCatching { session.close() }
+            session.closeQuietly()
             return
         }
         var shouldClose = false
@@ -272,7 +278,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 }
             }
         }
-        if (shouldClose) runCatching { session.close() }
+        if (shouldClose) session.closeQuietly()
     }
 
     private fun expireSlot(key: K, slot: IdleSlot<S>) {
@@ -283,7 +289,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 if (deque != null && deque.isEmpty()) idlePools.remove(key)
                 ok
             }
-        if (removed) runCatching { slot.session.close() }
+        if (removed) slot.session.closeQuietly()
     }
 
     fun evict(sourceId: String) {
@@ -302,7 +308,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 }
             }
         }
-        toClose.forEach { runCatching { it.close() } }
+        toClose.forEach { it.closeQuietly() }
     }
 
     fun closeIdle() {
@@ -316,7 +322,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
             }
             idlePools.clear()
         }
-        toClose.forEach { runCatching { it.close() } }
+        toClose.forEach { it.closeQuietly() }
     }
 
     suspend fun <E> walk(
@@ -352,7 +358,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                                         }
                                     }
                                 if (!keep) {
-                                    runCatching { fresh.close() }
+                                    fresh.closeQuietly()
                                     throw CancellationException("$protocol 扫描已取消")
                                 }
                             }
@@ -372,7 +378,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                     closed = true
                     workerSessions.filterNotNull()
                 }
-            toClose.forEach { runCatching { it.close() } }
+            toClose.forEach { it.closeQuietly() }
         }
     }
 
@@ -382,7 +388,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
             try {
                 openFile(borrowed.first, relativePath)
             } catch (firstError: Exception) {
-                runCatching { borrowed.first.close() }
+                borrowed.first.closeQuietly()
                 if (!borrowed.third) throw firstError
                 val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
                 val fresh = connect()
@@ -390,7 +396,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 try {
                     openFile(fresh, relativePath)
                 } catch (retryError: Exception) {
-                    runCatching { fresh.close() }
+                    fresh.closeQuietly()
                     throw retryError
                 }
             }
@@ -437,8 +443,8 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             if (closed) throw firstError
                             Triple(currentSession, currentReader, currentGeneration)
                         }
-                    runCatching { oldReader.close() }
-                    runCatching { oldSession.close() }
+                    oldReader.closeQuietly()
+                    oldSession.closeQuietly()
                     val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
                     if (freshGen != expectedGen) throw firstError
                     val freshSession =
@@ -448,19 +454,19 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             throw firstError
                         }
                     if (closed) {
-                        runCatching { freshSession.close() }
+                        freshSession.closeQuietly()
                         throw firstError
                     }
                     val freshReader =
                         try {
                             openFile(freshSession, relativePath)
                         } catch (openError: Exception) {
-                            runCatching { freshSession.close() }
+                            freshSession.closeQuietly()
                             throw openError
                         }
                     if (freshReader.length != expectedLength) {
-                        runCatching { freshReader.close() }
-                        runCatching { freshSession.close() }
+                        freshReader.closeQuietly()
+                        freshSession.closeQuietly()
                         throw IOException("$protocol：文件已改变，请重新扫描")
                     }
                     val retryReader: RemoteReadHandle? =
@@ -478,13 +484,13 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             }
                         }
                     if (retryReader == null) {
-                        runCatching { freshReader.close() }
-                        runCatching { freshSession.close() }
+                        freshReader.closeQuietly()
+                        freshSession.closeQuietly()
                         throw firstError
                     }
                     if (retryReader !== freshReader) {
-                        runCatching { freshReader.close() }
-                        runCatching { freshSession.close() }
+                        freshReader.closeQuietly()
+                        freshSession.closeQuietly()
                     }
                     return try {
                         retryReader.read(buffer, offset, bufferOffset, count)

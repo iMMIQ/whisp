@@ -244,12 +244,12 @@ class DeepAuditImprovementsTest {
                 java.util.concurrent.Executors.newSingleThreadExecutor { r ->
                     Thread(r, "test-wm").apply { isDaemon = true }
                 }
-            runCatching {
+            try {
                 androidx.work.WorkManager.initialize(
                     env.context,
                     androidx.work.Configuration.Builder().setExecutor(daemonExecutor).build(),
                 )
-            }
+            } catch (_: IllegalStateException) {}
             val done = java.util.concurrent.atomic.AtomicBoolean(false)
             val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
             val worker = Thread {

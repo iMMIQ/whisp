@@ -50,10 +50,10 @@ class AppGraph(val context: Context) {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         // WAL + synchronous=NORMAL is crash-safe on Android while avoiding extra
                         // fsync stalls on frequent progress checkpoints and library scans.
-                        runCatching {
+                        try {
                             db.execSQL("PRAGMA synchronous = NORMAL")
                             db.execSQL("PRAGMA temp_store = MEMORY")
-                        }
+                        } catch (_: Exception) {}
                     }
                 },
             )

@@ -54,7 +54,7 @@ flowchart TD
 | 模块 / 包 | 代表文件 | 主要职责 |
 | --- | --- | --- |
 | `:core:model` | `MediaFormats.kt`, `TextEncoding.kt`, `DlsiteDetails.kt`, `SmbAddress.kt`, `NfsAddress.kt`, `AudioDeviceMonitor.kt`, `ShakeDetector.kt`, `WhispClock.kt` | 纯领域模型、格式与编码解码、网络路径编解码、可注入时钟与音频路由/传感器状态机 |
-| `:core:native` | `CMakeLists.txt`, `nfs_bridge.cpp`, `smb_bridge.cpp`, `dsp_bridge.cpp`, `NfsNative.kt`, `SmbNative.kt`, `DspNative.kt` | `libnfs 8.0.0`、`libsmb2 7.0.0` 与 ARM64 NEON 音频 DSP 原生库、无 STL JNI 桥接与 ASan/UBSan 主机测试 |
+| `:core:native` | `CMakeLists.txt`, `nfs_bridge.cpp`, `smb_bridge.cpp`, `dsp_bridge.cpp`, `NfsNative.kt`, `SmbNative.kt`, `DspNative.kt` | `libnfs 8.0.1`、`libsmb2 7.0.0` 与 ARM64 NEON 音频 DSP 原生库、无 STL JNI 桥接与 ASan/UBSan 主机测试 |
 | `:app`（入口） | `WhispApp.kt`, `MainActivity.kt`, `DlsiteLoginActivity.kt` | 懒加载 `AppGraph` 依赖装配、画中画（PiP）、后台多任务隐私保护、DLsite 官方登录容器 |
 | `:app`（数据与传输） | `LibraryDatabase.kt`, `LibraryStore.kt`, `LibrarySync.kt`, `SmbClient.kt`, `NfsClient.kt`, `MediaSourceRouting.kt` | Room v6（FTS4 + Paging 3 + `track_state` + 歌单表 + 离线孤儿缓存表 + `tracks.parentDir` 与多维复合排序索引）、类型化 DataStore、原生 SMB/NFS 连接池与离线存储 |
 | `:app`（播放） | `PlaybackService.kt`, `PlaybackRuntime.kt`, `PlaybackAudioPolicy.kt`, `PlaybackCoordinator.kt`, `PlaybackControllers.kt`, `WhispAudioProcessor.kt`, `OfflineService.kt` | `MediaLibraryService`、解耦可测的播放运行时与纯策略仲裁层、ExoPlayer 生命周期、原生 NEON DSP、硬件卸载、A–B 循环、睡眠定时与系统续播 |
@@ -139,7 +139,7 @@ flowchart TD
 
 所有直接依赖版本统一维护在 [gradle/libs.versions.toml](../gradle/libs.versions.toml)，此处仅记录关键框架选型与约束：
 
-- **UI 与导航**：Jetpack Compose + Material 3（使用 `1.5.0-beta01` 公开的 `MotionScheme` 动效接口）+ Navigation 3（每个顶层标签页独立维护返回栈与滚动状态）+ Coil 3。
+- **UI 与导航**：Jetpack Compose + Material 3（`1.5.0`，通过 `MotionScheme` 统一动效规范）+ Navigation 3（每个顶层标签页独立维护返回栈与滚动状态）+ Coil 3。
 - **媒体与后台**：AndroidX Media3（ExoPlayer、Session、OkHttp DataSource、UI Compose）+ Paging 3 + WorkManager + Room + 类型化 DataStore + ProfileInstaller / Macrobenchmark。
-- **网络与协议**：OkHttp 5 + Okio + kotlinx.serialization + Jsoup + `libsmb2 7.0.0` + `libnfs 8.0.0`（无 SMBJ / BouncyCastle 依赖）。
-- **SDK 策略**：`compileSdk = 37`，`targetSdk = 36`，`minSdk = 28`，仅支持 64 位 ABI（`arm64-v8a` / `x86_64`），构建期开启 Kotlin `allWarningsAsErrors = true`。
+- **网络与协议**：OkHttp 5 + Okio + kotlinx.serialization + Jsoup + `libsmb2 7.0.0` + `libnfs 8.0.1`（无 SMBJ / BouncyCastle 依赖）。
+- **SDK 策略**：`compileSdk = 37.2`，`targetSdk = 36`，`minSdk = 28`，仅支持 64 位 ABI（`arm64-v8a` / `x86_64`），构建期开启 Kotlin `allWarningsAsErrors = true`。

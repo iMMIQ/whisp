@@ -23,7 +23,7 @@ if(NOT WHISP_BUILD_HOST_TESTS)
     include(FetchContent)
     set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 
-    # 1. Pinned libnfs 8.0.0 (LGPL-2.1-or-later / BSD)
+    # 1. Pinned libnfs 8.0.1 (LGPL-2.1-or-later / BSD)
     set(ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(ENABLE_UTILS OFF CACHE BOOL "" FORCE)
     set(ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -31,8 +31,8 @@ if(NOT WHISP_BUILD_HOST_TESTS)
     set(ENABLE_MULTITHREADING OFF CACHE BOOL "" FORCE)
     set(ENABLE_TLS OFF CACHE STRING "" FORCE)
     FetchContent_Declare(libnfs
-        URL https://codeload.github.com/sahlberg/libnfs/tar.gz/5b1bc60260b5ddac34900c5315010b88b73e7edd
-        URL_HASH SHA256=80b67a8905f7e2051245c6fadc1c4beb7a6481da278e7664fee146e3bbe4b0f1
+        URL https://codeload.github.com/sahlberg/libnfs/tar.gz/504caa8c1c249da799b4a3bf88419f10b650e75b
+        URL_HASH SHA256=4372dfab0655d9ef2b68e7f3878e5284a133e7f5740d3c7a0bdba610619d6e1f
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(libnfs)
     set_property(TARGET nfs PROPERTY VERSION)
