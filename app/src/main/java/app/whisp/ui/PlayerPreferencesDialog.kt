@@ -2,14 +2,12 @@
 package app.whisp.ui
 
 import android.os.Build
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -17,10 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.res.stringResource
@@ -28,22 +22,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.R
 import app.whisp.data.*
-import app.whisp.playback.AudioDspTelemetry
-import app.whisp.playback.PlaybackCoordinator
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private val NightStrengthOptions = listOf(1 to "轻柔", 2 to "标准", 3 to "强力")
@@ -113,44 +95,11 @@ internal enum class AudioComfortPreset(val label: String) {
 }
 
 @Composable
-internal fun AudioDspVisualizerCard(
+private fun ActiveAudioEffectsStrip(
     settings: Settings,
     workVolumeDb: Float = 0f,
-    playback: PlaybackCoordinator? = null,
 ) {
     val ext = whispColors
-    val reduced = LocalReducedMotion.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    // Keep live telemetry inside a State holder read only by draw-phase meter canvases & the
-    // quantized gain-reduction label so 16Hz updates cause 0 AudioDspVisualizerCard recompositions.
-    val telemetryState = remember { mutableStateOf(AudioDspTelemetry()) }
-    val dspActive = settings.hasDspEffects || abs(workVolumeDb) > 0.25f
-    val isPlaying by
-        remember(playback) {
-                playback?.state?.map { it.playing }?.distinctUntilChanged() ?: flowOf(false)
-            }
-            .collectAsStateWithLifecycle(initialValue = false)
-
-    // Only sample PCM peak telemetry on the audio thread when the sheet is resumed, DSP effects
-    // are active, and audio is playing.
-    LifecycleResumeEffect(playback, dspActive, isPlaying) {
-        playback?.setDspTelemetryEnabled(dspActive && isPlaying)
-        onPauseOrDispose { playback?.setDspTelemetryEnabled(false) }
-    }
-    LaunchedEffect(playback, dspActive, isPlaying, reduced, lifecycleOwner) {
-        if (playback == null || !dspActive || !isPlaying) {
-            telemetryState.value = AudioDspTelemetry()
-            return@LaunchedEffect
-        }
-        val pollMs = if (reduced) 200L else 60L
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                telemetryState.value = playback.currentDspTelemetry()
-                delay(pollMs)
-            }
-        }
-    }
-
     val activeBadges =
         remember(settings, workVolumeDb) {
             buildList {
@@ -162,177 +111,36 @@ internal fun AudioDspVisualizerCard(
                             3 -> "强力"
                             else -> "标准"
                         }
-                    add("防炸耳·$tier")
+                    add("防炸耳 · $tier")
                 }
                 if (settings.monoAudio) add("单声道")
-                if (settings.swapChannels) add("L/R 互换")
+                if (settings.swapChannels) add("声道互换")
                 if (abs(settings.stereoBalance) > 0.02f) {
                     val p = (settings.stereoBalance * 100f).roundToInt()
                     add(if (p < 0) "偏左 ${-p}%" else "偏右 ${p}%")
                 }
                 if (abs(workVolumeDb) > 0.25f) {
                     val db = workVolumeDb.roundToInt()
-                    add(if (db > 0) "+${db}dB" else "${db}dB")
+                    add(if (db > 0) "+${db} dB" else "${db} dB")
                 }
             }
         }
-
-    val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val staticLeft =
-        ((1f - settings.stereoBalance).coerceIn(0f, 1f) * settings.volumeGain).coerceIn(0.06f, 1f)
-    val staticRight =
-        ((1f + settings.stereoBalance).coerceIn(0f, 1f) * settings.volumeGain).coerceIn(0.06f, 1f)
-    WhispCard(
-        radius = 16.dp,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        padding = PaddingValues(14.dp),
-        spacing = 8.dp,
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    Modifier.size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (dspActive) ext.accent else ext.positive),
-                )
-                Text(
-                    if (dspActive) "实时音声 DSP 引擎" else "硬件直通 (Audio Offload)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ext.textPrimary,
-                )
-            }
-            DspStatusBadgeText(
-                telemetryState = telemetryState,
-                nightDynamics = settings.nightDynamics,
-                dspActive = dspActive,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            DspMeterBar(
-                label = "L",
-                fractionProvider = {
-                    val t = telemetryState.value
-                    if (t.active) t.leftLevel.coerceIn(0.04f, 1f) else staticLeft
-                },
-                barColorProvider = {
-                    if (telemetryState.value.active) ext.accent else ext.positive
-                },
-                trackColor = trackBg,
-            )
-            DspMeterBar(
-                label = "R",
-                fractionProvider = {
-                    val t = telemetryState.value
-                    if (t.active) t.rightLevel.coerceIn(0.04f, 1f) else staticRight
-                },
-                barColorProvider = {
-                    if (telemetryState.value.active) ext.secondaryAccent else ext.positive
-                },
-                trackColor = trackBg,
-            )
-            if (settings.nightDynamics) {
-                DspMeterBar(
-                    label = "柔",
-                    fractionProvider = {
-                        (telemetryState.value.gainReductionDb / 14f).coerceIn(0f, 1f)
-                    },
-                    barColorProvider = { ext.warm },
-                    trackColor = trackBg,
-                )
-            }
-        }
-
-        if (activeBadges.isNotEmpty()) {
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                activeBadges.forEach { badge ->
-                    Text(
-                        badge,
-                        style = MaterialTheme.typography.labelSmall.tnum,
-                        color = ext.accent,
-                        modifier =
-                            Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(ext.accent.copy(alpha = 0.13f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DspStatusBadgeText(
-    telemetryState: State<AudioDspTelemetry>,
-    nightDynamics: Boolean,
-    dspActive: Boolean,
-) {
-    val ext = whispColors
-    val quantizedGr by
-        remember(telemetryState, nightDynamics) {
-            derivedStateOf {
-                val t = telemetryState.value
-                if (nightDynamics && t.active) (t.gainReductionDb * 10f).roundToInt() else -1
-            }
-        }
-    if (quantizedGr >= 0) {
-        Text(
-            "压限 −${"%.1f".format(quantizedGr / 10f)} dB",
-            style = MaterialTheme.typography.labelSmall.tnum,
-            color = if (quantizedGr > 5) ext.warm else ext.textSecondary,
-        )
-    } else {
-        Text(
-            if (dspActive) "低延迟 PCM" else "零耗电直出",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (dspActive) ext.accent else ext.positive,
-        )
-    }
-}
-
-@Composable
-private fun DspMeterBar(
-    label: String,
-    fractionProvider: () -> Float,
-    barColorProvider: () -> Color,
-    trackColor: Color,
-) {
-    val ext = whispColors
-    Row(
+    if (activeBadges.isEmpty()) return
+    FlowRow(
         Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.tnum,
-            color = ext.textSecondary,
-            modifier = Modifier.width(16.dp),
-        )
-        Canvas(Modifier.weight(1f).height(6.dp)) {
-            val fraction = fractionProvider()
-            val r = size.height / 2f
-            drawRoundRect(color = trackColor, cornerRadius = CornerRadius(r, r))
-            val w = (size.width * fraction.coerceIn(0f, 1f)).coerceAtLeast(size.height)
-            if (fraction > 0.005f) {
-                drawRoundRect(
-                    color = barColorProvider(),
-                    topLeft = Offset.Zero,
-                    size = Size(w, size.height),
-                    cornerRadius = CornerRadius(r, r),
-                )
-            }
+        activeBadges.forEach { badge ->
+            Text(
+                badge,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = ext.accent,
+                modifier =
+                    Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(ext.accent.copy(alpha = 0.12f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
         }
     }
 }
@@ -535,14 +343,14 @@ internal fun AudioComfortControls(
     }
     WhispToggleRow(
         label = "左右声道互换",
-        subtitle = "修正双耳声道录反或睡眠耳机反戴",
+        subtitle = "修正声道录反或耳机反戴",
         checked = settings.swapChannels,
         tag = "${tagPrefix}swap-channels",
         onCheckedChange = { v -> onUpdateSettings { it.copy(swapChannels = v) } },
     )
     WhispToggleRow(
         label = "夜间防炸耳柔化",
-        subtitle = "压缩突发高音峰值并轻度提亮轻声耳语",
+        subtitle = "压低突发高音并轻度提亮耳语",
         checked = settings.nightDynamics,
         tag = "${tagPrefix}night-dynamics",
         onCheckedChange = { v -> onUpdateSettings { it.copy(nightDynamics = v) } },
@@ -561,14 +369,14 @@ internal fun AudioComfortControls(
     }
     WhispToggleRow(
         label = "低切降噪（80 Hz）",
-        subtitle = "削减麦克风喷麦与低频环境底噪",
+        subtitle = "过滤喷麦与低频底噪",
         checked = settings.highPassFilter,
         tag = "${tagPrefix}high-pass",
         onCheckedChange = { v -> onUpdateSettings { it.copy(highPassFilter = v) } },
     )
     WhispToggleRow(
         label = "单声道合并",
-        subtitle = "侧睡单耳佩戴时听全双耳内容",
+        subtitle = "合并双耳声道，适合单耳佩戴",
         checked = settings.monoAudio,
         tag = monoTag,
         onCheckedChange = { v -> onUpdateSettings { it.copy(monoAudio = v) } },
@@ -637,28 +445,28 @@ internal fun AudioComfortControls(
     }
     WhispToggleRow(
         label = "连续音轨无缝衔接",
-        subtitle = "减少章节切曲停顿，必要时自动回退软件拼接",
+        subtitle = "减少连续音轨切换时的停顿",
         checked = settings.gaplessPriority,
         tag = "${tagPrefix}gapless",
         onCheckedChange = { v -> onUpdateSettings { it.copy(gaplessPriority = v) } },
     )
     WhispToggleRow(
         label = "恢复播放微淡入",
-        subtitle = "避免佩戴耳机恢复播放时的生硬切入",
+        subtitle = "恢复播放时轻微淡入",
         checked = settings.softFadePause,
         tag = "${tagPrefix}soft-fade",
         onCheckedChange = { v -> onUpdateSettings { it.copy(softFadePause = v) } },
     )
     WhispToggleRow(
         label = "长暂停后自动回退 3 秒",
-        subtitle = "暂停超过 5 分钟再听时自动回溯衔接",
+        subtitle = "暂停超过 5 分钟后恢复时回退 3 秒",
         checked = settings.smartResumeRewind,
         tag = "${tagPrefix}smart-rewind",
         onCheckedChange = { v -> onUpdateSettings { it.copy(smartResumeRewind = v) } },
     )
     WhispToggleRow(
         label = "提示音时压低音量而非暂停",
-        subtitle = "导航或通知语音播报时自动降低背景声音",
+        subtitle = "收到通知或导航播报时降低音量",
         checked = settings.duckOnInterrupt,
         tag = "${tagPrefix}duck-interrupt",
         onCheckedChange = { v -> onUpdateSettings { it.copy(duckOnInterrupt = v) } },
@@ -673,17 +481,17 @@ internal fun AudioComfortControls(
         )
     }
     WhispToggleRow(
-        label = "外放防社死拦截",
+        label = "外放前确认",
         subtitle =
-            if (speakerOutputLabel != null) "当前输出：$speakerOutputLabel · 未接耳机外放前二次确认"
-            else "未接耳机使用手机外放前二次确认",
+            if (speakerOutputLabel != null) "当前输出：$speakerOutputLabel · 扬声器播放前弹窗确认"
+            else "未连接耳机时播放前弹窗确认",
         checked = settings.speakerGuard,
         tag = "${tagPrefix}speaker-guard",
         onCheckedChange = { v -> onUpdateSettings { it.copy(speakerGuard = v) } },
     )
     WhispToggleRow(
         label = "按耳机自动切换听感",
-        subtitle = "自动记忆每副耳机的声道、夜间柔化与精细音量",
+        subtitle = "按耳机自动记忆声道与音效设置",
         checked = settings.autoDeviceAudioProfile,
         tag = "${tagPrefix}device-profile",
         onCheckedChange = { v -> onUpdateSettings { it.copy(autoDeviceAudioProfile = v) } },
@@ -696,7 +504,6 @@ internal fun PlaybackPreferencesDialog(
     currentSpeed: Float,
     trackOffsetMs: Long = 0L,
     workVolumeDb: Float = 0f,
-    playback: PlaybackCoordinator? = null,
     onWorkVolumeDbChange: ((Float) -> Unit)? = null,
     onTrackOffsetChange: ((Long) -> Unit)? = null,
     onSpeedChange: (Float) -> Unit,
@@ -767,7 +574,6 @@ internal fun PlaybackPreferencesDialog(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Section 1: Audio DSP & Listening Comfort
             WhispCard(
                 radius = 18.dp,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -775,10 +581,9 @@ internal fun PlaybackPreferencesDialog(
                 spacing = 10.dp,
             ) {
                 Text("音声与听感", style = MaterialTheme.typography.labelLarge, color = ext.accent)
-                AudioDspVisualizerCard(
+                ActiveAudioEffectsStrip(
                     settings = settings,
                     workVolumeDb = workVolumeDb,
-                    playback = playback,
                 )
                 AudioComfortControls(
                     settings = settings,
@@ -792,7 +597,6 @@ internal fun PlaybackPreferencesDialog(
                 )
             }
 
-            // Section 2: Playback & Subtitles
             WhispCard(
                 modifier =
                     Modifier.onGloballyPositioned {
@@ -822,8 +626,8 @@ internal fun PlaybackPreferencesDialog(
                     onUpdateSettings { it.copy(subtitleSize = size) }
                 }
                 WhispToggleRow(
-                    label = "沉浸左对齐字幕",
-                    subtitle = "模拟歌词视图左对齐排布并突出当前语句",
+                    label = "字幕左对齐",
+                    subtitle = "类似歌词视图，左对齐显示当前语句",
                     checked = settings.subtitleAlignLeft,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(subtitleAlignLeft = v) } },
                 )
@@ -842,7 +646,6 @@ internal fun PlaybackPreferencesDialog(
                 )
             }
 
-            // Section 3: Appearance & Privacy
             WhispCard(
                 modifier =
                     Modifier.onGloballyPositioned {
@@ -856,7 +659,7 @@ internal fun PlaybackPreferencesDialog(
                 Text("外观与隐私", style = MaterialTheme.typography.labelLarge, color = ext.accent)
                 WhispToggleRow(
                     label = "播放器封面动态强调色",
-                    subtitle = "播放按钮、波形进度条与高亮自动呼应当前封面色系",
+                    subtitle = "播放器按钮与进度条跟随当前封面配色",
                     checked = settings.artworkDynamicAccent,
                     onCheckedChange = { v ->
                         onUpdateSettings { it.copy(artworkDynamicAccent = v) }

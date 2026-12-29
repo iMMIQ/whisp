@@ -221,4 +221,89 @@ class NfsClientTest {
         assertTrue(firstClosed)
         client.evict(source.id)
     }
+
+    @Test
+    fun retriesReadOnBrokenConnectionAndDetectsFileLengthChange() {
+        val retrySource = SourceEntity("nfs-retry", "NAS", "nfs", "nfs://nas.example/media")
+        val uri = NfsAddress.assetUri(retrySource.id, "01.wav")
+        var sessionCount = 0
+        var failFirstRead = true
+        var secondLength = 4L
+        val client =
+            NfsClient(
+                connect = {
+                    val id = ++sessionCount
+                    object : NfsSession {
+                        override fun list(path: String) = emptyList<NfsEntry>()
+
+                        override fun open(path: String) =
+                            object : RemoteReadHandle {
+                                override val length: Long = if (id == 1) 4L else secondLength
+
+                                override fun read(
+                                    buffer: ByteArray,
+                                    offset: Long,
+                                    bufferOffset: Int,
+                                    count: Int,
+                                ): Int {
+                                    if (id == 1 && failFirstRead) {
+                                        failFirstRead = false
+                                        throw IOException("transient reset")
+                                    }
+                                    val data = byteArrayOf(7, 8, 9, 10)
+                                    val n = minOf(count, (4L - offset).toInt())
+                                    System.arraycopy(data, offset.toInt(), buffer, bufferOffset, n)
+                                    return n
+                                }
+
+                                override fun close() {}
+                            }
+
+                        override fun close() {}
+                    }
+                },
+                poolIdleTimeoutMs = 30_000L,
+            )
+
+        assertArrayEquals(byteArrayOf(7, 8, 9, 10), client.bytes(retrySource, uri, 1024))
+        assertEquals(2, sessionCount)
+        client.closeIdle()
+
+        sessionCount = 0
+        failFirstRead = true
+        secondLength = 8L
+        val handle = client.open(retrySource, uri)
+        try {
+            handle.read(ByteArray(4), 0L, 0, 4)
+            fail("Expected length mismatch IOException")
+        } catch (e: IOException) {
+            assertTrue(e.message?.contains("文件已改变") == true)
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test
+    fun walkSkipsControlCharFilenamesLikeMacOsIcon() = runBlocking {
+        val nfsSource = SourceEntity("s2", "NFS", "nfs", "nfs://nas.example/export")
+        val nfs =
+            NfsClient(
+                connect = {
+                    object : NfsSession {
+                        override fun list(path: String): List<NfsEntry> =
+                            listOf(
+                                NfsEntry("Icon\r", 1, 0L, 0L),
+                                NfsEntry("02_track.flac", 1, 2048L, 200L),
+                            )
+
+                        override fun open(path: String): RemoteReadHandle =
+                            throw UnsupportedOperationException()
+
+                        override fun close() = Unit
+                    }
+                },
+            )
+        val entries = nfs.walk(nfsSource)
+        assertEquals(listOf("02_track.flac"), entries.map { it.path })
+    }
 }

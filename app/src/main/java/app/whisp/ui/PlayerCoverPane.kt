@@ -25,8 +25,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -323,7 +321,6 @@ private fun SwipeableCoverArtwork(
 ) {
     val ext = whispColors
     val reduced = LocalReducedMotion.current
-    val amoled = LocalAmoledBlack.current
     val haptics = rememberWhispHaptics()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -340,12 +337,6 @@ private fun SwipeableCoverArtwork(
                     ),
             label = "cover-play-scale",
         )
-    val glowAlpha by
-        animateFloatAsState(
-            targetValue = if (playing && !amoled) (if (ext.isDark) 0.34f else 0.20f) else 0.10f,
-            animationSpec = tween(if (reduced) 0 else 420),
-            label = "cover-glow-alpha",
-        )
 
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
@@ -359,22 +350,6 @@ private fun SwipeableCoverArtwork(
     val shape = RoundedCornerShape(cornerDp)
     Box(
         modifier
-            .drawBehind {
-                if (glowAlpha > 0.01f) {
-                    val haloRadius = maxOf(size.width, size.height) * 0.72f
-                    drawCircle(
-                        brush =
-                            Brush.radialGradient(
-                                colors =
-                                    listOf(ext.accent.copy(alpha = glowAlpha), Color.Transparent),
-                                center = Offset(size.width * 0.5f, size.height * 0.58f),
-                                radius = haloRadius,
-                            ),
-                        radius = haloRadius,
-                        center = Offset(size.width * 0.5f, size.height * 0.58f),
-                    )
-                }
-            }
             .pointerInput(swipeThresholdPx, reduced, haptics) {
                 val tracker = VelocityTracker()
                 var crossed = false

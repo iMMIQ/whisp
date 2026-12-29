@@ -32,7 +32,7 @@ import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 import okio.buffer
 
-/** Typed Coil 3 image model replacing the custom ArtworkStore / ImageFileCache / Singleflight. */
+/** Typed Coil 3 image model for local/remote assets, catalog thumbnails, and official artwork. */
 sealed interface WhispImage {
     val id: String
     val epoch: Int

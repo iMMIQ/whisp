@@ -563,9 +563,8 @@ internal fun FullScreenVideo(
                         onAccent = Ink,
                         accentContainer = RoseContainer,
                         secondaryAccent = Lavender,
-                        glassFill = ScrimDark.copy(alpha = 0.78f),
-                        glassBorder = Cream.copy(alpha = 0.14f),
-                        glassHighlight = Cream.copy(alpha = 0.08f),
+                        glassFill = ScrimDark.copy(alpha = 0.88f),
+                        glassBorder = Cream.copy(alpha = 0.12f),
                         isDark = true,
                     )
             }

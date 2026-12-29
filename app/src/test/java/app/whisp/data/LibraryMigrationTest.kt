@@ -4,6 +4,10 @@ package app.whisp.data
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -179,6 +183,101 @@ class LibraryMigrationTest {
             assertEquals(listOf("w1"), dao.searchWorkIdsFts("rain*"))
             assertEquals(listOf("p1"), dao.allPlaylists().map { it.id })
             assertEquals(listOf("pi1"), dao.playlistItems("p1").map { it.id })
+        } finally {
+            migrated.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun exportedV2SchemaMigratesCleanlyToV6NormalizingRjAndPurgingDanglingProgress() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val dbName = "schema-v2-to-v6.db"
+        context.deleteDatabase(dbName)
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val schemaStream =
+            requireNotNull(
+                javaClass.classLoader?.getResourceAsStream("app.whisp.data.LibraryDatabase/2.json"),
+            )
+        val root =
+            Json.parseToJsonElement(schemaStream.bufferedReader().use { it.readText() }).jsonObject
+        val dbObj = root.getValue("database").jsonObject
+        val identityHash = dbObj.getValue("identityHash").jsonPrimitive.content
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sqlite ->
+            for (entityEl in dbObj.getValue("entities").jsonArray) {
+                val entity = entityEl.jsonObject
+                val tableName = entity.getValue("tableName").jsonPrimitive.content
+                val sql =
+                    entity
+                        .getValue("createSql")
+                        .jsonPrimitive
+                        .content
+                        .replace("\${TABLE_NAME}", tableName)
+                sqlite.execSQL(sql)
+                entity["indices"]?.jsonArray?.forEach { idxEl ->
+                    val idxSql =
+                        idxEl.jsonObject
+                            .getValue("createSql")
+                            .jsonPrimitive
+                            .content
+                            .replace("\${TABLE_NAME}", tableName)
+                    sqlite.execSQL(idxSql)
+                }
+                entity["contentSyncTriggers"]?.jsonArray?.forEach { t ->
+                    sqlite.execSQL(t.jsonPrimitive.content)
+                }
+            }
+            dbObj["setupQueries"]?.jsonArray?.forEach { q ->
+                sqlite.execSQL(q.jsonPrimitive.content)
+            }
+            sqlite.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identityHash')",
+            )
+            sqlite.execSQL(
+                "INSERT INTO sources VALUES('s1','Local','local','content://x','','',1,NULL)",
+            )
+            sqlite.execSQL(
+                "INSERT INTO works VALUES('w1','rj012345','Title','Title','VA','Series1',NULL,0,10,0,'VA',NULL,'local','s1','','',0.0)",
+            )
+            sqlite.execSQL("INSERT INTO progress VALUES('w1','missing-track',5000,100)")
+            sqlite.execSQL(
+                "INSERT INTO bookmarks VALUES('b1','w1','missing-track',2000,'Bad',NULL)",
+            )
+            sqlite.version = 2
+        }
+
+        val migrated =
+            Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
+                .addMigrations(
+                    LibraryDatabase.MIGRATION_1_2,
+                    LibraryDatabase.MIGRATION_2_3,
+                    LibraryDatabase.MIGRATION_3_4,
+                    LibraryDatabase.MIGRATION_4_5,
+                    LibraryDatabase.MIGRATION_5_6,
+                )
+                .allowMainThreadQueries()
+                .build()
+        try {
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
+            val indices = buildSet {
+                migrated.openHelper.readableDatabase
+                    .query("SELECT name FROM sqlite_master WHERE type = 'index'")
+                    .use { cursor -> while (cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+            assertTrue("index_progress_trackId" in indices)
+            assertTrue("index_bookmarks_trackId" in indices)
+            assertTrue("index_dlsite_purchases_sourceId_purchasedAt_workno" in indices)
+            assertFalse("index_attachments_workId" in indices)
+            val dao = migrated.library()
+            assertEquals("RJ012345", dao.work("w1")?.rj)
+            assertNotNull(dao.workByRj("rj012345"))
+            assertNull("Dangling track progress must be purged on v3 migration", dao.progress("w1"))
+            assertTrue(
+                "Dangling track bookmarks must be purged on v3 migration",
+                dao.allBookmarks().isEmpty(),
+            )
         } finally {
             migrated.close()
             context.deleteDatabase(dbName)

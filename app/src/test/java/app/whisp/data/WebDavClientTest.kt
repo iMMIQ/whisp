@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.data
 
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -219,5 +222,110 @@ class WebDavClientTest {
         assertEquals(400, many.size)
         assertEquals("track_1.flac", many.first().name)
         assertEquals("track_400.flac", many.last().name)
+    }
+
+    @Test
+    fun insideRootAcceptsLowercasePercentEncodedNonAsciiPaths() {
+        val root = "https://dav.example/音声/库/".toHttpUrl()
+        val lowercaseHref = root.resolve("/%e9%9f%b3%e5%a3%b0/%e5%ba%93/RJ000001/01.mp3")!!
+        assertTrue(
+            "Lowercase %xx server href must remain inside non-ASCII WebDAV root",
+            WebDavClient.insideRoot(lowercaseHref, root),
+        )
+        val outside = root.resolve("/%e9%9f%b3%e5%a3%b0/other/01.mp3")!!
+        assertFalse(WebDavClient.insideRoot(outside, root))
+    }
+
+    @Test
+    fun rejectsOutsideRootRedirectAndDepthCycles() = runBlocking {
+        withMockServer { server ->
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.url.encodedPath
+                        return when {
+                            path == "/dav/escape.mp3" ->
+                                MockResponse.Builder()
+                                    .code(302)
+                                    .setHeader("Location", "/other/secret.mp3")
+                                    .build()
+                            path == "/dav/dir" ->
+                                MockResponse.Builder()
+                                    .code(301)
+                                    .setHeader("Location", "/dav/dir/")
+                                    .build()
+                            path == "/dav/dir/" ->
+                                MockResponse.Builder()
+                                    .code(207)
+                                    .body(
+                                        """
+                                        <d:multistatus xmlns:d="DAV:">
+                                          <d:response>
+                                            <d:href>/dav/dir/</d:href>
+                                            <d:propstat>
+                                              <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                                              <d:status>HTTP/1.1 200 OK</d:status>
+                                            </d:propstat>
+                                          </d:response>
+                                          <d:response>
+                                            <d:href>/dav/dir/01.mp3</d:href>
+                                            <d:propstat>
+                                              <d:prop><d:getcontentlength>12</d:getcontentlength></d:prop>
+                                              <d:status>HTTP/1.1 200 OK</d:status>
+                                            </d:propstat>
+                                          </d:response>
+                                        </d:multistatus>
+                                        """
+                                            .trimIndent(),
+                                    )
+                                    .build()
+                            path.startsWith("/loop/") -> {
+                                val child = path.trimEnd('/') + "/sub/"
+                                MockResponse.Builder()
+                                    .code(207)
+                                    .body(
+                                        """
+                                        <d:multistatus xmlns:d="DAV:">
+                                          <d:response>
+                                            <d:href>$path</d:href>
+                                            <d:propstat>
+                                              <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                                              <d:status>HTTP/1.1 200 OK</d:status>
+                                            </d:propstat>
+                                          </d:response>
+                                          <d:response>
+                                            <d:href>$child</d:href>
+                                            <d:propstat>
+                                              <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                                              <d:status>HTTP/1.1 200 OK</d:status>
+                                            </d:propstat>
+                                          </d:response>
+                                        </d:multistatus>
+                                        """
+                                            .trimIndent(),
+                                    )
+                                    .build()
+                            }
+                            else -> MockResponse.Builder().code(404).build()
+                        }
+                    }
+                }
+            val dav = WebDavClient(OkHttpClient())
+            val source =
+                SourceEntity("s1", "NAS", SourceKind.WEBDAV.raw, server.url("/dav/").toString())
+
+            try {
+                dav.bytes(server.url("/dav/escape.mp3").toString(), source, "")
+                fail("Expected outside-root redirect to fail")
+            } catch (_: IOException) {}
+
+            val listed = dav.list(server.url("/dav/dir"), source, "")
+            assertTrue(listed.any { it.name == "01.mp3" })
+
+            val loopSource =
+                SourceEntity("s2", "Loop", SourceKind.WEBDAV.raw, server.url("/loop/").toString())
+            val walked = dav.walk(loopSource, "")
+            assertTrue(walked.size in 30..35)
+        }
     }
 }

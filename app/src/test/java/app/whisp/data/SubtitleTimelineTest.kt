@@ -136,4 +136,76 @@ class SubtitleTimelineTest {
         assertEquals(1, SubtitleTimeline.anchor(cues, 1000))
         assertEquals(1, SubtitleTimeline.anchor(cues, Long.MAX_VALUE))
     }
+
+    @Test
+    fun lrcHandlesHourTimestampsAbove60Minutes() {
+        val lrc =
+            """
+            [00:59:58.50]Almost one hour
+            [01:02:03.25]Past one hour
+            [01:02:10.00]
+            """
+                .trimIndent()
+        val cues = SubtitleTimeline.lrc(lrc)
+        assertEquals(2, cues.size)
+        assertEquals(3_598_500L, cues[0].startMs)
+        assertEquals(3_723_250L, cues[1].startMs)
+        assertEquals(3_730_000L, cues[1].endMs)
+        assertEquals("Past one hour", cues[1].text)
+    }
+
+    @Test
+    fun lrcRejectsNonFiniteTimestamps() {
+        assertTrue(SubtitleTimeline.lrc("[00:NaN]bad\n[00:Infinity]bad").isEmpty())
+    }
+
+    @Test
+    fun parsesAssAndStripsOverrideAndDrawingTags() {
+        val raw =
+            """
+            [Script Info]
+            Title: Sample ASS
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Ignored comment
+            Dialogue: 0,0:00:01.50,0:00:04.25,Default,,0,0,0,,{\pos(320,240)\i1}轻声细语\N第二行\h空格
+            Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\p1}m 0 0 l 100 100
+            Dialogue: 0,0:00:06.00,0:00:08.00,Default,,0,0,0,,你好, 世界
+            """
+                .trimIndent()
+        val cues = SubtitleTimeline.parse(raw, "ass")
+        assertEquals(2, cues.size)
+        assertEquals(Cue(1_500L, 4_250L, "轻声细语\n第二行 空格"), cues[0])
+        assertEquals(Cue(6_000L, 8_000L, "你好, 世界"), cues[1])
+    }
+
+    @Test
+    fun handlesLrcClearMarkersEnhancedTagsNestedOverlapsAndBilingualMerge() {
+        val lrc =
+            SubtitleTimeline.lrc(
+                "[00:01.00]<00:01.20>轻声<00:01.80>细语\n[00:03.00]\n[00:10.00]下一段",
+            )
+        assertEquals(2, lrc.size)
+        assertEquals(Cue(1000L, 3000L, "轻声细语"), lrc[0])
+        assertEquals(-1, SubtitleTimeline.current(lrc, 5000L))
+        assertEquals(1, SubtitleTimeline.current(lrc, 11000L))
+
+        val nested =
+            listOf(
+                Cue(1_000L, 10_000L, "Long line"),
+                Cue(3_000L, 5_000L, "Short gasp"),
+            )
+        assertEquals(1, SubtitleTimeline.current(nested, 4_000L))
+        assertEquals(0, SubtitleTimeline.current(nested, 6_000L))
+
+        val ja = listOf(Cue(1_000L, 4_000L, "おやすみ"), Cue(6_000L, 9_000L, "また明日"))
+        val zh = listOf(Cue(1_100L, 3_900L, "晚安"), Cue(6_200L, 8_800L, "明天见"))
+        val bilingual = SubtitleTimeline.mergeBilingual(ja, zh)
+        assertEquals(2, bilingual.size)
+        assertEquals("おやすみ", bilingual[0].text)
+        assertEquals("晚安", bilingual[0].secondaryText)
+        assertEquals("また明日", bilingual[1].text)
+        assertEquals("明天见", bilingual[1].secondaryText)
+    }
 }

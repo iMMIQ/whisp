@@ -20,8 +20,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -947,29 +945,6 @@ internal fun PlayerControls(
                             ),
                         label = "play-press",
                     )
-                val glowAlphaState =
-                    animateFloatAsState(
-                        if (state.playing) (if (amoled) 0.14f else 0.28f) else 0f,
-                        tween(if (reduced) 0 else 280),
-                        label = "play-glow",
-                    )
-                Box(
-                    Modifier.size(78.dp).drawBehind {
-                        val alpha = glowAlphaState.value
-                        if (alpha > 0.01f) {
-                            drawCircle(
-                                brush =
-                                    Brush.radialGradient(
-                                        colors =
-                                            listOf(
-                                                ext.accent.copy(alpha = alpha),
-                                                Color.Transparent,
-                                            ),
-                                    ),
-                            )
-                        }
-                    },
-                )
                 val playCornerRadius by
                     animateDpAsState(
                         targetValue = if (state.playWhenReady) 20.dp else 32.dp,

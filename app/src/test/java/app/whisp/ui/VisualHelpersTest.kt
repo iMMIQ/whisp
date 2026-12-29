@@ -27,12 +27,12 @@ class VisualHelpersTest {
                 eraseColor(AndroidColor.rgb(255, 240, 120))
             }
         try {
-            val sampled = sampleAmbientColor("test-bright-cover", bright)
+            val sampled = sampleAmbientPalette("test-bright-cover", bright).primary
             val hsv = FloatArray(3)
             AndroidColor.colorToHSV(sampled.toArgb(), hsv)
             assertTrue("Ambient saturation must stay muted (${hsv[1]})", hsv[1] in 0.17f..0.53f)
-            assertTrue("Ambient brightness must stay nocturnal (${hsv[2]})", hsv[2] in 0.17f..0.35f)
-            assertEquals(sampled, cachedAmbientColor("test-bright-cover"))
+            assertTrue("Ambient brightness must stay muted (${hsv[2]})", hsv[2] in 0.17f..0.35f)
+            assertEquals(sampled, cachedAmbientPalette("test-bright-cover")?.primary)
         } finally {
             bright.recycle()
         }
@@ -152,7 +152,6 @@ class VisualHelpersTest {
         try {
             val palette = sampleAmbientPalette("test-split-cover", split)
             assertEquals(palette, cachedAmbientPalette("test-split-cover"))
-            assertEquals(palette.primary, cachedAmbientColor("test-split-cover"))
             assertNotEquals(palette.primary, palette.secondary)
             val hsv = FloatArray(3)
             for (c in listOf(palette.primary, palette.secondary)) {
@@ -238,5 +237,23 @@ class VisualHelpersTest {
         AndroidColor.colorToHSV(lightContainer.toArgb(), lcHsv)
         assertTrue("Dark container must stay dark (${dcHsv[2]})", dcHsv[2] <= 0.32f)
         assertTrue("Light container must stay soft (${lcHsv[2]})", lcHsv[2] >= 0.92f)
+    }
+
+    @Test
+    fun chunkLongTextHandlesEmptyShortParagraphsAndLongSingleLines() {
+        assertEquals(emptyList<String>(), chunkLongText(""))
+        assertEquals(listOf("short text"), chunkLongText("short text", maxChunkChars = 100))
+
+        val paragraphs = (1..20).joinToString("\n") { idx -> "Paragraph $idx: " + "a".repeat(30) }
+        val chunks = chunkLongText(paragraphs, maxChunkChars = 120)
+        assertTrue(chunks.size > 1)
+        assertTrue(chunks.all { it.length <= 120 })
+        assertEquals(paragraphs, chunks.joinToString("\n"))
+
+        val giantLine = "x".repeat(500)
+        val splitGiant = chunkLongText(giantLine, maxChunkChars = 120)
+        assertEquals(5, splitGiant.size)
+        assertTrue(splitGiant.all { it.length <= 120 })
+        assertEquals(giantLine, splitGiant.joinToString(""))
     }
 }

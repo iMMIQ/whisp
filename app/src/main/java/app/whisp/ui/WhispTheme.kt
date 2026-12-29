@@ -13,10 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -31,7 +29,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.whisp.data.ThemeMode
 
-// Core brand palette (dark nocturnal defaults kept public for compatibility)
+// Default dark palette tokens
 val Ink = Color(0xFF17101F)
 val Surface = Color(0xFF24192D)
 val SurfaceLow = Color(0xFF1D1426)
@@ -58,7 +56,7 @@ private val AmoledSurface = Color(0xFF140F1B)
 private val AmoledSurfaceHigh = Color(0xFF1C1525)
 private val AmoledRaised = Color(0xFF261D31)
 
-// Refined daylight porcelain / rose-plum palette
+// Light palette tokens
 private val LightBg = Color(0xFFFAF6F9)
 private val LightSurfaceLow = Color(0xFFF3ECF2)
 private val LightSurface = Color(0xFFFFFFFF)
@@ -93,7 +91,6 @@ data class WhispExtendedColors(
     val scrim: Color,
     val glassFill: Color,
     val glassBorder: Color,
-    val glassHighlight: Color,
     val isDark: Boolean,
 )
 
@@ -116,9 +113,8 @@ private fun darkExtendedColors(
         warm = AmberWarm,
         warmContainer = AmberContainer,
         scrim = ScrimDark,
-        glassFill = (if (amoled) AmoledSurfaceHigh else SurfaceHigh).copy(alpha = 0.78f),
-        glassBorder = Cream.copy(alpha = 0.13f),
-        glassHighlight = Cream.copy(alpha = 0.08f),
+        glassFill = (if (amoled) AmoledSurfaceHigh else SurfaceHigh).copy(alpha = 0.94f),
+        glassBorder = Cream.copy(alpha = 0.10f),
         isDark = true,
     )
 
@@ -140,9 +136,8 @@ private fun lightExtendedColors(
         warm = LightAmber,
         warmContainer = LightAmberContainer,
         scrim = Color(0xFF191020),
-        glassFill = LightSurface.copy(alpha = 0.84f),
-        glassBorder = LightTextPrimary.copy(alpha = 0.10f),
-        glassHighlight = Color.White.copy(alpha = 0.65f),
+        glassFill = LightSurface.copy(alpha = 0.96f),
+        glassBorder = LightTextPrimary.copy(alpha = 0.09f),
         isDark = false,
     )
 
@@ -364,8 +359,7 @@ internal fun WhispArtworkAccentOverride(
                 baseScheme.primaryContainer
             }
         }
-    // Apply artwork accent discretely without per-frame ColorScheme animation so changing covers
-    // recomposes PlayerPage at most once instead of 30-50 full-tree frames over 420ms.
+    // Apply accent discretely to avoid animating ColorScheme across the entire PlayerPage tree.
     val onAccent =
         remember(targetPrimary) { if (targetPrimary.luminance() > 0.45f) Ink else Color.White }
     val overriddenScheme =
@@ -395,27 +389,17 @@ internal fun WhispArtworkAccentOverride(
     }
 }
 
-/** Layered translucent specular glass container for floating bars, HUDs, and overlays. */
 @Composable
 internal fun Modifier.whispGlassSurface(
     shape: Shape,
     tint: Color? = null,
     borderColor: Color? = null,
-    borderWidth: Dp = 0.75.dp,
+    borderWidth: Dp = 0.5.dp,
 ): Modifier {
     val ext = whispColors
-    val fillBase = tint ?: ext.glassFill
-    val topGlow = ext.glassHighlight
-    val rimColor = borderColor ?: ext.glassBorder
-    val brush =
-        remember(fillBase, topGlow) {
-            Brush.verticalGradient(
-                0f to lerp(fillBase, topGlow, 0.24f),
-                0.35f to fillBase,
-                1f to fillBase.copy(alpha = (fillBase.alpha + 0.08f).coerceAtMost(0.96f)),
-            )
-        }
-    return this.clip(shape).background(brush).border(borderWidth, rimColor, shape)
+    val fill = tint ?: ext.glassFill
+    val rim = borderColor ?: ext.glassBorder
+    return this.clip(shape).background(fill).border(borderWidth, rim, shape)
 }
 
 private fun android.content.Context.findActivity(): Activity? {

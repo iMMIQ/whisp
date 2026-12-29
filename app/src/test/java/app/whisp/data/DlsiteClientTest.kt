@@ -127,4 +127,21 @@ class DlsiteClientTest {
             assertTrue(job.isCancelled)
         }
     }
+
+    @Test
+    fun blocksDisallowedOffOriginRedirect() = runBlocking {
+        withMockServer { server ->
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(302)
+                    .setHeader("Location", "http://evil.example/payload")
+                    .build(),
+            )
+            val client = DlsiteClient(OkHttpClient(), server.url("/"))
+            try {
+                client.fetchBytes(server.url("/cover.jpg").toString())
+                fail("Expected DlsiteClient to block off-origin redirect")
+            } catch (_: IOException) {}
+        }
+    }
 }

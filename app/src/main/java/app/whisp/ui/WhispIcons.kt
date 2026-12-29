@@ -38,10 +38,7 @@ private fun outlined(vararg paths: String) = icon("Outlined", *paths)
 private fun mirrored(vararg paths: String) =
     icon("AutoMirrored.Outlined", *paths, autoMirror = true)
 
-/**
- * Locally bundled Material Symbols Rounded icons replacing material-icons-extended for a soft,
- * cohesive nocturnal visual language with minimal APK footprint.
- */
+/** Bundled subset of Material Symbols Rounded vector paths. */
 object WhispIcons {
     object Filled {
         val Favorite by

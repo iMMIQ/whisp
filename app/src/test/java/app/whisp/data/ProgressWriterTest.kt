@@ -3,6 +3,8 @@ package app.whisp.data
 
 import java.io.IOException
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -89,5 +91,49 @@ class ProgressWriterTest {
         writer.saveImmediate(ProgressEntity("a", "a1", 777, 1))
         val entity = withTimeout(1000) { written.await() }
         assertEquals(777L, entity.positionMs)
+    }
+
+    @Test
+    fun allowsSamePositionRetryAfterMaxConsecutiveFailures() =
+        runTest(StandardTestDispatcher()) {
+            var remainingFailures = 5
+            var written: ProgressEntity? = null
+            val writer =
+                ProgressWriter(
+                    scope = backgroundScope,
+                    write = { entity ->
+                        if (remainingFailures > 0) {
+                            remainingFailures--
+                            throw IOException("transient db lock")
+                        }
+                        written = entity
+                    },
+                )
+            val progress = ProgressEntity("w1", "t1", 42_000L, 100L)
+            writer.save(progress)
+            repeat(5) { assertTrue(runCatching { writer.flush() }.isFailure) }
+            assertNull(written)
+            writer.saveImmediate(progress)
+            writer.flush()
+            assertEquals(progress, written)
+        }
+
+    @Test
+    fun saveImmediateInterruptsPendingDebounce() = runBlocking {
+        val written = CompletableDeferred<ProgressEntity>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val writer = ProgressWriter(scope = scope, write = { written.complete(it) })
+            val start = System.nanoTime()
+            writer.save(ProgressEntity("w1", "t1", 1000L, 1L))
+            delay(10)
+            writer.saveImmediate(ProgressEntity("w1", "t1", 2000L, 2L))
+            val result = withTimeout(100) { written.await() }
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+            assertEquals(2000L, result.positionMs)
+            assertTrue("Expected immediate flush (<120ms), took ${elapsedMs}ms", elapsedMs < 120)
+        } finally {
+            scope.cancel()
+        }
     }
 }

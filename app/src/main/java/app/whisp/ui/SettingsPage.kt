@@ -62,7 +62,7 @@ private val SettingsLayoutOptions =
 
 private val SettingsEditionOptions =
     listOf(
-        EditionPreference.COMPACT_MP3 to "MP3 轻享",
+        EditionPreference.COMPACT_MP3 to "MP3 优先",
         EditionPreference.LOSSLESS_FIRST to "无损优先",
         EditionPreference.DEFAULT to "目录顺序",
     )
@@ -322,7 +322,7 @@ internal fun SettingsPage(
                     )
                     WhispToggleRow(
                         label = "深夜纯黑背景",
-                        subtitle = "OLED 纯黑底色并柔化夜间播放按钮亮度",
+                        subtitle = "使用纯黑背景并降低按钮亮度",
                         checked = settings.amoledBlack,
                         tag = "settings-amoled-black",
                         onCheckedChange = { v -> updateSettings { it.copy(amoledBlack = v) } },
@@ -363,7 +363,7 @@ internal fun SettingsPage(
                     if (Build.VERSION.SDK_INT >= 31) {
                         WhispToggleRow(
                             label = "Material You 动态取色",
-                            subtitle = "跟随系统壁纸主题色自动生成全局配色",
+                            subtitle = "跟随系统壁纸配色",
                             checked = settings.dynamicColor,
                             tag = "settings-dynamic-color",
                             onCheckedChange = { v -> updateSettings { it.copy(dynamicColor = v) } },
@@ -371,7 +371,7 @@ internal fun SettingsPage(
                     }
                     WhispToggleRow(
                         label = "播放器封面动态强调色",
-                        subtitle = "播放按钮、波形进度条与高亮自动呼应当前作品封面",
+                        subtitle = "播放器按钮与进度条跟随当前封面配色",
                         checked = settings.artworkDynamicAccent,
                         tag = "settings-artwork-accent",
                         onCheckedChange = { v ->
@@ -399,7 +399,7 @@ internal fun SettingsPage(
                     )
                     WhispToggleRow(
                         label = "触觉反馈",
-                        subtitle = "播放控制、精细拖动与手势越阈时的轻微震动",
+                        subtitle = "操作与拖动进度条时的轻微震动",
                         checked = settings.touchFeedback,
                         tag = "settings-touch-feedback",
                         onCheckedChange = { v -> updateSettings { it.copy(touchFeedback = v) } },
@@ -480,7 +480,7 @@ internal fun SettingsPage(
                     }
                     WhispToggleRow(
                         label = "摇一摇延长助眠定时",
-                        subtitle = "仅在助眠定时期间启用传感器，轻晃手机延长 15 分钟",
+                        subtitle = "定时期间轻晃手机延长 15 分钟",
                         checked = settings.shakeExtendTimer,
                         tag = "settings-shake-timer",
                         onCheckedChange = { v -> updateSettings { it.copy(shakeExtendTimer = v) } },
@@ -498,7 +498,7 @@ internal fun SettingsPage(
                                     color = ext.textPrimary,
                                 )
                                 Text(
-                                    "授予闹钟与提醒权限后，夜间定时停止可保持硬件省电卸载",
+                                    "授予闹钟权限后，熄屏时定时停止更准时且省电",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = ext.textSecondary,
                                 )
@@ -550,8 +550,8 @@ internal fun SettingsPage(
                         updateSettings { it.copy(subtitleSize = size) }
                     }
                     WhispToggleRow(
-                        label = "沉浸左对齐字幕",
-                        subtitle = "类似歌词视图左对齐排版，突出当前朗读语句",
+                        label = "字幕左对齐",
+                        subtitle = "类似歌词视图，左对齐显示当前语句",
                         checked = settings.subtitleAlignLeft,
                         onCheckedChange = { v ->
                             updateSettings { it.copy(subtitleAlignLeft = v) }
@@ -647,7 +647,7 @@ internal fun SettingsPage(
                 ) {
                     WhispToggleRow(
                         label = "仅在 Wi-Fi 下离线下载",
-                        subtitle = "避免无损音声与视频意外消耗移动数据流量",
+                        subtitle = "避免大体积音频与视频消耗移动流量",
                         checked = settings.wifiOnlyDownloads,
                         tag = "settings-wifi-only-downloads",
                         onCheckedChange = { v ->

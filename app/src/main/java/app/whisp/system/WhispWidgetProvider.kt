@@ -33,8 +33,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Modern nocturnal home screen widget with cover art thumbnail, progress bar, one-tap bedside
- * resume, and sleep-timer control. Honors [Settings.hideArtwork] and [Settings.appLockEnabled].
+ * Home screen playback widget with cover thumbnail, progress bar, resume toggle, and quick sleep
+ * timer. Respects [Settings.hideArtwork] and [Settings.appLockEnabled].
  */
 class WhispWidgetProvider : AppWidgetProvider() {
     companion object {

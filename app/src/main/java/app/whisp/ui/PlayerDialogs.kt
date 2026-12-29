@@ -708,7 +708,6 @@ private fun SleepTimerDial(
                 )
             }
 
-            // Inactive background arc
             drawArc(
                 color = trackColor,
                 startAngle = startAngle,
@@ -717,16 +716,6 @@ private fun SleepTimerDial(
                 topLeft = topLeft,
                 size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-            // Active glowing arc
-            drawArc(
-                color = ext.accent.copy(alpha = 0.24f),
-                startAngle = startAngle,
-                sweepAngle = activeSweep,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx + 6.dp.toPx(), cap = StrokeCap.Round),
             )
             drawArc(
                 color = ext.accent,
@@ -774,7 +763,7 @@ private fun SleepTimerDial(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "分钟后柔和淡出",
+                    "分钟后停止",
                     style = MaterialTheme.typography.labelSmall,
                     color = ext.textSecondary,
                 )
@@ -870,7 +859,6 @@ internal fun SleepTimerDialog(
                 }
             }
 
-            // Interactive nocturnal circular dial
             SleepTimerDial(
                 minutes = dialMinutes,
                 activeRemainingMs = remainingMsNow,
@@ -1111,7 +1099,7 @@ internal fun SleepTimerDialog(
                         onToggleShakeExtend?.let { toggleShake ->
                             WhispToggleRow(
                                 label = "摇一摇延长 15 分钟",
-                                subtitle = "仅定时期间开启低功耗检测，黑暗中轻晃延长",
+                                subtitle = "定时期间轻晃手机延长 15 分钟",
                                 checked = shakeExtendTimer,
                                 onCheckedChange = toggleShake,
                             )
@@ -1119,7 +1107,7 @@ internal fun SleepTimerDialog(
                         onToggleBedsideDim?.let { toggleDim ->
                             WhispToggleRow(
                                 label = "床头微光模式",
-                                subtitle = "压低屏幕亮度并覆盖暖色低蓝光滤镜",
+                                subtitle = "降低屏幕亮度并叠加暖色遮罩",
                                 checked = bedsideDimMode,
                                 onCheckedChange = toggleDim,
                             )

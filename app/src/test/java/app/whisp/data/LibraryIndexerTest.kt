@@ -176,4 +176,89 @@ class LibraryIndexerTest {
         assertEquals(indexed.attachments.single().id, indexed.tracks.single().subtitleId)
         assertEquals("INTRO", indexed.attachments.single().title)
     }
+
+    @Test
+    fun extraFolderIsMarkedBonus() {
+        val entries =
+            listOf(
+                FileEntry("RJ012345 Work/Main/01.mp3", "content://1", false, 100L),
+                FileEntry("RJ012345 Work/Extra/02.mp3", "content://2", false, 100L),
+            )
+        val indexed = LibraryIndexer.index(entries, "s1")
+        val mainTrack = indexed.tracks.first { it.fileName == "01.mp3" }
+        val extraTrack = indexed.tracks.first { it.fileName == "02.mp3" }
+        assertFalse(mainTrack.bonus)
+        assertTrue(extraTrack.bonus)
+    }
+
+    @Test
+    fun recognizesVjCodesPicksAutoBilingualSubtitlesAndHonorsEditionPreference() {
+        val indexed =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("VJ012345 商业音声/WAV/01_开场.wav", "content://1", false, 500_000),
+                    FileEntry("VJ012345 商业音声/MP3/01_开场.mp3", "content://2", false, 50_000),
+                    FileEntry("VJ012345 商业音声/字幕/01_开场.zh.ass", "content://3", false, 1_000),
+                    FileEntry("VJ012345 商业音声/字幕/01_开场.ja.vtt", "content://4", false, 1_000),
+                ),
+                "nas",
+            )
+        assertEquals(1, indexed.works.size)
+        assertEquals("VJ012345", indexed.works.single().rj)
+        assertEquals(2, indexed.attachments.count { it.kind == "subtitle" })
+
+        val mp3Track = indexed.tracks.first { it.fileName.endsWith(".mp3") }
+        val (primary, secondary) =
+            LibraryIndexer.pickAutoSubtitles(
+                track = mp3Track,
+                attachments = indexed.attachments,
+                primaryLang = SubtitleLang.ZH,
+                secondaryLang = SubtitleLang.JA,
+            )
+        assertNotNull(primary)
+        assertNotNull(secondary)
+        assertNotEquals(primary, secondary)
+        assertTrue(indexed.attachments.first { it.id == primary }.fileName.endsWith(".zh.ass"))
+        assertTrue(indexed.attachments.first { it.id == secondary }.fileName.endsWith(".ja.vtt"))
+
+        val mp3First = TrackSections.groups(indexed.tracks, EditionPreference.COMPACT_MP3)
+        assertEquals("MP3", mp3First.first().title)
+        val losslessFirst = TrackSections.groups(indexed.tracks, EditionPreference.LOSSLESS_FIRST)
+        assertEquals("WAV", losslessFirst.first().title)
+    }
+
+    @Test
+    fun matchesLanguageSuffixedSubtitlesAndListsCandidates() {
+        val indexed =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("RJ00000010 Demo/01_耳かき.wav", "content://1", false, 100),
+                    FileEntry("RJ00000010 Demo/01_耳かき.zh.vtt", "content://2", false, 50),
+                    FileEntry("RJ00000010 Demo/01_耳かき.ja.srt", "content://3", false, 50),
+                    FileEntry("RJ00000010 Demo/02_结束.wav", "content://4", false, 100),
+                ),
+                "local",
+            )
+        val track1 = indexed.tracks.first { it.order == 1 }
+        assertNotNull("Language-suffixed subtitle should match track", track1.subtitleId)
+        val candidates = LibraryIndexer.subtitleCandidates(track1, indexed.attachments)
+        assertEquals(2, candidates.size)
+        assertEquals(track1.subtitleId, candidates.first().id)
+    }
+
+    @Test
+    fun prioritizesSameDirectoryScriptAtRootLevel() {
+        val indexed =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("01_intro.mp3", "content://root/01_intro.mp3", false),
+                    FileEntry("01_intro.txt", "content://root/01_intro.txt", false),
+                    FileEntry("sub/01_intro.txt", "content://root/sub/01_intro.txt", false),
+                ),
+                sourceId = "s1",
+            )
+        val track = indexed.tracks.single()
+        val matchedScript = indexed.attachments.first { it.id == track.scriptId }
+        assertEquals("01_intro.txt", matchedScript.relativePath)
+    }
 }

@@ -17,7 +17,7 @@ data class AsmrCatalogState(
     val appendError: String? = null,
 )
 
-/** Lightweight stateful pagination replacing Paging 3 + AsmrPagingSource. */
+/** Stateful page controller for ASMR.ONE catalog, review, and playlist feeds. */
 class AsmrCatalogController(
     private val scope: CoroutineScope,
     private val fetchPage: suspend (AsmrQuery, Int) -> AsmrPage,

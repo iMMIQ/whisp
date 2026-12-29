@@ -287,7 +287,7 @@ int main() {
 
     assert(JNI_OnLoad(&vm, nullptr) == JNI_VERSION_1_6);
 
-    // 1. Auth error maps to Chinese credential hint.
+    // Auth error maps to credential hint.
     g_smb.connect_status = -EACCES;
     g_smb.error_msg = "STATUS_LOGON_FAILURE";
     assert(Java_app_whisp_data_SmbNative_connect(&env, nullptr, make_bytes("nas.example:445"),
@@ -298,8 +298,7 @@ int main() {
     assert(g_smb.seal_value == 1);
     assert(!g_smb.password_is_set);
 
-    // 1b. SMB3 encryption rejection on SMB2-only server reports encryption hint rather than access
-    // denied.
+    // SMB3 encryption rejection on SMB2-only server reports encryption hint.
     g_jni.reset();
     g_smb.connect_status = -EACCES;
     g_smb.error_msg = "Encryption required but the server negotiated dialect 0x0210, which has no "
@@ -310,7 +309,7 @@ int main() {
     assert(g_jni.has_exception);
     assert(g_jni.exception_message.find("加密") != std::string::npos);
 
-    // 2. Successful connect, directory listing skipping symlinks/dots, open, array & direct read.
+    // Connect, directory listing skipping symlinks/dots, open, array & direct read.
     g_jni.reset();
     g_smb.connect_status = 0;
     g_smb.error_msg.clear();
@@ -350,7 +349,7 @@ int main() {
 
     Java_app_whisp_data_SmbNative_closeFile(&env, nullptr, ptr, fh);
 
-    // 3. open_file timeout reports timeout rather than misleading "not found" error.
+    // open_file timeout reports timeout error.
     g_jni.reset();
     g_smb.open_fail = true;
     g_smb.error_msg = "Timed out waiting for response";

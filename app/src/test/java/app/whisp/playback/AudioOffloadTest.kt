@@ -54,5 +54,7 @@ class AudioOffloadTest {
             AudioOffload.preferences(enabled = true, speedChangeRequired = true)
                 .isSpeedChangeSupportRequired,
         )
+        assertTrue(AudioOffload.needsPreciseDeadline(-1, -1, 0, dspEffectsActive = true))
+        assertFalse(AudioOffload.needsPreciseDeadline(-1, -1, 0, dspEffectsActive = false))
     }
 }

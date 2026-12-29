@@ -357,7 +357,6 @@ internal fun PlayerSheetsHost(
             currentSpeed = state.speed,
             trackOffsetMs = trackOffsetMs,
             workVolumeDb = detail.work.volumeOffsetDb,
-            playback = playback,
             onWorkVolumeDbChange = { nextDb ->
                 scope.launch { graph.library.updateWorkVolumeOffset(detail.work.id, nextDb) }
             },

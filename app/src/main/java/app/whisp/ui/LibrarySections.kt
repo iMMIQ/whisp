@@ -45,17 +45,17 @@ private val libraryLayoutOptions =
         LibraryLayoutOption(
             LibraryLayout.GRID,
             "标准网格",
-            "双列封面卡片，适合浏览封面与视觉挑选",
+            "双列大封面卡片",
         ),
         LibraryLayoutOption(
             LibraryLayout.COMPACT_GRID,
             "紧凑网格",
-            "更多列数与小尺寸封面，同屏展示更多作品",
+            "多列小封面，同屏显示更多",
         ),
         LibraryLayoutOption(
             LibraryLayout.LIST,
             "紧凑列表",
-            "横排小缩略图，无封面作品更省垂直空间",
+            "单列横排，节省空间",
         ),
     )
 
@@ -238,7 +238,7 @@ internal fun PlaylistTabContent(
             WhispEmptyState(
                 icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
                 title = "暂无自定义歌单",
-                subtitle = "将不同作品的助眠音轨或循环片段编排在一起连续播放",
+                subtitle = "把不同作品的曲目或片段加入同一歌单播放",
             ) {
                 FilledTonalButton(onClick = onCreate) {
                     Icon(WhispIcons.Outlined.Add, null)
@@ -468,7 +468,6 @@ internal fun WorkQuickActionsSheet(
         WhispSheetRow(
             icon = WhispIcons.Filled.PlayArrow,
             title = "立即播放",
-            subtitle = "继续或从首曲开始收听",
             tint = ext.accent,
         ) {
             dismiss()
@@ -487,8 +486,7 @@ internal fun WorkQuickActionsSheet(
         if (!work.offlineAttachments) {
             WhispSheetRow(
                 icon = WhispIcons.Outlined.Download,
-                title = "离线下载整部作品",
-                subtitle = "保存到本机随时无网收听",
+                title = "离线下载",
                 tint = ext.positive,
             ) {
                 dismiss()
@@ -499,7 +497,6 @@ internal fun WorkQuickActionsSheet(
             WhispSheetRow(
                 icon = WhispIcons.Outlined.Checklist,
                 title = "批量选择",
-                subtitle = "勾选多部作品批量收藏、下载或加入歌单",
                 tint = ext.secondaryAccent,
             ) {
                 dismiss()
@@ -508,8 +505,7 @@ internal fun WorkQuickActionsSheet(
         }
         WhispSheetRow(
             icon = WhispIcons.Outlined.Info,
-            title = "查看作品详情",
-            subtitle = "曲目列表、简介、台本与特典",
+            title = "作品详情",
             tint = ext.secondaryAccent,
         ) {
             dismiss()

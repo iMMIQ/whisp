@@ -566,4 +566,63 @@ class AsmrOneClientTest {
             assertEquals(2, server.requestCount)
         }
     }
+
+    @Test
+    fun sendsBearerTokenToCustomKikoeruServer() = runBlocking {
+        withMockServer { server ->
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body("""{"works":[],"pagination":{"totalCount":0}}""")
+                    .build(),
+            )
+            val client =
+                AsmrOneClient(
+                    baseHttp = okhttp3.OkHttpClient(),
+                    root = server.url("/"),
+                    bearerToken = "kikoeru-secret-token",
+                )
+            val page = client.catalog(page = 1)
+            assertTrue(page.works.isEmpty())
+            val recorded = server.takeRequest()
+            assertEquals("Bearer kikoeru-secret-token", recorded.headers["Authorization"])
+        }
+    }
+
+    @Test
+    fun refusesCrossOriginRedirectsOnAuthApiAndMedia() = runBlocking {
+        withMockServer { server ->
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(307)
+                    .addHeader("Location", "https://attacker.example/steal")
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(307)
+                    .addHeader("Location", "https://attacker.example/steal")
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(302)
+                    .addHeader("Location", "http://evil.example/payload")
+                    .build(),
+            )
+            val client = AsmrOneClient(okhttp3.OkHttpClient(), server.url("/"), "secret-token")
+            try {
+                client.login("user", "secret")
+                fail("Login must refuse HTTP 307 redirects")
+            } catch (_: IOException) {}
+            try {
+                client.verifySession()
+                fail("GET API decode() must refuse HTTP 307 redirects")
+            } catch (_: IOException) {}
+            try {
+                client.bytes(server.url("/media.mp3").toString(), 1024)
+                fail("Expected AsmrOneClient to block cleartext off-origin redirect")
+            } catch (_: IOException) {}
+        }
+    }
 }

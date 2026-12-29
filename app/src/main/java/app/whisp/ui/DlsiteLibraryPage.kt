@@ -224,7 +224,6 @@ internal fun DlsiteLibraryPage(
             WhispSheetRow(
                 icon = WhispIcons.Outlined.Refresh,
                 title = "同步",
-                subtitle = "重新拉取已购音声与最新封面",
             ) {
                 dismiss()
                 graph.sync.scheduleScan(sourceId)
@@ -232,7 +231,6 @@ internal fun DlsiteLibraryPage(
             WhispSheetRow(
                 icon = WhispIcons.Outlined.SwapVert,
                 title = if (sortByTitle) "按购买时间" else "按作品名",
-                subtitle = "切换已购作品排序方式",
             ) {
                 dismiss()
                 sortByTitle = !sortByTitle
@@ -240,7 +238,6 @@ internal fun DlsiteLibraryPage(
             WhispSheetRow(
                 icon = WhispIcons.AutoMirrored.Outlined.Login,
                 title = "重新登录",
-                subtitle = "刷新 viviON ID 会话凭证",
             ) {
                 dismiss()
                 launchLogin()
@@ -248,7 +245,6 @@ internal fun DlsiteLibraryPage(
             WhispSheetRow(
                 icon = WhispIcons.Outlined.Description,
                 title = "导出诊断",
-                subtitle = "分享脱敏后的同步诊断日志",
             ) {
                 dismiss()
                 scope.launch {
@@ -266,7 +262,7 @@ internal fun DlsiteLibraryPage(
             WhispSheetRow(
                 icon = WhispIcons.Outlined.DeleteOutline,
                 title = "退出账号",
-                subtitle = "退出并清理已购索引（已离线文件会保留）",
+                subtitle = "清理已购索引，已离线文件会保留",
                 tint = MaterialTheme.colorScheme.error,
             ) {
                 dismiss()

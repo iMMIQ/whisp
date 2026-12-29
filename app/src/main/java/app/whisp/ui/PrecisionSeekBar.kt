@@ -171,7 +171,6 @@ internal fun PrecisionSeekBar(
         )
     var lastFineRange by remember(duration) { mutableStateOf<LongRange?>(null) }
 
-    // Material 3 Expressive squiggly active track while actively playing (0 frames when paused).
     val squiggleActive = playing && !isDragging && !fine && !reduced && enabled && duration > 0L
     val squiggleAmpDpState =
         animateFloatAsState(
@@ -183,9 +182,7 @@ internal fun PrecisionSeekBar(
     var wavePhase by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(squiggleActive, lowPowerMotion, lifecycleOwner) {
         if (!squiggleActive) return@LaunchedEffect
-        // Cap wave cadence at ~30 FPS (~16 FPS in bedside dim mode) instead of unbounded 120Hz
-        // withFrameNanos so LTPO/ARR panels can step down refresh rate while keeping 0.6Hz wave
-        // velocity smooth and identical across refresh rates.
+        // Cap wave updates to ~30 fps (~16 fps in dim mode) to avoid forcing 120 Hz refresh.
         val stepDelayMs = if (lowPowerMotion) 60L else 33L
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastElapsedMs = SystemClock.elapsedRealtime()
@@ -438,7 +435,6 @@ internal fun PrecisionSeekBar(
             val trackStroke = trackStrokeDpState.value.dp.toPx()
             val tint = if (enabled) ext.accent else ext.textSecondary.copy(alpha = .35f)
 
-            // Base inactive track
             drawLine(
                 trackBg,
                 Offset(pad, y),
@@ -447,9 +443,7 @@ internal fun PrecisionSeekBar(
                 StrokeCap.Round,
             )
 
-            // Fine-mode 5-second scale ticks with smooth alpha fade. Use the captured fine window
-            // during the 180ms fade-out so releasing on multi-hour tracks never iterates full
-            // duration with thousands of drawLine calls.
+            // Use the captured fine window during fade-out so releasing on long tracks stays O(1).
             val fineAlpha = fineTicksAlphaState.value
             val tickRange = if (fine) drag?.let { it.rangeStart..it.rangeEnd } else lastFineRange
             if (fineAlpha > 0.01f && tickRange != null) {
@@ -481,7 +475,6 @@ internal fun PrecisionSeekBar(
                 }
             }
 
-            // Buffered range (only in normal non-fine scale)
             val buffered = bufferedProvider()
             if (!fine && buffered > 0L && duration > 0L) {
                 drawLine(
@@ -493,7 +486,6 @@ internal fun PrecisionSeekBar(
                 )
             }
 
-            // Bookmark markers on the track
             if (bookmarkPositions.isNotEmpty() && duration > 0L) {
                 val markerHalfH = 5.dp.toPx()
                 val markerStroke = 1.8.dp.toPx()
@@ -512,7 +504,6 @@ internal fun PrecisionSeekBar(
                 }
             }
 
-            // A-B loop range and markers
             if (loopStart >= 0) {
                 if (loopEnd > loopStart && loopEnd >= start && loopStart <= end) {
                     drawLine(
@@ -545,7 +536,6 @@ internal fun PrecisionSeekBar(
                 }
             }
 
-            // Played progress (expressive squiggle while playing, crisp line when paused/scrubbing)
             val value = preview ?: positionProvider()
             val thumbX = x(value)
             val ampPx = squiggleAmpDpState.value.dp.toPx()

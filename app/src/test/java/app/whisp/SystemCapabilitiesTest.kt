@@ -4,15 +4,19 @@ package app.whisp
 import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.net.Uri
+import android.os.Bundle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.scheduler.Requirements
 import app.whisp.data.*
 import app.whisp.system.*
+import app.whisp.ui.WindowExperiencePolicy
 import java.net.InetAddress
+import java.util.Locale
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class SystemCapabilitiesTest {
@@ -247,5 +251,139 @@ class SystemCapabilitiesTest {
 
         val decoded = LibraryBackup.decode(json)
         assertEquals(snapshot, decoded)
+    }
+
+    @Test
+    fun bluetoothScoDoesNotDisableSpeakerGuard() {
+        val scoOnly =
+            AudioDeviceMonitor.resolveSnapshot(
+                listOf(AudioDeviceDescriptor(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "SmartWatch")),
+            )
+        assertTrue(scoOnly.isBuiltInSpeakerOnly)
+    }
+
+    @Test
+    fun legacyApiHideRecentsEnforcesFlagSecure() {
+        val legacyPrivacy =
+            WindowExperiencePolicy.resolveActivity(
+                WindowExperiencePolicy.ActivityInput(
+                    sdkInt = 31,
+                    activityResumed = true,
+                    appLockEnabled = false,
+                    appLocked = false,
+                    hideRecents = true,
+                    hideArtwork = false,
+                    hasVideo = false,
+                    videoPlaying = false,
+                    audioOnly = false,
+                    videoOutputActive = false,
+                ),
+            )
+        assertTrue(legacyPrivacy.flagSecure)
+    }
+
+    @Test
+    fun bedsideDimModeReleasesKeepScreenOnAfterSleepTimerAutoStopWhileKeepingDimVeil() {
+        val manualPause =
+            WindowExperiencePolicy.resolvePlayerWindow(
+                WindowExperiencePolicy.PlayerWindowInput(
+                    bedsideDimMode = true,
+                    bedsideSleepStopped = false,
+                    videoActive = false,
+                    videoPlaying = false,
+                ),
+            )
+        assertTrue(manualPause.bedsideDimOverlayVisible)
+        assertEquals(
+            WindowExperiencePolicy.BEDSIDE_DIM_BRIGHTNESS,
+            manualPause.screenBrightness!!,
+            0.001f,
+        )
+        assertTrue("Manual pause in bedside dim keeps screen on", manualPause.keepScreenOn)
+
+        val afterSleepStop =
+            WindowExperiencePolicy.resolvePlayerWindow(
+                WindowExperiencePolicy.PlayerWindowInput(
+                    bedsideDimMode = true,
+                    bedsideSleepStopped = true,
+                    videoActive = false,
+                    videoPlaying = false,
+                ),
+            )
+        assertTrue(afterSleepStop.bedsideDimOverlayVisible)
+        assertEquals(
+            WindowExperiencePolicy.BEDSIDE_DIM_BRIGHTNESS,
+            afterSleepStop.screenBrightness!!,
+            0.001f,
+        )
+        assertFalse(
+            "Sleep timer expiry must release keepScreenOn so display sleeps",
+            afterSleepStop.keepScreenOn,
+        )
+    }
+
+    @Test
+    fun widgetInfoDisablesPeriodicBackgroundWakeups() {
+        val context = RuntimeEnvironment.getApplication()
+        val parser = context.resources.getXml(R.xml.whisp_widget_info)
+        var updatePeriodMillis: Int? = null
+        while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                for (i in 0 until parser.attributeCount) {
+                    if (parser.getAttributeName(i) == "updatePeriodMillis") {
+                        updatePeriodMillis = parser.getAttributeIntValue(i, -1)
+                    }
+                }
+            }
+            parser.next()
+        }
+        assertEquals(0, updatePeriodMillis)
+    }
+
+    @Test
+    fun externalLaunchActionBundleRoundTripsAllVariants() {
+        val cases =
+            listOf(
+                ExternalLaunchAction.OpenPlayer,
+                ExternalLaunchAction.OpenStorage,
+                ExternalLaunchAction.StartSleepTimer(45),
+                ExternalLaunchAction.OpenWorkCode("RJ01234567", 1234567L),
+                ExternalLaunchAction.SearchQuery("whisper"),
+                ExternalLaunchAction.PlayExternalMedia(
+                    Uri.parse("content://example/track.mp3"),
+                    "audio/mpeg",
+                ),
+            )
+        for (action in cases) {
+            val bundle = Bundle()
+            ExternalIntentParser.saveToBundle(action, bundle, "pending")
+            val restored = ExternalIntentParser.restoreFromBundle(bundle, "pending")
+            assertEquals(action, restored)
+        }
+    }
+
+    @Test
+    fun externalIntentParserHandlesUnderscoreDelimitedAndLocalizedUrls() {
+        val underscoreIntent =
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "2025_RJ01234567_MP3")
+            }
+        assertEquals(
+            ExternalLaunchAction.OpenWorkCode("RJ01234567", 1234567L),
+            ExternalIntentParser.parse(underscoreIntent),
+        )
+
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            val action =
+                ExternalIntentParser.parseTextPayload("https://asmr.one/work/123456/")
+                    as ExternalLaunchAction.OpenWorkCode
+            assertEquals("RJ123456", action.code)
+            assertEquals(123456L, action.asmrId)
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
     }
 }

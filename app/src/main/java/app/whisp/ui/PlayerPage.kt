@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -20,13 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -38,22 +33,14 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -289,23 +276,6 @@ internal fun PlayerPage(
                 label = "player-ambient-secondary",
             )
 
-        // Subtle organic mesh drift ONLY while resumed & playing (~25fps, zero background wakeups).
-        // Keep the warm glow static in bedside dim mode (1% brightness) to save OLED + GPU power.
-        val lifecycleOwner = LocalLifecycleOwner.current
-        var meshPhase by remember { mutableFloatStateOf(0f) }
-        val driftActive = state.playing && !reduced && !amoled && !settings.bedsideDimMode
-        LaunchedEffect(driftActive, lifecycleOwner) {
-            if (!driftActive) return@LaunchedEffect
-            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                val twoPi = (2.0 * PI).toFloat()
-                val step = 0.04f * 0.24f
-                while (isActive) {
-                    delay(40L)
-                    meshPhase = (meshPhase + step) % twoPi
-                }
-            }
-        }
-
         val video =
             if (state.trackId == track.id && state.tracksKnown) state.hasVideo else track.isVideo
         val showVideo = video && !audioOnly && (shownTrack != null || opening != null)
@@ -470,92 +440,29 @@ internal fun PlayerPage(
                         }
                     },
             ) {
-                // Soft blurred artwork wash behind the fluid mesh on Android 12+ (non-AMOLED).
-                // Downsample to 128px before blurring so texture RAM & GPU ALU stay minimal.
-                if (Build.VERSION.SDK_INT >= 31 && !amoled && !showVideo && coverImage != null) {
-                    Artwork(
-                        image = coverImage,
-                        description = null,
-                        decodeSizePx = 128,
-                        modifier =
-                            Modifier.matchParentSize()
-                                .alpha(if (ext.isDark) 0.14f else 0.08f)
-                                .blur(20.dp),
-                    )
-                }
-                // 3-blob breathing radial ambient mesh backdrop: shaders cached at origin, only
-                // translated per tick for zero per-frame Shader/List allocation.
                 Box(
                     Modifier.matchParentSize().drawWithCache {
-                        val maxDim = maxOf(size.width, size.height)
-                        val pRadius = maxDim * 0.74f
-                        val sRadius = maxDim * 0.66f
-                        val aRadius = maxDim * 0.56f
                         val pColor = ambientPrimaryState.value
                         val sColor = ambientSecondaryState.value
-                        val aColor = ext.accent
                         val pAlpha =
                             when {
-                                amoled -> 0.12f
-                                ext.isDark -> 0.42f
-                                else -> 0.22f
+                                amoled -> 0.10f
+                                ext.isDark -> 0.34f
+                                else -> 0.16f
                             }
                         val sAlpha =
                             when {
-                                amoled -> 0.06f
-                                ext.isDark -> 0.30f
-                                else -> 0.15f
+                                amoled -> 0.04f
+                                ext.isDark -> 0.18f
+                                else -> 0.08f
                             }
-                        val aAlpha =
-                            when {
-                                amoled -> 0.0f
-                                ext.isDark -> 0.14f
-                                else -> 0.10f
-                            }
-                        val pBrush =
-                            Brush.radialGradient(
-                                colors = listOf(pColor.copy(alpha = pAlpha), Color.Transparent),
-                                center = Offset.Zero,
-                                radius = pRadius,
+                        val wash =
+                            Brush.verticalGradient(
+                                0.0f to pColor.copy(alpha = pAlpha),
+                                0.52f to sColor.copy(alpha = sAlpha),
+                                1.0f to Color.Transparent,
                             )
-                        val sBrush =
-                            Brush.radialGradient(
-                                colors = listOf(sColor.copy(alpha = sAlpha), Color.Transparent),
-                                center = Offset.Zero,
-                                radius = sRadius,
-                            )
-                        val aBrush =
-                            if (aAlpha > 0f) {
-                                Brush.radialGradient(
-                                    colors = listOf(aColor.copy(alpha = aAlpha), Color.Transparent),
-                                    center = Offset.Zero,
-                                    radius = aRadius,
-                                )
-                            } else null
-                        onDrawBehind {
-                            val phase = meshPhase
-                            val px = size.width * (0.34f + 0.08f * cos(phase))
-                            val py = size.height * (0.16f + 0.05f * sin(phase))
-                            val sx = size.width * (0.76f - 0.07f * sin(phase * 0.8f))
-                            val sy = size.height * (0.62f + 0.06f * cos(phase * 0.8f))
-                            translate(px, py) {
-                                drawCircle(brush = pBrush, radius = pRadius, center = Offset.Zero)
-                            }
-                            translate(sx, sy) {
-                                drawCircle(brush = sBrush, radius = sRadius, center = Offset.Zero)
-                            }
-                            if (aBrush != null) {
-                                val ax = size.width * (0.24f + 0.06f * sin(phase * 1.2f))
-                                val ay = size.height * (0.82f - 0.04f * cos(phase * 1.2f))
-                                translate(ax, ay) {
-                                    drawCircle(
-                                        brush = aBrush,
-                                        radius = aRadius,
-                                        center = Offset.Zero,
-                                    )
-                                }
-                            }
-                        }
+                        onDrawBehind { drawRect(brush = wash) }
                     },
                 )
 
@@ -861,8 +768,6 @@ internal fun PlayerPage(
                     )
                 }
                 if (playerWindow.bedsideDimOverlayVisible) {
-                    // Warm low-blue-light nocturnal filter veil over the player in bedside dim
-                    // mode.
                     Box(
                         Modifier.matchParentSize()
                             .background(Color(0xFF140B07).copy(alpha = 0.36f)),

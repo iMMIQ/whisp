@@ -199,7 +199,6 @@ internal class PlaybackQueueLauncher(
             }
         val selectedTrack = ordered[resume.index]
         coordinator.openingTrackId.value = selectedTrack.id
-        // Parallelize service binding and batch URI resolution to slash cold-start latency.
         val (player, prebuiltItems, continuingSame) =
             coroutineScope {
                 val playerDeferred = async { coordinator.ensurePlayer() }

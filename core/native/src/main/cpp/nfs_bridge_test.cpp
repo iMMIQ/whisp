@@ -325,13 +325,13 @@ int main() {
     vm_table.GetEnv = jvm_get_env;
     JavaVM vm{&vm_table};
 
-    // 0. JNI_OnLoad caches NfsNativeEntry class/ctor so entries() skips FindClass lookups.
+    // JNI_OnLoad caches NfsNativeEntry class/ctor for entries().
     assert(JNI_OnLoad(&vm, nullptr) == JNI_VERSION_1_6);
     assert(g_entry_class != nullptr);
     assert(g_entry_ctor != nullptr);
     assert(g_jni.new_global_ref_calls == 1);
 
-    // 1. Embedded NUL in host must fail without issuing a second JNI call under pending exception.
+    // Embedded NUL in host fails without issuing a second JNI call under pending exception.
     g_jni.reset();
     std::string bad_host("nas\0bad", 7);
     auto ptr = Java_app_whisp_data_NfsNative_connect(&env, nullptr, make_bytes(bad_host),
@@ -340,7 +340,7 @@ int main() {
     assert(g_jni.has_exception);
     assert(g_jni.calls_while_exception_pending == 0);
 
-    // 1b. Invalid NFS version maps to protocol config error (not access denied).
+    // Invalid NFS version maps to protocol config error.
     g_jni.reset();
     g_nfs.version_status = -1;
     g_nfs.error_msg = "Unsupported NFS version";
@@ -351,7 +351,7 @@ int main() {
     assert(g_jni.exception_message.find("协议") != std::string::npos);
     g_nfs.version_status = 0;
 
-    // 1c. Generic libnfs -1 error (DNS failure) must not be misclassified as access denied.
+    // Generic libnfs -1 error (DNS failure) maps to connection failure.
     g_jni.reset();
     g_nfs.mount_status = -1;
     g_nfs.error_msg = "Failed to resolve host";
@@ -361,7 +361,7 @@ int main() {
     assert(g_jni.has_exception);
     assert(g_jni.exception_message.find("连接失败") != std::string::npos);
 
-    // 1d. Explicit NFS permission error still reports access denied.
+    // Explicit NFS permission error reports access denied.
     g_jni.reset();
     g_nfs.mount_status = -EPERM;
     g_nfs.error_msg = "mount failed with NFS3ERR_PERM";
@@ -373,7 +373,7 @@ int main() {
     g_nfs.mount_status = 0;
     g_nfs.error_msg.clear();
 
-    // 2. Null pointer in entries/open must bail out before reading path array.
+    // Null context pointer in entries/open bails out before reading path array.
     g_jni.reset();
     assert(Java_app_whisp_data_NfsNative_entries(&env, nullptr, 0, make_bytes("/")) == nullptr);
     assert(g_jni.has_exception);
@@ -384,7 +384,7 @@ int main() {
     assert(g_jni.has_exception);
     assert(g_jni.calls_while_exception_pending == 0);
 
-    // 3. Valid connect, 64-bit timestamps in entries, open, buffered read reuse, and close.
+    // Valid connect, 64-bit timestamps in entries, open, buffered read reuse, and close.
     g_jni.reset();
     ptr = Java_app_whisp_data_NfsNative_connect(&env, nullptr, make_bytes("nas.example"),
                                                 make_bytes("/media"), 4, 65534, 65534, 2049, 0);

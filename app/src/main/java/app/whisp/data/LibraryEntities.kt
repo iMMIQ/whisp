@@ -30,8 +30,8 @@ val TrackEntity.isVideo: Boolean
     get() = MediaFormats.isVideo(fileName)
 
 /**
- * Matches SQLite `substr(relativePath, 1, length(relativePath) - length(fileName))` so indexed
- * `parentDir` comparisons stay 100% consistent with legacy queries.
+ * Directory prefix matching SQLite `substr(relativePath, 1, length(relativePath) -
+ * length(fileName))`.
  */
 fun trackParentDir(relativePath: String, fileName: String): String {
     val len = relativePath.length - fileName.length

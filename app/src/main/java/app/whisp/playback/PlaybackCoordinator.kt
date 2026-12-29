@@ -123,8 +123,6 @@ class PlaybackCoordinator(
     internal var shuffleOrderSetter: ((IntArray) -> Unit)? = null
     private var videoToggle: ((Boolean) -> Unit)? = null
     private var textToggle: ((Boolean) -> Unit)? = null
-    private var dspTelemetryProvider: (() -> AudioDspTelemetry)? = null
-    private var dspTelemetryToggle: ((Boolean) -> Unit)? = null
     private val videoOwners = mutableSetOf<Any>()
     private val subtitleOwners = mutableSetOf<Any>()
 
@@ -224,16 +222,12 @@ class PlaybackCoordinator(
         setTextEnabled: (Boolean) -> Unit = {},
         setShuffleOrder: ((IntArray) -> Unit)? = null,
         onUiInactive: (() -> Unit)? = null,
-        dspTelemetryProvider: (() -> AudioDspTelemetry)? = null,
-        dspTelemetryToggle: ((Boolean) -> Unit)? = null,
     ) {
         activePlayer?.removeListener(playerListener)
         activePlayer = player
         activeLoop = loop
         activeTimer = timer
         onUiInactiveCallback = onUiInactive
-        this.dspTelemetryProvider = dspTelemetryProvider
-        this.dspTelemetryToggle = dspTelemetryToggle
         shuffleOrderSetter =
             setShuffleOrder
                 ?: { indices ->
@@ -265,8 +259,6 @@ class PlaybackCoordinator(
         shuffleOrderSetter = null
         videoToggle = null
         textToggle = null
-        dspTelemetryProvider = null
-        dspTelemetryToggle = null
         playerFlow.value = null
         queueSnapshot.clear()
         activeErrorInfo = null
@@ -298,13 +290,6 @@ class PlaybackCoordinator(
         } else {
             positionMs.value
         }
-    }
-
-    fun currentDspTelemetry(): AudioDspTelemetry =
-        dspTelemetryProvider?.invoke() ?: AudioDspTelemetry()
-
-    fun setDspTelemetryEnabled(enabled: Boolean) {
-        dspTelemetryToggle?.invoke(enabled)
     }
 
     /** Connects to PlaybackService on demand so MediaLibraryService stays started & bound. */

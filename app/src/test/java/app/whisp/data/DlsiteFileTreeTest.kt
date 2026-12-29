@@ -80,4 +80,27 @@ class DlsiteFileTreeTest {
             )
         }
     }
+
+    @Test
+    fun disambiguatesDuplicateFilenamesWithoutCrashing() {
+        val duplicateFixture =
+            """{
+              "tree":[{"type":"folder","name":"本編","children":[
+                {"type":"file","name":"01.wav","hashname":"a1"},
+                {"type":"file","name":"01.wav","hashname":"a2"}
+              ]}],
+              "playfile":{
+                "a1":{"type":"audio","audio":{"optimized":{"name":"audio1.mp3","duration":10.0,"length":1000}}},
+                "a2":{"type":"audio","audio":{"optimized":{"name":"audio2.mp3","duration":12.0,"length":1200}}}
+              }
+            }"""
+        val indexed =
+            DlsiteFileTree.index(
+                DlsiteOwnedWork("RJ00000009", "Duplicate Test"),
+                "acc-1",
+                Json.parseToJsonElement(duplicateFixture).jsonObject,
+            )
+        assertEquals(2, indexed.tracks.size)
+        assertEquals(2, indexed.tracks.map { it.relativePath }.distinct().size)
+    }
 }

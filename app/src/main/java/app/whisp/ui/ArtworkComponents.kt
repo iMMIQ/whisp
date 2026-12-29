@@ -101,7 +101,6 @@ internal fun workProgressFraction(
 
 @Immutable internal data class AmbientPalette(val primary: Color, val secondary: Color)
 
-private val ambientColorCache = LruCache<String, Int>(48)
 private val ambientPaletteCache = LruCache<String, AmbientPalette>(48)
 
 private fun sampleBandColor(bitmap: Bitmap, startY: Int, endY: Int): Color {
@@ -139,7 +138,7 @@ private fun sampleBandColor(bitmap: Bitmap, startY: Int, endY: Int): Color {
     val avgG = (greenSum / weightSum).toInt().coerceIn(0, 255)
     val avgB = (blueSum / weightSum).toInt().coerceIn(0, 255)
     android.graphics.Color.RGBToHSV(avgR, avgG, avgB, hsv)
-    // Strictly clamp saturation and brightness so ambient backdrop remains calm and nocturnal.
+    // Clamp saturation and brightness so artwork backdrops stay readable under text.
     hsv[1] = hsv[1].coerceIn(0.18f, 0.52f)
     hsv[2] = hsv[2].coerceIn(0.18f, 0.34f)
     return Color(android.graphics.Color.HSVToColor(hsv))
@@ -155,8 +154,6 @@ internal fun sampleAmbientPalette(key: String, bitmap: Bitmap): AmbientPalette {
     val primary = sampleBandColor(bitmap, 0, height)
     val upper = sampleBandColor(bitmap, 0, midY)
     val lower = sampleBandColor(bitmap, midY.coerceAtMost(height - 1), height)
-    // Pick the band that contrasts more with primary as secondary glow; if monochrome, subtly
-    // shift hue by 24 deg while preserving nocturnal luminance.
     val secondary =
         if (upper != lower) lower
         else {
@@ -168,24 +165,13 @@ internal fun sampleAmbientPalette(key: String, bitmap: Bitmap): AmbientPalette {
             Color(android.graphics.Color.HSVToColor(hsv))
         }
     val palette = AmbientPalette(primary, secondary)
-    ambientColorCache.put(key, primary.toArgb())
     ambientPaletteCache.put(key, palette)
     return palette
 }
 
-internal fun cachedAmbientPalette(key: String?): AmbientPalette? =
-    key?.let { ambientPaletteCache[it] }
-        ?: key?.let { ambientColorCache[it] }?.let { c -> AmbientPalette(Color(c), PlumContainer) }
-
-internal fun sampleAmbientColor(key: String, bitmap: Bitmap): Color {
-    ambientColorCache[key]?.let {
-        return Color(it)
-    }
-    return sampleAmbientPalette(key, bitmap).primary
+internal fun cachedAmbientPalette(key: String?): AmbientPalette? = key?.let {
+    ambientPaletteCache[it]
 }
-
-internal fun cachedAmbientColor(key: String?): Color? =
-    key?.let { ambientColorCache[it] }?.let { Color(it) }
 
 private fun WhispImage.withEpoch(epoch: Int): WhispImage =
     when (this) {
@@ -206,7 +192,6 @@ internal fun Artwork(
     scale: ContentScale = ContentScale.Crop,
     sharedKey: String? = null,
     decodeSizePx: Int? = null,
-    onAmbientColor: ((Color) -> Unit)? = null,
     onAmbientPalette: ((AmbientPalette) -> Unit)? = null,
     onAspectRatio: ((Float) -> Unit)? = null,
 ) {
@@ -215,20 +200,18 @@ internal fun Artwork(
     val platformContext = LocalPlatformContext.current
     val colors = whispColors
     val requestData = remember(image, epoch) { image?.withEpoch(epoch) }
-    val wantsAmbient = onAmbientColor != null || onAmbientPalette != null
-    val currentOnAmbient by rememberUpdatedState(onAmbientColor)
+    val wantsAmbient = onAmbientPalette != null
     val currentOnPalette by rememberUpdatedState(onAmbientPalette)
     var loaded by remember(requestData) { mutableStateOf(false) }
     var failed by remember(requestData) { mutableStateOf(false) }
 
-    // Keep display ImageRequests on GPU-backed hardware bitmaps; extract 24x24 ambient palette
-    // asynchronously from Coil's disk cache with memoryCachePolicy(DISABLED) (~2.3 KiB transient).
+    // Sample a 24x24 software copy from Coil's disk cache so the display request stays on hardware
+    // bitmaps.
     if (wantsAmbient) {
         LaunchedEffect(requestData, loaded, platformContext) {
             val data = requestData ?: return@LaunchedEffect
             val cacheKey = data.diskKey
             cachedAmbientPalette(cacheKey)?.let { cached ->
-                currentOnAmbient?.invoke(cached.primary)
                 currentOnPalette?.invoke(cached)
                 return@LaunchedEffect
             }
@@ -253,7 +236,6 @@ internal fun Artwork(
                         .getOrNull()
                 }
             if (sampled != null) {
-                currentOnAmbient?.invoke(sampled.primary)
                 currentOnPalette?.invoke(sampled)
             }
         }

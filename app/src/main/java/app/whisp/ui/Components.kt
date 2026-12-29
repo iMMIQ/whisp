@@ -89,10 +89,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/**
- * Subtle tactile press scale micro-interaction backed by [ModifierNodeElement] so cards/rows never
- * allocate legacy `Modifier.composed` subcompositions during fast scrolling.
- */
+/** Tactile press-scale modifier implemented via [ModifierNodeElement]. */
 internal fun Modifier.whispPressScale(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.975f,
@@ -205,7 +202,7 @@ internal fun rememberShimmerPhase(): State<Float> {
     )
 }
 
-/** Draw-phase shimmer modifier reading [phaseState] without recomposing skeleton cards. */
+/** Draw-phase shimmer modifier reading [phaseState] directly in [drawBehind]. */
 @Composable
 internal fun Modifier.whispShimmer(phaseState: State<Float>): Modifier {
     val base = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -398,23 +395,15 @@ internal fun WhispEmptyState(
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(68.dp)
+            Modifier.size(64.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(
-                            colors.accent.copy(alpha = 0.16f),
-                            MaterialTheme.colorScheme.surface,
-                        ),
-                    ),
-                )
-                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 icon,
                 null,
-                tint = colors.accent.copy(alpha = 0.90f),
+                tint = colors.accent.copy(alpha = 0.85f),
                 modifier = Modifier.size(28.dp),
             )
         }

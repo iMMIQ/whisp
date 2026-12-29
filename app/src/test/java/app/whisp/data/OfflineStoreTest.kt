@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package app.whisp.data
+
+import app.whisp.testing.TestWhispEnv
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class OfflineStoreTest {
+    @Test
+    fun pointLookupsReturnPersistedTrackStateWithoutCollector() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(this)
+            try {
+                env.library.dao.putSource(SourceEntity("s1", "Local", "local", "content://local"))
+                env.library.dao.putWorks(
+                    listOf(WorkEntity("w1", "RJ012345", "Work", "Work", "VA", sourceId = "s1")),
+                )
+                env.library.dao.putTracks(
+                    listOf(TrackEntity("t1", "w1", "T1", "01.mp3", "01.mp3", 1, 60_000L)),
+                )
+                env.library.rememberTrackPosition("t1", 18_500L)
+                env.library.setTrackSubtitleOffset("t1", -750L)
+                env.library.setTrackSubtitleSelection(
+                    "t1",
+                    TrackSubtitleSelection("sub-a", "sub-b"),
+                )
+
+                assertEquals(18_500L, env.library.loadSavedTrackPosition("t1"))
+                assertEquals(-750L, env.library.loadSubtitleOffset("t1"))
+                assertEquals(
+                    TrackSubtitleSelection("sub-a", "sub-b"),
+                    env.library.loadSubtitleSelection("t1"),
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun removeTrackOfflineCleansAttachmentsAndCoverForActiveSourceWork() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(this)
+            try {
+                env.library.dao.putSource(SourceEntity("s1", "NAS", "smb", "smb://nas/share/"))
+                env.library.dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w1",
+                            rj = "RJ012345",
+                            title = "Work",
+                            originalTitle = "Work",
+                            artist = "VA",
+                            coverId = "cov1",
+                            offlineAttachments = true,
+                            sourceId = "s1",
+                        ),
+                    ),
+                )
+                env.library.dao.putTracks(
+                    listOf(TrackEntity("t1", "w1", "T1", "01.mp3", "01.mp3", 1, 60_000L)),
+                )
+                env.library.dao.putAttachments(
+                    listOf(
+                        AttachmentEntity(
+                            "att1",
+                            "w1",
+                            "book",
+                            "book.pdf",
+                            "book.pdf",
+                            "pdf",
+                            "",
+                            10,
+                        ),
+                        AttachmentEntity(
+                            "ext1",
+                            "w1",
+                            "ext",
+                            "ext.vtt",
+                            "_external/ext.vtt",
+                            "subtitle",
+                            "",
+                            10,
+                        ),
+                    ),
+                )
+                File(env.library.offlineDir, "t1").writeBytes(byteArrayOf(1, 2))
+                File(env.library.offlineDir, "att1").writeBytes(byteArrayOf(3, 4))
+                File(env.library.offlineDir, "ext1").writeBytes(byteArrayOf(5, 6))
+                File(env.library.offlineDir, "cov1").writeBytes(byteArrayOf(7, 8))
+
+                env.offline.removeTrackOffline("w1", "t1")
+
+                assertFalse(File(env.library.offlineDir, "t1").exists())
+                assertFalse(File(env.library.offlineDir, "att1").exists())
+                assertFalse(File(env.library.offlineDir, "cov1").exists())
+                assertTrue(File(env.library.offlineDir, "ext1").exists())
+                assertFalse(env.library.dao.work("w1")!!.offlineAttachments)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun removeSourcePrunesUndownloadedTracksAndDeletesAttachmentOnlyGhostWorks() {
+        val testScope = CoroutineScope(Dispatchers.IO)
+        val env = TestWhispEnv.create(testScope)
+        try {
+            runBlocking(Dispatchers.IO) {
+                env.library.dao.putSource(SourceEntity("s1", "NAS", "smb", "smb://nas/share/"))
+                env.library.dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w-partial",
+                            rj = "RJ100001",
+                            title = "Partial",
+                            originalTitle = "Partial",
+                            artist = "VA",
+                            offlineAttachments = true,
+                            sourceId = "s1",
+                        ),
+                        WorkEntity(
+                            id = "w-ghost",
+                            rj = "RJ100002",
+                            title = "Ghost",
+                            originalTitle = "Ghost",
+                            artist = "VA",
+                            offlineAttachments = true,
+                            sourceId = "s1",
+                        ),
+                    ),
+                )
+                env.library.dao.putTracks(
+                    listOf(
+                        TrackEntity("t-off", "w-partial", "Off", "01.mp3", "01.mp3", 1, 10_000L),
+                        TrackEntity("t-rem", "w-partial", "Rem", "02.mp3", "02.mp3", 2, 10_000L),
+                        TrackEntity("t-ghost", "w-ghost", "G", "01.mp3", "01.mp3", 1, 10_000L),
+                    ),
+                )
+            }
+            File(env.library.offlineDir, "t-off").writeBytes(byteArrayOf(1, 2, 3))
+
+            val daemonExecutor =
+                java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "test-wm").apply { isDaemon = true }
+                }
+            try {
+                androidx.work.WorkManager.initialize(
+                    env.context,
+                    androidx.work.Configuration.Builder().setExecutor(daemonExecutor).build(),
+                )
+            } catch (_: IllegalStateException) {}
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val worker = Thread {
+                try {
+                    runBlocking(Dispatchers.IO) { env.sync.removeSource("s1") }
+                } catch (t: Throwable) {
+                    failure.set(t)
+                } finally {
+                    done.set(true)
+                }
+            }
+            worker.start()
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (!done.get() && System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(10L)
+            }
+            assertTrue("removeSource timed out", done.get())
+            failure.get()?.let { throw it }
+
+            runBlocking(Dispatchers.IO) {
+                assertNull(env.library.dao.work("w-ghost"))
+                val partial = env.library.dao.details("w-partial")
+                assertNotNull(partial)
+                assertNull(partial!!.work.sourceId)
+                assertEquals(listOf("t-off"), partial.tracks.map { it.id })
+            }
+        } finally {
+            env.close()
+        }
+    }
+}
