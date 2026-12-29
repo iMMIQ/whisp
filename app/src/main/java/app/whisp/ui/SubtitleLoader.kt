@@ -47,6 +47,7 @@ class SubtitleLoader(
     val error = MutableStateFlow<String?>(null)
     val activePrimaryId = MutableStateFlow<String?>(null)
     val activeSecondaryId = MutableStateFlow<String?>(null)
+    val activeSubtitleOffsetMs = MutableStateFlow(0L)
 
     var currentTrackId: String? = null
         private set
@@ -91,16 +92,28 @@ class SubtitleLoader(
         scope.launch {
             activeTrackIdFlow
                 .flatMapLatest { trackId ->
-                    if (trackId == null) flowOf(null to null)
+                    if (trackId == null)
+                        flowOf(Triple<String?, TrackSubtitleSelection?, Long>(null, null, 0L))
                     else
                         library
                             .observeTrackState(trackId)
-                            .map { trackId to it?.subtitleSelectionOrNull() }
+                            .map {
+                                Triple(
+                                    trackId,
+                                    it?.subtitleSelectionOrNull(),
+                                    it?.subtitleOffsetMs ?: 0L,
+                                )
+                            }
                             .distinctUntilChanged()
                 }
-                .collect { (trackId, next) ->
+                .collect { (trackId, next, offsetMs) ->
+                    if (trackId == null) {
+                        activeSubtitleOffsetMs.value = 0L
+                        return@collect
+                    }
                     val active = currentTrackId ?: return@collect
                     if (trackId != active) return@collect
+                    activeSubtitleOffsetMs.value = offsetMs
                     if (next != lastSelection) {
                         lastSelection = next
                         load(active, force = true, allowDeferred = false)

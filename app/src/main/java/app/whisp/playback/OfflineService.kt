@@ -18,7 +18,9 @@ import app.whisp.system.ExternalIntentParser
 class OfflineService :
     DownloadService(
         2,
-        DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL,
+        // Refresh download progress notifications at 0.5 Hz instead of 1 Hz to cut SystemUI
+        // Binder wakeups during long screen-off offline downloads.
+        2_000L,
         "offline",
         R.string.download_channel,
         0,

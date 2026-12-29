@@ -257,6 +257,12 @@ internal interface SleepAlarmScheduler {
     fun scheduleWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean =
         scheduleWake(triggerAtElapsedMs)
 
+    /**
+     * Permission-free inexact Doze-safe alarm (`setAndAllowWhileIdle`) used for Stage 1 offload
+     * cruise when `SCHEDULE_EXACT_ALARM` is not granted on Android 14+.
+     */
+    fun scheduleInexactWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean = false
+
     fun cancel()
 
     fun unregister()
@@ -320,6 +326,20 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
             .isSuccess
     }
 
+    override fun scheduleInexactWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
+        expectedDeadlineMs = deadlineMs
+        val pi = pendingIntent(deadlineMs)
+        return runCatching {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAtElapsedMs,
+                pi,
+            )
+        }
+            .isSuccess
+    }
+
     override fun cancel() {
         expectedDeadlineMs = 0L
         context.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent(0L))
@@ -365,6 +385,11 @@ internal class SleepTimerController(
 ) {
     companion object {
         private const val DOZE_WAKE_MARGIN_MS = 3_000L
+        // Safely exceeds Android Doze's ~9-minute deferral ceiling for setAndAllowWhileIdle so
+        // Stage 1 keeps hardware Audio Offload active for 80–90% of long sleep timers on Android
+        // 14+ without SCHEDULE_EXACT_ALARM, then hands off to precision timing before fade-out.
+        internal const val INEXACT_DOZE_MARGIN_MS = 12 * 60_000L
+        private const val INEXACT_REARM_GUARD_MS = 30_000L
 
         internal fun canScheduleExactAlarms(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < 31) return true
@@ -387,6 +412,9 @@ internal class SleepTimerController(
         private set
 
     var handledByAlarm: Boolean = false
+        private set
+
+    internal var inexactCruiseActive: Boolean = false
         private set
 
     var fading: Boolean = false
@@ -493,10 +521,21 @@ internal class SleepTimerController(
 
     fun reconcileOnResume() {
         val target = deadlineMs
-        if (target <= 0L || fading || handledByAlarm) return
+        if (target <= 0L || fading) return
         val now = clock.elapsedRealtimeMs()
         val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
         val wakeLead = fadeLead + DOZE_WAKE_MARGIN_MS
+        if (handledByAlarm) {
+            if (
+                inexactCruiseActive &&
+                    target - now <= wakeLead + INEXACT_DOZE_MARGIN_MS + INEXACT_REARM_GUARD_MS
+            ) {
+                alarmScheduler?.cancel()
+                scheduleCurrentDeadline()
+                onChanged()
+            }
+            return
+        }
         if (target - now <= wakeLead + 2_000L) {
             timerJob?.cancel()
             timerJob = null
@@ -515,14 +554,26 @@ internal class SleepTimerController(
         val wakeAt =
             if (remaining > wakeLead + 2_000L) deadlineMs - wakeLead
             else deadlineMs - fadeLead.coerceAtMost(remaining / 2)
-        val scheduled = alarmScheduler?.scheduleWake(wakeAt, deadlineMs) == true
-        handledByAlarm = scheduled
-        if (!scheduled) {
-            timerJob = scope.launch {
-                val wait = wakeAt - clock.elapsedRealtimeMs()
-                if (wait > 0L) delay(wait)
-                if (isActive && deadlineMs > 0L) onWakeForDeadline()
+        val exactScheduled = alarmScheduler?.scheduleWake(wakeAt, deadlineMs) == true
+        if (exactScheduled) {
+            handledByAlarm = true
+            inexactCruiseActive = false
+            return
+        }
+        if (remaining > wakeLead + INEXACT_DOZE_MARGIN_MS + INEXACT_REARM_GUARD_MS) {
+            val cruiseWakeAt = deadlineMs - wakeLead - INEXACT_DOZE_MARGIN_MS
+            if (alarmScheduler?.scheduleInexactWake(cruiseWakeAt, deadlineMs) == true) {
+                handledByAlarm = true
+                inexactCruiseActive = true
+                return
             }
+        }
+        handledByAlarm = false
+        inexactCruiseActive = false
+        timerJob = scope.launch {
+            val wait = wakeAt - clock.elapsedRealtimeMs()
+            if (wait > 0L) delay(wait)
+            if (isActive && deadlineMs > 0L) onWakeForDeadline()
         }
     }
 
@@ -533,8 +584,10 @@ internal class SleepTimerController(
         val remaining = target - now
         val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
         val wakeLead = fadeLead + DOZE_WAKE_MARGIN_MS
-        // Guard against stale or early alarm deliveries after the deadline was extended.
+        // Guard against stale/early alarm deliveries or Stage 1 -> Stage 2 precision handoff.
         if (remaining > wakeLead + 2_000L) {
+            alarmScheduler?.cancel()
+            inexactCruiseActive = false
             scheduleCurrentDeadline()
             onChanged()
             return
@@ -632,6 +685,7 @@ internal class SleepTimerController(
     private fun cancelAlarm() {
         alarmScheduler?.cancel()
         handledByAlarm = false
+        inexactCruiseActive = false
     }
 
     fun release() {

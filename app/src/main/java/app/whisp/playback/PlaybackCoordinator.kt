@@ -52,6 +52,7 @@ class PlaybackCoordinator(
     val lastClearedLoop = MutableStateFlow<LoopState?>(null)
     val audioOnly = MutableStateFlow(false)
     val videoOutputActive = MutableStateFlow(false)
+    val sleepAutoStopped = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
     val speakerGuardPrompt = MutableStateFlow<String?>(null)
     val subtitles = SubtitleLoader(context, scope, library, settings)
@@ -175,6 +176,14 @@ class PlaybackCoordinator(
 
     fun isVideoOutputActive(): Boolean = videoOutputActive.value
 
+    internal fun setSleepAutoStopped(stopped: Boolean) {
+        if (sleepAutoStopped.value != stopped) sleepAutoStopped.value = stopped
+    }
+
+    fun clearSleepAutoStopped() {
+        sleepAutoStopped.value = false
+    }
+
     private var onUiInactiveCallback: (() -> Unit)? = null
 
     fun onUiStarted() {
@@ -268,6 +277,7 @@ class PlaybackCoordinator(
         embeddedSubtitle.value = ""
         loopDraftStart.value = -1L
         lastClearedLoop.value = null
+        sleepAutoStopped.value = false
         subtitles.load(null)
     }
 
@@ -355,25 +365,100 @@ class PlaybackCoordinator(
 
     /**
      * Ticks live playback position ONLY while collected by a visible foreground PlayerPage AND the
-     * player is actively playing or buffering. Suspends with zero wakeups while paused.
+     * player is actively playing or buffering. Schedules wakeups at exact subtitle cue boundaries
+     * (and adaptive seekbar/clock intervals when no cues are loaded) to avoid fixed 10Hz wakeups.
      */
     suspend fun observeTimeline() {
         combine(
                 state.map { it.playing || it.buffering }.distinctUntilChanged(),
-                subtitles.cues.map { it.isNotEmpty() }.distinctUntilChanged(),
-            ) { active, hasSubtitles ->
-                active to hasSubtitles
+                subtitles.cues,
+                subtitles.activeSubtitleOffsetMs,
+            ) { active, cues, offsetMs ->
+                Triple(active, cues, offsetMs)
             }
             .distinctUntilChanged()
-            .collectLatest { (active, hasSubtitles) ->
+            .collectLatest { (active, cues, offsetMs) ->
                 syncTimelineOnce()
                 if (!active) return@collectLatest
-                val intervalMs = if (hasSubtitles) 100L else 180L
                 while (currentCoroutineContext().isActive) {
-                    delay(intervalMs)
+                    val player = activePlayer
+                    val delayMs =
+                        computeTimelinePollDelayMs(
+                            positionMs =
+                                player?.currentPosition?.coerceAtLeast(0L) ?: positionMs.value,
+                            durationMs =
+                                player?.duration?.takeIf { it > 0L } ?: state.value.durationMs,
+                            speed = player?.playbackParameters?.speed ?: state.value.speed,
+                            cues = cues,
+                            subtitleOffsetMs = offsetMs,
+                        )
+                    delay(delayMs)
                     syncTimelineOnce()
                 }
             }
+    }
+
+    companion object {
+        internal const val MIN_CUE_POLL_MS = 80L
+        internal const val MAX_TIMELINE_POLL_MS = 500L
+        internal const val SHORT_TRACK_MAX_POLL_MS = 250L
+        private const val SHORT_TRACK_THRESHOLD_MS = 180_000L
+
+        internal fun nextCueBoundaryMs(cues: List<Cue>, adjustedPosMs: Long): Long? {
+            if (cues.isEmpty()) return null
+            var lo = 0
+            var hi = cues.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (cues[mid].startMs <= adjustedPosMs) lo = mid + 1 else hi = mid
+            }
+            var earliest = if (lo < cues.size) cues[lo].startMs else Long.MAX_VALUE
+            // Check up to 4 preceding cues for active/overlapping endMs boundaries.
+            var idx = lo - 1
+            var checked = 0
+            while (idx >= 0 && checked < 4) {
+                val end = cues[idx].endMs
+                if (end in (adjustedPosMs + 1L) until earliest && end < Long.MAX_VALUE) {
+                    earliest = end
+                }
+                idx--
+                checked++
+            }
+            return earliest.takeIf { it < Long.MAX_VALUE }
+        }
+
+        internal fun computeTimelinePollDelayMs(
+            positionMs: Long,
+            durationMs: Long,
+            speed: Float,
+            cues: List<Cue>,
+            subtitleOffsetMs: Long,
+        ): Long {
+            val safePos = positionMs.coerceAtLeast(0L)
+            val safeSpeed = speed.takeIf { it.isFinite() && it > 0.05f } ?: 1f
+            val mediaToNextSec = 1_000L - (safePos % 1_000L)
+            val realToNextSec = (mediaToNextSec / safeSpeed).toLong().coerceAtLeast(1L)
+            if (cues.isNotEmpty()) {
+                val adjustedPos = (safePos - subtitleOffsetMs).coerceAtLeast(0L)
+                val nextBoundary = nextCueBoundaryMs(cues, adjustedPos)
+                val realToNextCue =
+                    if (nextBoundary != null) {
+                        ((nextBoundary - adjustedPos).coerceAtLeast(1L) / safeSpeed)
+                            .toLong()
+                            .coerceAtLeast(1L)
+                    } else {
+                        MAX_TIMELINE_POLL_MS
+                    }
+                return minOf(realToNextCue, realToNextSec, MAX_TIMELINE_POLL_MS)
+                    .coerceIn(MIN_CUE_POLL_MS, MAX_TIMELINE_POLL_MS)
+            }
+            return if (durationMs in 1L..SHORT_TRACK_THRESHOLD_MS) {
+                minOf(realToNextSec, SHORT_TRACK_MAX_POLL_MS)
+                    .coerceIn(100L, SHORT_TRACK_MAX_POLL_MS)
+            } else {
+                minOf(realToNextSec, MAX_TIMELINE_POLL_MS).coerceIn(180L, MAX_TIMELINE_POLL_MS)
+            }
+        }
     }
 
     private fun syncTimelineOnce() {

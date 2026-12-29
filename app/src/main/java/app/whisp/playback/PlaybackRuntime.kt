@@ -100,6 +100,9 @@ internal class PlaybackRuntime(
     private val onSkipMsChanged: (Long) -> Unit,
     private val onHideArtworkChanged: suspend (Boolean) -> Unit,
     private val onShakeDetectorActiveChanged: (Boolean) -> Unit,
+    private val onShakeDetectorUrgentChanged: (Boolean) -> Unit = {},
+    private val onSleepAutoStoppedChanged: (Boolean) -> Unit = {},
+    private val isUiActive: () -> Boolean = { true },
     private val onControllerStateChanged: () -> Unit,
     private val onRefreshSystemSurfaces: () -> Unit,
     private val onCloseIdlePools: suspend () -> Unit,
@@ -116,6 +119,7 @@ internal class PlaybackRuntime(
         // do not destroy rewind state, A-B loops, or custom queues after 30 seconds.
         internal const val IDLE_SERVICE_STOP_DELAY_MS = 15 * 60_000L
         internal const val CHECKPOINT_INTERVAL_MS = 15_000L
+        internal const val BACKGROUND_CHECKPOINT_INTERVAL_MS = 45_000L
 
         internal fun buildAudioAttributes(
             duckOnInterrupt: Boolean,
@@ -172,6 +176,13 @@ internal class PlaybackRuntime(
     private var lastRememberedPosMs: Long = -1L
     private var lastRememberedElapsedMs: Long = 0L
     private var lastSavedUpdatedAt: Long = 0L
+    private var sleepAutoStopped: Boolean = false
+
+    private fun setSleepAutoStopped(stopped: Boolean) {
+        if (sleepAutoStopped == stopped) return
+        sleepAutoStopped = stopped
+        onSleepAutoStoppedChanged(stopped)
+    }
 
     private val currentSettings: Settings
         get() = settingsStore.settings.value
@@ -200,6 +211,7 @@ internal class PlaybackRuntime(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) {
+                    setSleepAutoStopped(false)
                     applySmartResumeRewindIfNeeded()
                     startSoftResumeFadeIfEligible()
                 } else {
@@ -209,6 +221,7 @@ internal class PlaybackRuntime(
                         if (loop.onEndOfMediaItem()) return
                         suppressNextSoftFade = false
                         if (timer.consumeStopAfterTrack()) {
+                            setSleepAutoStopped(true)
                             saveProgress(immediate = true)
                             return
                         }
@@ -230,6 +243,7 @@ internal class PlaybackRuntime(
                 if (mediaItem?.mediaId != currentTrackId) {
                     currentTrackId = mediaItem?.mediaId
                     pausedAtElapsedMs = 0L
+                    setSleepAutoStopped(false)
                     loop.onTrackTransition()
                     observeActiveWorkVolume(mediaItem?.mediaMetadata?.extras?.getString("workId"))
                     reconcileSessionPolicies()
@@ -278,9 +292,21 @@ internal class PlaybackRuntime(
                 val loopSeek = loop.onPositionDiscontinuity(oldPosition, newPosition, reason)
                 if (!loopSeek && reason == Player.DISCONTINUITY_REASON_SEEK) {
                     pausedAtElapsedMs = 0L
+                    setSleepAutoStopped(false)
                 }
                 if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
-                    savePosition(oldPosition.mediaItem, oldPosition.positionMs)
+                    val oldItem = oldPosition.mediaItem
+                    val oldPos = oldPosition.positionMs.coerceAtLeast(0L)
+                    savePosition(oldItem, oldPos)
+                    // ProgressWriter coalesces by workId so the immediate new-track save below can
+                    // overwrite oldItem before flush; persist oldItem's per-track resume position.
+                    if (
+                        oldItem != null &&
+                            oldPos > 0L &&
+                            oldItem.mediaMetadata.extras?.getString("workId") != null
+                    ) {
+                        rememberTrackPositionDebounced(oldItem.mediaId, oldPos, immediate = false)
+                    }
                 }
                 reconcileSessionPolicies()
                 if (!loopSeek) saveProgress()
@@ -302,7 +328,10 @@ internal class PlaybackRuntime(
         syncAudioProcessor(initialSettings)
         if (initialSettings.volumeGain < 0.999f) player.volume = initialSettings.volumeGain
         applyTrackDisables(videoEnabled = false, textEnabled = false, force = true)
-        loop = AbLoopController(player, host.createLoopMessageScheduler(), ::publishSessionState)
+        loop =
+            AbLoopController(player, host.createLoopMessageScheduler()) {
+                publishSessionState(refreshSurfaces = false)
+            }
         val persistedAnchor =
             settingsStore.sleepStartAnchor.value?.let {
                 TimerStartAnchor(it.trackId, it.positionMs, it.workId)
@@ -312,10 +341,16 @@ internal class PlaybackRuntime(
                     context = alarmContext,
                     scope = scope,
                     onExpired = {
+                        setSleepAutoStopped(true)
                         player.pause()
                         saveProgress(immediate = true)
                     },
-                    onChanged = ::publishSessionState,
+                    onChanged = {
+                        if (timer.deadlineMs > 0L || timer.stopAfterTrack) {
+                            setSleepAutoStopped(false)
+                        }
+                        publishSessionState(refreshSurfaces = true)
+                    },
                     getVolume = { player.volume },
                     setVolume = { player.volume = it },
                     captureStartAnchor = {
@@ -596,7 +631,10 @@ internal class PlaybackRuntime(
                         persistActiveDeviceProfileIfNeeded(s)
                     }
                 }
-                if (old == null || old.isPrivateExternalMetadata != s.isPrivateExternalMetadata) {
+                val privacyChanged =
+                    (old != null && old.isPrivateExternalMetadata != s.isPrivateExternalMetadata) ||
+                        (old == null && s.isPrivateExternalMetadata && player.mediaItemCount > 0)
+                if (privacyChanged) {
                     hideArtworkJob?.cancel()
                     hideArtworkJob = scope.launch {
                         onHideArtworkChanged(s.isPrivateExternalMetadata)
@@ -700,8 +738,10 @@ internal class PlaybackRuntime(
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !videoEnabled)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !textEnabled)
-                // Metadata renderer is unused and keeping it active blocks Media3 offload sleep.
+                // Unused renderers block Media3 offload sleep whenever a track matches them.
                 .setTrackTypeDisabled(C.TRACK_TYPE_METADATA, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_IMAGE, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_CAMERA_MOTION, true)
                 .build()
     }
 
@@ -758,9 +798,10 @@ internal class PlaybackRuntime(
             host.setWakeMode(decision.wakeMode)
         }
         onShakeDetectorActiveChanged(decision.shakeDetectorActive)
+        onShakeDetectorUrgentChanged(decision.shakeDetectorActive && timer.fading)
     }
 
-    private fun publishSessionState() {
+    private fun publishSessionState(refreshSurfaces: Boolean = true) {
         val decision = computeSessionDecision()
         lastSessionDecision = decision
         host.setPauseAtEndOfMediaItems(decision.pauseAtEndOfMediaItems)
@@ -768,7 +809,7 @@ internal class PlaybackRuntime(
         reconcileSessionPolicies(decision)
         reconcileIdleConnectionClose()
         onControllerStateChanged()
-        onRefreshSystemSurfaces()
+        if (refreshSurfaces) onRefreshSystemSurfaces()
     }
 
     private fun reconcileCheckpoint() {
@@ -777,7 +818,10 @@ internal class PlaybackRuntime(
             if (checkpointJob?.isActive != true) {
                 checkpointJob = scope.launch {
                     while (isActive) {
-                        delay(CHECKPOINT_INTERVAL_MS)
+                        val intervalMs =
+                            if (isUiActive()) CHECKPOINT_INTERVAL_MS
+                            else BACKGROUND_CHECKPOINT_INTERVAL_MS
+                        delay(intervalMs)
                         if (player.isPlaying && !sleepingForOffload) saveProgress()
                     }
                 }
@@ -794,21 +838,27 @@ internal class PlaybackRuntime(
         val clamped = position.coerceAtLeast(0L)
         val updatedAt = maxOf(clock.currentTimeMillis(), lastSavedUpdatedAt + 1L)
         lastSavedUpdatedAt = updatedAt
+        // Persists both progress and per-track position atomically via LibraryStore's
+        // ProgressWriter.
         onSaveProgress(ProgressEntity(workId, id, clamped, updatedAt), immediate)
-        // Persist per-track position asynchronously while coalescing rapid back-to-back events.
-        if (clamped > 0L) {
-            val now = clock.elapsedRealtimeMs()
-            val redundant =
-                !immediate &&
-                    id == lastRememberedTrackId &&
-                    abs(clamped - lastRememberedPosMs) < 1_000L &&
-                    (now - lastRememberedElapsedMs) < 1_000L
-            if (!redundant) {
-                lastRememberedTrackId = id
-                lastRememberedPosMs = clamped
-                lastRememberedElapsedMs = now
-                ioScope.launch { onRememberTrackPosition(id, clamped) }
-            }
+    }
+
+    private fun rememberTrackPositionDebounced(
+        id: String,
+        clamped: Long,
+        immediate: Boolean,
+    ) {
+        val now = clock.elapsedRealtimeMs()
+        val redundant =
+            !immediate &&
+                id == lastRememberedTrackId &&
+                abs(clamped - lastRememberedPosMs) < 1_000L &&
+                (now - lastRememberedElapsedMs) < 1_000L
+        if (!redundant) {
+            lastRememberedTrackId = id
+            lastRememberedPosMs = clamped
+            lastRememberedElapsedMs = now
+            ioScope.launch { onRememberTrackPosition(id, clamped) }
         }
     }
 }

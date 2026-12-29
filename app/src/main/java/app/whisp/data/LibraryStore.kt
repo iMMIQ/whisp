@@ -444,7 +444,7 @@ class LibraryStore(
         ProgressWriter(
             scope,
             {
-                dao.saveProgressIfValid(it.workId, it.trackId, it.positionMs, it.updatedAt)
+                dao.saveProgressAndTrackPosition(it.workId, it.trackId, it.positionMs, it.updatedAt)
             },
             { Log.w("WhispProgress", "Progress write deferred: ${it.javaClass.simpleName}") },
         )

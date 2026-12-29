@@ -44,9 +44,27 @@ class WhispWidgetProvider : AppWidgetProvider() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         private val updateLock = Any()
         private var activeUpdateJob: Job? = null
+        private var lastPublishedSignature: WidgetRenderSignature? = null
         private val artworkCacheLock = Any()
         private var cachedArtworkKey: String? = null
         private var cachedArtworkBitmap: Bitmap? = null
+
+        internal data class WidgetRenderSignature(
+            val widgetIdsKey: String,
+            val privateMode: Boolean,
+            val title: String,
+            val subtitle: String,
+            val useLiveCountdown: Boolean,
+            val timerEnd: Long,
+            val progressPermille: Int?,
+            val playWhenReady: Boolean,
+            val timerButtonLabel: String,
+            val artworkKey: String?,
+        )
+
+        internal fun resetRenderSignatureForTest() {
+            synchronized(updateLock) { lastPublishedSignature = null }
+        }
 
         private fun cachedRoundedArtwork(
             coverId: String,
@@ -90,6 +108,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
             val title: String,
             val artist: String,
             val artwork: Bitmap?,
+            val artworkKey: String?,
             val progressPermille: Int?,
         )
 
@@ -182,7 +201,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                 val permille =
                                     if (dur > 0L) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
                                     else null
-                                WidgetMediaSnapshot(extTitle, "外部文件", null, permille)
+                                WidgetMediaSnapshot(extTitle, "外部文件", null, null, permille)
                             } else
                                 withContext(Dispatchers.IO) {
                                     val dao = graph.database.library()
@@ -192,9 +211,11 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                     val workId = activeTrack?.workId ?: latestProgress?.workId
                                     val work =
                                         workId?.let { dao.work(it) } ?: return@withContext null
+                                    var artKey: String? = null
                                     val artBitmap =
                                         work.coverId?.let { coverId ->
                                             graph.images.thumbnailBytes(coverId)?.let { bytes ->
+                                                artKey = "$coverId|${bytes.size}"
                                                 cachedRoundedArtwork(
                                                     coverId,
                                                     bytes,
@@ -222,6 +243,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                         title = shortTitle(work.title).ifBlank { work.title },
                                         artist = work.artist,
                                         artwork = artBitmap,
+                                        artworkKey = artKey,
                                         progressPermille = permille,
                                     )
                                 }
@@ -238,6 +260,31 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                 state.playWhenReady -> if (privateMode) "点击控制播放" else "正在播放"
                                 else -> context.getString(R.string.widget_default_subtitle)
                             }
+                        val useLiveCountdown = state.timerEnd > 0L && remaining > 0
+                        val progress = if (privateMode) null else resolved?.progressPermille
+                        val timerButtonLabel =
+                            if (remaining > 0) "+15分"
+                            else context.getString(R.string.widget_action_timer)
+                        val signature =
+                            WidgetRenderSignature(
+                                widgetIdsKey = appWidgetIds.sorted().joinToString(","),
+                                privateMode = privateMode,
+                                title = title,
+                                subtitle = subtitle,
+                                useLiveCountdown = useLiveCountdown,
+                                timerEnd = if (useLiveCountdown) state.timerEnd else 0L,
+                                progressPermille = progress,
+                                playWhenReady = state.playWhenReady,
+                                timerButtonLabel = timerButtonLabel,
+                                artworkKey = if (privateMode) null else resolved?.artworkKey,
+                            )
+                        // Skip redundant RemoteViews + Bitmap Binder IPC on event-driven refreshes
+                        // when rendered content did not change; always push on system onUpdate().
+                        if (pendingResult == null) {
+                            val unchanged =
+                                synchronized(updateLock) { lastPublishedSignature == signature }
+                            if (unchanged) return@launch
+                        }
                         val openPending =
                             PendingIntent.getActivity(
                                 context,
@@ -267,7 +314,6 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                     )
                                 }
                                 views.setTextViewText(R.id.widget_title, title)
-                                val useLiveCountdown = state.timerEnd > 0L && remaining > 0
                                 if (useLiveCountdown) {
                                     views.setViewVisibility(R.id.widget_subtitle, View.GONE)
                                     views.setViewVisibility(
@@ -292,7 +338,6 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                     views.setViewVisibility(R.id.widget_subtitle, View.VISIBLE)
                                     views.setTextViewText(R.id.widget_subtitle, subtitle)
                                 }
-                                val progress = if (privateMode) null else resolved?.progressPermille
                                 if (progress != null) {
                                     views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
                                     views.setProgressBar(
@@ -309,16 +354,13 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                     if (state.playWhenReady) "暂停"
                                     else context.getString(R.string.widget_action_play),
                                 )
-                                views.setTextViewText(
-                                    R.id.widget_timer_btn,
-                                    if (remaining > 0) "+15分"
-                                    else context.getString(R.string.widget_action_timer),
-                                )
+                                views.setTextViewText(R.id.widget_timer_btn, timerButtonLabel)
                                 views.setOnClickPendingIntent(R.id.widget_root, openPending)
                                 views.setOnClickPendingIntent(R.id.widget_play_btn, togglePending)
                                 views.setOnClickPendingIntent(R.id.widget_timer_btn, timerPending)
                                 manager.updateAppWidget(widgetId, views)
                             }
+                            synchronized(updateLock) { lastPublishedSignature = signature }
                         }
                     } finally {
                         pendingResult?.finish()

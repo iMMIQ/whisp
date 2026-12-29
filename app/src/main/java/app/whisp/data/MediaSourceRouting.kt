@@ -127,6 +127,10 @@ class MediaSourceRouting(
     }
 
     @Volatile private var currentWifiOnlyDownloads: Boolean = true
+
+    internal val isWifiOnlyDownloads: Boolean
+        get() = currentWifiOnlyDownloads
+
     private val streamingEvictor = AdjustableCacheEvictor(Long.MAX_VALUE, storageChanged)
     private val mediaDatabaseLazy = lazy { StandaloneDatabaseProvider(context) }
     private val mediaDatabase by mediaDatabaseLazy

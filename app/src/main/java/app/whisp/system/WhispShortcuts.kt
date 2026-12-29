@@ -24,6 +24,13 @@ object WhispShortcuts {
     const val ID_SLEEP_30 = "whisp_sleep_30"
     const val ID_STORAGE = "whisp_storage"
 
+    private val publishLock = Any()
+    private var lastPublishedKey: Pair<Boolean, String?>? = null
+
+    internal fun resetCacheForTest() {
+        synchronized(publishLock) { lastPublishedKey = null }
+    }
+
     fun reportUsed(context: Context, shortcutId: String) {
         runCatching {
             context.getSystemService(ShortcutManager::class.java)?.reportShortcutUsed(shortcutId)
@@ -42,6 +49,10 @@ object WhispShortcuts {
                     val work = dao.work(progress.workId) ?: return@withContext null
                     shortTitle(work.title).ifBlank { work.title }.take(24)
                 }
+
+        val publishKey = settings.isPrivateExternalMetadata to latestTitle
+        val alreadyPublished = synchronized(publishLock) { lastPublishedKey == publishKey }
+        if (alreadyPublished) return
 
         val icon = Icon.createWithResource(context, R.drawable.ic_whisp)
         fun shortcut(
@@ -65,7 +76,7 @@ object WhispShortcuts {
                 )
                 .build()
 
-        runCatching {
+        val updated = runCatching {
             manager.dynamicShortcuts =
                 listOf(
                     shortcut(
@@ -89,6 +100,11 @@ object WhispShortcuts {
                         ExternalIntentParser.ACTION_OPEN_STORAGE,
                     ),
                 )
+            true
+        }
+            .getOrDefault(false)
+        if (updated) {
+            synchronized(publishLock) { lastPublishedKey = publishKey }
         }
     }
 }

@@ -821,7 +821,12 @@ internal fun SleepTimerDialog(
                 val left = (timerEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 remainingMsNow = left
                 if (left <= 0L) break
-                delay(1_000L)
+                // Above 60s the dialog shows minute precision; sleep until the next minute edge
+                // and only tick every second during the final minute.
+                val delayMs =
+                    if (left > 60_000L) (((left - 1L) % 60_000L) + 1L).coerceAtLeast(1_000L)
+                    else 1_000L
+                delay(delayMs)
             }
         }
     }

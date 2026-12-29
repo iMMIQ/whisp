@@ -50,7 +50,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,12 +78,22 @@ internal fun PlayerPage(
     val queueTracks by playback.queueTracks.collectAsStateWithLifecycle()
     val opening by playback.openingTrackId.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    val trackState by
+    // Project only subtitle offset & override flag so periodic track_state.positionMs checkpoints
+    // never trigger full PlayerPage recompositions.
+    val trackSubtitlePrefs by
         remember(track?.id) {
-                track?.id?.let { graph.library.observeTrackState(it) } ?: flowOf(null)
+                track?.id?.let { id ->
+                    graph.library
+                        .observeTrackState(id)
+                        .map {
+                            (it?.subtitleOffsetMs ?: 0L) to (it?.subtitleSelectionOrNull() != null)
+                        }
+                        .distinctUntilChanged()
+                } ?: flowOf(0L to false)
             }
-            .collectAsStateWithLifecycle(initialValue = null)
+            .collectAsStateWithLifecycle(initialValue = 0L to false)
     val audioOnly by playback.audioOnly.collectAsStateWithLifecycle()
+    val sleepAutoStopped by playback.sleepAutoStopped.collectAsStateWithLifecycle()
     val embeddedSubtitle by playback.embeddedSubtitle.collectAsStateWithLifecycle()
     val markA by playback.loopDraftStart.collectAsStateWithLifecycle()
     val lastClearedLoop by playback.lastClearedLoop.collectAsStateWithLifecycle()
@@ -126,6 +138,7 @@ internal fun PlayerPage(
         WindowExperiencePolicy.resolvePlayerWindow(
             WindowExperiencePolicy.PlayerWindowInput(
                 bedsideDimMode = settings.bedsideDimMode,
+                bedsideSleepStopped = sleepAutoStopped && !state.playWhenReady,
                 fullscreen = fullscreen && showVideoForWindow,
                 videoActive = showVideoForWindow && shownTrack != null,
                 videoPlaying = state.playing,
@@ -192,14 +205,14 @@ internal fun PlayerPage(
         onPauseOrDispose { playback.subtitleVisibility(subtitleOwner, false) }
     }
 
-    val trackOffsetMs = trackState?.subtitleOffsetMs ?: 0L
+    val trackOffsetMs = trackSubtitlePrefs.first
     val trackBookmarks =
         remember(workBookmarks, track.id) { workBookmarks.filter { it.trackId == track.id } }
     val subtitleCandidates =
         remember(track.id, detail.attachments) {
             LibraryIndexer.subtitleCandidates(track, detail.attachments)
         }
-    val hasSubtitleOverride = trackState?.subtitleSelectionOrNull() != null
+    val hasSubtitleOverride = trackSubtitlePrefs.second
     val scripts =
         remember(detail.attachments) {
             detail.attachments.filter { it.kind == "script" }.sortedBy { it.relativePath }
@@ -277,9 +290,10 @@ internal fun PlayerPage(
             )
 
         // Subtle organic mesh drift ONLY while resumed & playing (~25fps, zero background wakeups).
+        // Keep the warm glow static in bedside dim mode (1% brightness) to save OLED + GPU power.
         val lifecycleOwner = LocalLifecycleOwner.current
         var meshPhase by remember { mutableFloatStateOf(0f) }
-        val driftActive = state.playing && !reduced && !amoled
+        val driftActive = state.playing && !reduced && !amoled && !settings.bedsideDimMode
         LaunchedEffect(driftActive, lifecycleOwner) {
             if (!driftActive) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -578,6 +592,7 @@ internal fun PlayerPage(
                             onOpenWorkDetail = { currentOpenDetail(detail.work.id) },
                             onAmbientPalette = { ambientPaletteSeed = it },
                             onToggleBedsideDim = {
+                                playback.clearSleepAutoStopped()
                                 updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
                             },
                             onExtendTimerQuick = {
@@ -626,8 +641,11 @@ internal fun PlayerPage(
                         )
                     }
                 val toggleBedsideDim =
-                    remember(scope, graph) {
-                        { updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) } }
+                    remember(scope, graph, playback) {
+                        {
+                            playback.clearSleepAutoStopped()
+                            updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
+                        }
                     }
                 val controls: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit =
                     { mod, showTrackHeader, coverFocus, showScriptPane ->

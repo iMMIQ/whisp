@@ -11,8 +11,10 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.room.withTransaction
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -41,6 +43,23 @@ class OfflineStore(
     private val images: WhispImages,
     private val detachTracks: (Set<String>) -> Unit = {},
 ) {
+    companion object {
+        internal fun attachmentWorkConstraints(
+            isRemoteOrigin: Boolean,
+            wifiOnlyDownloads: Boolean,
+        ): Constraints =
+            Constraints.Builder()
+                .setRequiresStorageNotLow(true)
+                .apply {
+                    if (isRemoteOrigin) {
+                        setRequiredNetworkType(
+                            if (wifiOnlyDownloads) NetworkType.UNMETERED else NetworkType.CONNECTED,
+                        )
+                    }
+                }
+                .build()
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingRemovedDownloads = ConcurrentHashMap.newKeySet<String>()
 
@@ -113,12 +132,18 @@ class OfflineStore(
                 }
             }
             resumeDownloads()
+            val constraints =
+                attachmentWorkConstraints(
+                    isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
+                    wifiOnlyDownloads = media.isWifiOnlyDownloads,
+                )
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     "attachments-$id",
                     ExistingWorkPolicy.KEEP,
                     OneTimeWorkRequestBuilder<AttachmentsWorker>()
                         .setInputData(workDataOf("workId" to id))
+                        .setConstraints(constraints)
                         .build(),
                 )
         }

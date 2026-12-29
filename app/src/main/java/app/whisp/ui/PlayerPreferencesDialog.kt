@@ -28,7 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.R
 import app.whisp.data.*
@@ -37,6 +39,9 @@ import app.whisp.playback.PlaybackCoordinator
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -119,13 +124,20 @@ internal fun AudioDspVisualizerCard(
     // quantized gain-reduction label so 16Hz updates cause 0 AudioDspVisualizerCard recompositions.
     val telemetryState = remember { mutableStateOf(AudioDspTelemetry()) }
     val dspActive = settings.hasDspEffects || abs(workVolumeDb) > 0.25f
+    val isPlaying by
+        remember(playback) {
+                playback?.state?.map { it.playing }?.distinctUntilChanged() ?: flowOf(false)
+            }
+            .collectAsStateWithLifecycle(initialValue = false)
 
-    DisposableEffect(playback) {
-        playback?.setDspTelemetryEnabled(true)
-        onDispose { playback?.setDspTelemetryEnabled(false) }
+    // Only sample PCM peak telemetry on the audio thread when the sheet is resumed, DSP effects
+    // are active, and audio is playing.
+    LifecycleResumeEffect(playback, dspActive, isPlaying) {
+        playback?.setDspTelemetryEnabled(dspActive && isPlaying)
+        onPauseOrDispose { playback?.setDspTelemetryEnabled(false) }
     }
-    LaunchedEffect(playback, dspActive, reduced, lifecycleOwner) {
-        if (playback == null || !dspActive) {
+    LaunchedEffect(playback, dspActive, isPlaying, reduced, lifecycleOwner) {
+        if (playback == null || !dspActive || !isPlaying) {
             telemetryState.value = AudioDspTelemetry()
             return@LaunchedEffect
         }

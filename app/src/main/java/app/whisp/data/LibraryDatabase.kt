@@ -789,6 +789,19 @@ interface LibraryDao {
         updatedAt: Long,
     )
 
+    @Transaction
+    suspend fun saveProgressAndTrackPosition(
+        workId: String,
+        trackId: String,
+        positionMs: Long,
+        updatedAt: Long,
+    ) {
+        saveProgressIfValid(workId, trackId, positionMs, updatedAt)
+        if (positionMs > 0L) {
+            upsertTrackPosition(trackId, positionMs, updatedAt)
+        }
+    }
+
     @Query("SELECT * FROM bookmarks ORDER BY positionMs")
     fun observeBookmarks(): Flow<List<BookmarkEntity>>
 

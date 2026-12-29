@@ -86,11 +86,15 @@ class FakeAudioOutputPort(
 /** Deterministic sleep alarm double so alarm wakeups & fallback paths run synchronously in JVM. */
 internal class FakeSleepAlarmScheduler(
     var allowAlarm: Boolean = true,
+    var allowInexactAlarm: Boolean = false,
 ) : SleepAlarmScheduler {
     var registered: Boolean = false
         private set
 
     var scheduledTriggerMs: Long? = null
+        private set
+
+    var scheduledInexactTriggerMs: Long? = null
         private set
 
     private var onWake: (() -> Unit)? = null
@@ -103,21 +107,32 @@ internal class FakeSleepAlarmScheduler(
     override fun scheduleWake(triggerAtElapsedMs: Long): Boolean {
         if (!allowAlarm) return false
         scheduledTriggerMs = triggerAtElapsedMs
+        scheduledInexactTriggerMs = null
+        return true
+    }
+
+    override fun scheduleInexactWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean {
+        if (!allowInexactAlarm) return false
+        scheduledInexactTriggerMs = triggerAtElapsedMs
+        scheduledTriggerMs = null
         return true
     }
 
     override fun cancel() {
         scheduledTriggerMs = null
+        scheduledInexactTriggerMs = null
     }
 
     override fun unregister() {
         onWake = null
         registered = false
         scheduledTriggerMs = null
+        scheduledInexactTriggerMs = null
     }
 
     fun fireWake() {
         scheduledTriggerMs = null
+        scheduledInexactTriggerMs = null
         onWake?.invoke()
     }
 }

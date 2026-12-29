@@ -206,6 +206,7 @@ internal fun PlayerTimeline(
     subtitleOffsetMs: Long = 0L,
     onScrubPreview: (Long?) -> Unit = {},
     onScrubbingChange: ((Boolean) -> Unit)? = null,
+    lowPowerMotion: Boolean = false,
 ) {
     val timeline = playback.positionMs.collectAsStateWithLifecycle()
     val buffered = playback.bufferedMs.collectAsStateWithLifecycle()
@@ -242,6 +243,7 @@ internal fun PlayerTimeline(
                 onFineBounds = { fineBounds = it },
                 previewCaptionProvider = previewCaptionProvider,
                 onScrubbingChange = onScrubbingChange,
+                lowPowerMotion = lowPowerMotion,
             )
         }
         TimelineLabels(positionProvider, draggingState, fineBounds, duration)
@@ -906,6 +908,7 @@ internal fun PlayerControls(
             bookmarks = trackBookmarks,
             subtitleOffsetMs = subtitles.trackOffsetMs,
             onScrubPreview = { scrubPreviewState.value = it },
+            lowPowerMotion = settings.bedsideDimMode,
         )
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),

@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.system
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import kotlin.math.sqrt
 
@@ -65,14 +70,56 @@ class SleepShakeDetector(
     context: Context,
     private val onShake: () -> Unit,
 ) {
-    private val sensorManager = context.getSystemService(SensorManager::class.java)
+    companion object {
+        internal const val ACTIVE_BATCH_LATENCY_US = 200_000
+        internal const val SCREEN_OFF_BATCH_LATENCY_US = 2_000_000
+        // Conservative per-event budget (~20 Hz) with 75% FIFO headroom so the Sensor Hub FIFO
+        // never overflows before waking the AP when batching at SENSOR_DELAY_UI (~15 Hz).
+        private const val CONSERVATIVE_EVENT_INTERVAL_US = 50_000L
+
+        internal fun resolveBatchLatencyUs(
+            interactive: Boolean,
+            urgent: Boolean,
+            wakeUpSensor: Boolean,
+            fifoMaxEventCount: Int,
+        ): Int {
+            if (interactive || urgent || !wakeUpSensor || fifoMaxEventCount <= 0) {
+                return ACTIVE_BATCH_LATENCY_US
+            }
+            val safeFifoUs =
+                ((fifoMaxEventCount.toLong() * CONSERVATIVE_EVENT_INTERVAL_US * 3L) / 4L)
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
+            return SCREEN_OFF_BATCH_LATENCY_US.coerceAtMost(safeFifoUs)
+                .coerceAtLeast(ACTIVE_BATCH_LATENCY_US)
+        }
+    }
+
+    private val appContext = context.applicationContext ?: context
+    private val sensorManager = appContext.getSystemService(SensorManager::class.java)
+    private val powerManager = appContext.getSystemService(PowerManager::class.java)
     // Prefer a wake-up accelerometer so shake-to-extend still fires while the AP sleeps during
     // hardware audio offload; fall back to the default non-wakeup sensor if unavailable.
     private val accelerometer =
         sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER, true)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val stateMachine = ShakeStateMachine()
+    private var active = false
+    private var urgent = false
     private var registered = false
+    private var registeredLatencyUs = -1
+    private var screenReceiverRegistered = false
+
+    private val screenReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!active) return
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_ON -> reconfigureBatchLatency(interactive = true)
+                    Intent.ACTION_SCREEN_OFF -> reconfigureBatchLatency(interactive = false)
+                }
+            }
+        }
 
     private val listener =
         object : SensorEventListener {
@@ -94,28 +141,103 @@ class SleepShakeDetector(
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
-    fun setActive(active: Boolean) {
-        if (active == registered) return
-        val manager = sensorManager ?: return
-        val sensor = accelerometer ?: return
+    fun setActive(active: Boolean) = setActive(active, urgent)
+
+    fun setUrgent(urgent: Boolean) {
+        if (this.urgent == urgent) return
+        this.urgent = urgent
+        if (active) reconfigureBatchLatency(interactive = isInteractive())
+    }
+
+    fun setActive(active: Boolean, urgent: Boolean) {
+        val urgentChanged = this.urgent != urgent
+        this.urgent = urgent
+        if (active == this.active) {
+            if (active && urgentChanged) reconfigureBatchLatency(interactive = isInteractive())
+            return
+        }
+        this.active = active
         if (active) {
             stateMachine.reset()
-            registered =
-                runCatching {
-                        manager.registerListener(
-                            listener,
-                            sensor,
-                            SensorManager.SENSOR_DELAY_UI,
-                            200_000,
-                        )
-                    }
-                    .getOrDefault(false)
+            registerScreenReceiver()
+            reconfigureBatchLatency(interactive = isInteractive())
         } else {
-            runCatching { manager.unregisterListener(listener) }
+            unregisterScreenReceiver()
+            unregisterSensor()
             stateMachine.reset()
-            registered = false
         }
     }
 
-    fun release() = setActive(false)
+    private fun isInteractive(): Boolean = runCatching {
+        powerManager?.isInteractive != false
+    }
+        .getOrDefault(true)
+
+    private fun reconfigureBatchLatency(interactive: Boolean) {
+        val manager = sensorManager ?: return
+        val sensor = accelerometer ?: return
+        val targetLatencyUs =
+            resolveBatchLatencyUs(
+                interactive = interactive,
+                urgent = urgent,
+                wakeUpSensor = sensor.isWakeUpSensor,
+                fifoMaxEventCount = sensor.fifoMaxEventCount,
+            )
+        if (registered && registeredLatencyUs == targetLatencyUs) return
+        if (registered) {
+            runCatching { manager.unregisterListener(listener) }
+            registered = false
+            registeredLatencyUs = -1
+        }
+        val ok = runCatching {
+            manager.registerListener(
+                listener,
+                sensor,
+                SensorManager.SENSOR_DELAY_UI,
+                targetLatencyUs,
+            )
+        }
+            .getOrDefault(false)
+        registered = ok
+        registeredLatencyUs = if (ok) targetLatencyUs else -1
+    }
+
+    private fun unregisterSensor() {
+        if (!registered) return
+        sensorManager?.let { manager -> runCatching { manager.unregisterListener(listener) } }
+        registered = false
+        registeredLatencyUs = -1
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter =
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(
+                    screenReceiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(screenReceiver, filter)
+            }
+            true
+        }
+            .getOrDefault(false)
+        screenReceiverRegistered = ok
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { appContext.unregisterReceiver(screenReceiver) }
+        screenReceiverRegistered = false
+    }
+
+    fun release() = setActive(false, false)
 }

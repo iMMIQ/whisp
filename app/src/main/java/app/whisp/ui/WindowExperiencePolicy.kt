@@ -32,6 +32,7 @@ object WindowExperiencePolicy {
     data class PlayerWindowInput(
         val appLocked: Boolean = false,
         val bedsideDimMode: Boolean = false,
+        val bedsideSleepStopped: Boolean = false,
         val fullscreen: Boolean = false,
         val videoActive: Boolean = false,
         val videoPlaying: Boolean = false,
@@ -94,7 +95,9 @@ object WindowExperiencePolicy {
                 bedsideActive -> BEDSIDE_DIM_BRIGHTNESS
                 else -> null
             }
-        val keepScreenOn = bedsideActive || (input.videoActive && input.videoPlaying)
+        val keepScreenOn =
+            (bedsideActive && !input.bedsideSleepStopped) ||
+                (input.videoActive && input.videoPlaying)
         return PlayerWindowDecision(
             bedsideDimOverlayVisible = bedsideActive,
             screenBrightness = screenBrightness,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
@@ -8,7 +9,6 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -79,9 +79,14 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.whisp.R
 import app.whisp.data.TextEncoding
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -465,29 +470,31 @@ internal fun AnimatedPlayingBars(
     active: Boolean = true,
 ) {
     val reduced = LocalReducedMotion.current
-    val phase =
-        if (active && !reduced) {
-            val transition = rememberInfiniteTransition(label = "playing-bars")
-            transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec =
-                    infiniteRepeatable(
-                        animation = tween(durationMillis = 1200, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                label = "playing-bars-phase",
-            )
-        } else {
-            null
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val animate = active && !reduced
+    var phase by remember { mutableFloatStateOf(0f) }
+    // Cap tiny 11–16dp equalizer badge to ~22 FPS so Library/Detail/Queue lists never lock 120Hz
+    // LTPO panels while audio plays in the background.
+    LaunchedEffect(animate, lifecycleOwner) {
+        if (!animate) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastMs = SystemClock.elapsedRealtime()
+            while (isActive) {
+                delay(45L)
+                val nowMs = SystemClock.elapsedRealtime()
+                val dtMs = (nowMs - lastMs).coerceIn(0L, 120L)
+                lastMs = nowMs
+                phase = (phase + dtMs / 1200f) % 1f
+            }
         }
+    }
     Canvas(modifier.size(16.dp)) {
         val barWidth = size.width * 0.20f
         val gap = (size.width - barWidth * 3f) / 2f
         val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val p = phase?.value
         val heights =
-            if (p != null) {
+            if (animate) {
+                val p = phase
                 val twoPi = (Math.PI * 2.0)
                 floatArrayOf(
                     (0.38f + 0.50f * ((kotlin.math.sin(p * twoPi) + 1.0) * 0.5).toFloat()),

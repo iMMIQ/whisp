@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -117,6 +118,7 @@ internal fun PrecisionSeekBar(
     onFineBounds: ((LongRange?) -> Unit)? = null,
     previewCaptionProvider: ((Long) -> String?)? = null,
     onScrubbingChange: ((Boolean) -> Unit)? = null,
+    lowPowerMotion: Boolean = false,
 ) {
     val ext = whispColors
     var drag by remember { mutableStateOf<PrecisionScrubber?>(null) }
@@ -178,19 +180,21 @@ internal fun PrecisionSeekBar(
         )
     val lifecycleOwner = LocalLifecycleOwner.current
     var wavePhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(squiggleActive, lifecycleOwner) {
+    LaunchedEffect(squiggleActive, lowPowerMotion, lifecycleOwner) {
         if (!squiggleActive) return@LaunchedEffect
+        // Cap wave cadence at ~30 FPS (~16 FPS in bedside dim mode) instead of unbounded 120Hz
+        // withFrameNanos so LTPO/ARR panels can step down refresh rate while keeping 0.6Hz wave
+        // velocity smooth and identical across refresh rates.
+        val stepDelayMs = if (lowPowerMotion) 60L else 33L
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var lastNanos = 0L
+            var lastElapsedMs = SystemClock.elapsedRealtime()
             val twoPi = (2.0 * PI).toFloat()
             while (isActive) {
-                withFrameNanos { frameNanos ->
-                    if (lastNanos != 0L) {
-                        val dtSec = ((frameNanos - lastNanos) * 1e-9f).coerceAtMost(0.1f)
-                        wavePhase = (wavePhase + dtSec * 3.8f) % twoPi
-                    }
-                    lastNanos = frameNanos
-                }
+                delay(stepDelayMs)
+                val nowMs = SystemClock.elapsedRealtime()
+                val dtSec = ((nowMs - lastElapsedMs) * 1e-3f).coerceIn(0f, 0.1f)
+                lastElapsedMs = nowMs
+                wavePhase = (wavePhase + dtSec * 3.8f) % twoPi
             }
         }
     }

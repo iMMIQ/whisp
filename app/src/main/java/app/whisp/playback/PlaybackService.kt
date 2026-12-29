@@ -142,6 +142,11 @@ class PlaybackService : MediaLibraryService() {
                     refreshSystemSurfaces()
                 },
                 onShakeDetectorActiveChanged = { active -> shakeDetector.setActive(active) },
+                onShakeDetectorUrgentChanged = { urgent -> shakeDetector.setUrgent(urgent) },
+                onSleepAutoStoppedChanged = { stopped ->
+                    graph.playback.setSleepAutoStopped(stopped)
+                },
+                isUiActive = graph.playback::hasActiveUi,
                 onControllerStateChanged = { graph.playback.onControllerStateChanged() },
                 onRefreshSystemSurfaces = ::refreshSystemSurfaces,
                 onCloseIdlePools = {

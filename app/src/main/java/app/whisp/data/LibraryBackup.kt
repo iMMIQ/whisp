@@ -4,6 +4,7 @@ package app.whisp.data
 import android.content.Context
 import androidx.core.net.toUri
 import androidx.room.withTransaction
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -138,13 +139,19 @@ object LibraryBackup {
         return decoded
     }
 
+    internal fun autoBackupConstraints(): Constraints =
+        Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build()
+
     fun scheduleAutoBackup(context: Context, enabled: Boolean) {
         val manager = WorkManager.getInstance(context)
         if (!enabled) {
             manager.cancelUniqueWork(AUTO_BACKUP_WORK_NAME)
             return
         }
-        val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(24, TimeUnit.HOURS).build()
+        val request =
+            PeriodicWorkRequestBuilder<AutoBackupWorker>(24, TimeUnit.HOURS, 6, TimeUnit.HOURS)
+                .setConstraints(autoBackupConstraints())
+                .build()
         manager.enqueueUniquePeriodicWork(
             AUTO_BACKUP_WORK_NAME,
             ExistingPeriodicWorkPolicy.UPDATE,
