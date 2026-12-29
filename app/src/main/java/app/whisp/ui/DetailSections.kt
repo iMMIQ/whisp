@@ -3,9 +3,15 @@ package app.whisp.ui
 
 import android.content.Intent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,10 +22,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +40,7 @@ import app.whisp.AppGraph
 import app.whisp.R
 import app.whisp.data.*
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 internal data class WorkDownloadSummary(
     val offline: Boolean,
@@ -138,32 +149,40 @@ internal fun DetailLoadingState(
 
 @Composable
 private fun DetailLoadingSkeleton(isDlsiteOwned: Boolean) {
-    val breathing by rememberBreathingAlpha()
-    val bone = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = breathing)
+    val ext = whispColors
+    val shimmer = rememberShimmerBrush()
     Column(
         Modifier.fillMaxSize().padding(top = 56.dp, start = 20.dp, end = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
-            Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(22.dp)).background(bone),
+            Modifier.fillMaxWidth()
+                .height(220.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(shimmer),
         )
         Box(
             Modifier.fillMaxWidth(0.78f)
                 .height(24.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(bone),
+                .background(shimmer),
         )
         Box(
             Modifier.fillMaxWidth(0.46f)
                 .height(15.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(bone.copy(alpha = breathing * 0.72f)),
+                .background(shimmer),
         )
-        Box(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp)).background(bone))
+        Box(
+            Modifier.fillMaxWidth()
+                .height(52.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(shimmer),
+        )
         Text(
             if (isDlsiteOwned) "正在读取曲目目录…" else "正在加载作品…",
             style = MaterialTheme.typography.bodySmall,
-            color = Muted,
+            color = ext.textSecondary,
             modifier = Modifier.padding(top = 2.dp),
         )
         repeat(4) { idx ->
@@ -171,7 +190,7 @@ private fun DetailLoadingSkeleton(isDlsiteOwned: Boolean) {
                 Modifier.fillMaxWidth(if (idx % 2 == 0) 1f else 0.9f)
                     .height(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(bone.copy(alpha = breathing * 0.6f)),
+                    .background(shimmer),
             )
         }
     }
@@ -195,6 +214,8 @@ internal fun DetailHeader(
     finished: Boolean,
     savingPreview: Boolean,
     back: () -> Unit,
+    scrollOffsetPxProvider: (() -> Float)? = null,
+    onCoverClick: (() -> Unit)? = null,
     onToggleFavorite: () -> Unit,
     onDownloadClick: () -> Unit,
     onOpenInfo: () -> Unit,
@@ -207,6 +228,7 @@ internal fun DetailHeader(
     onCommitPreview: (playAfter: Boolean) -> Unit,
     filter: ((AsmrFacet) -> Unit)?,
 ) {
+    val ext = whispColors
     val bg = MaterialTheme.colorScheme.background
     val haptics = rememberWhispHaptics()
     val reduced = LocalReducedMotion.current
@@ -231,7 +253,14 @@ internal fun DetailHeader(
                     Brush.radialGradient(
                         colors =
                             listOf(
-                                animatedAmbient.copy(alpha = if (amoled) 0.14f else 0.28f),
+                                animatedAmbient.copy(
+                                    alpha =
+                                        when {
+                                            amoled -> 0.14f
+                                            ext.isDark -> 0.30f
+                                            else -> 0.18f
+                                        },
+                                ),
                                 Color.Transparent,
                             ),
                         center = Offset(size.width * 0.5f, size.height * 0.45f),
@@ -244,12 +273,27 @@ internal fun DetailHeader(
             Modifier.fillMaxWidth()
                 .heightIn(min = 260.dp, max = 420.dp)
                 .aspectRatio(1.16f)
-                .background(MaterialTheme.colorScheme.surface),
+                .clipToBounds()
+                .background(MaterialTheme.colorScheme.surface)
+                .then(
+                    if (onCoverClick != null) {
+                        Modifier.clickable(onClickLabel = "查看大图封面", onClick = onCoverClick)
+                    } else Modifier,
+                ),
         ) {
             Artwork(
                 image = coverImage,
                 description = detail.work.title,
-                modifier = Modifier.matchParentSize(),
+                modifier =
+                    Modifier.matchParentSize().graphicsLayer {
+                        if (!reduced && scrollOffsetPxProvider != null) {
+                            val offset = scrollOffsetPxProvider().coerceIn(0f, size.height)
+                            translationY = offset * 0.38f
+                            val scale = 1f + (offset / size.height.coerceAtLeast(1f)) * 0.06f
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    },
                 sharedKey = detail.work.id,
                 onAmbientPalette = { headerAmbient = it.primary },
             )
@@ -257,10 +301,10 @@ internal fun DetailHeader(
                 Modifier.matchParentSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to bg.copy(alpha = .50f),
+                            0.0f to ScrimDark.copy(alpha = .52f),
                             0.28f to Color.Transparent,
-                            0.54f to bg.copy(alpha = .52f),
-                            0.84f to bg.copy(alpha = .94f),
+                            0.52f to ScrimDark.copy(alpha = .48f),
+                            0.84f to bg.copy(alpha = .92f),
                             1.0f to bg,
                         ),
                     ),
@@ -336,7 +380,7 @@ internal fun DetailHeader(
                 Text(
                     detail.work.title,
                     style = MaterialTheme.typography.headlineMedium,
-                    color = Cream,
+                    color = ext.textPrimary,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -344,7 +388,7 @@ internal fun DetailHeader(
                     Text(
                         detail.work.artist,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Cream.copy(alpha = 0.80f),
+                        color = ext.textPrimary.copy(alpha = 0.80f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 6.dp),
@@ -367,7 +411,7 @@ internal fun DetailHeader(
             Text(
                 metaParts.joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall.tnum,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
             )
         }
@@ -413,7 +457,7 @@ internal fun DetailHeader(
                     IconAction(
                         WhispIcons.Outlined.Shuffle,
                         stringResource(R.string.action_shuffle),
-                        Cream,
+                        ext.textPrimary,
                         haptic = HapticKind.Tick,
                         action = onShufflePlay,
                     )
@@ -550,48 +594,186 @@ internal fun DetailHeader(
 
 @Composable
 internal fun DetailPinnedTopBar(
-    visible: Boolean,
+    collapseFraction: Float,
     title: String,
     isPreview: Boolean,
     back: () -> Unit,
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (collapseFraction <= 0.02f) return
+    val ext = whispColors
     val bg = MaterialTheme.colorScheme.background
-    WhispFadeVisibility(
-        visible = visible,
-        modifier = modifier,
-        enterMs = 160,
-        exitMs = 120,
+    Row(
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = collapseFraction }
+            .background(bg.copy(alpha = 0.94f))
+            .statusBarsPadding()
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        IconAction(
+            WhispIcons.AutoMirrored.Outlined.ArrowBack,
+            if (isPreview) "返回检索" else stringResource(R.string.action_back_library),
+            ext.textPrimary,
+            action = back,
+        )
+        Text(
+            shortTitle(title).ifBlank { title },
+            style = MaterialTheme.typography.titleMedium,
+            color = ext.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier =
+                Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer {
+                    translationY = (1f - collapseFraction) * 10f
+                },
+        )
+        IconAction(
+            WhispIcons.Filled.PlayArrow,
+            stringResource(R.string.action_play_work),
+            ext.accent,
+            haptic = HapticKind.Confirm,
+            action = onPlay,
+        )
+    }
+}
+
+@Composable
+private fun SwipeableDetailTrackRow(
+    track: TrackEntity,
+    active: Boolean,
+    playing: Boolean,
+    inLibrary: Boolean,
+    onPlayTrack: () -> Unit,
+    onPlayNext: (() -> Unit)?,
+    onTrackMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
+    val haptics = rememberWhispHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val thresholdPx = with(density) { 68.dp.toPx() }
+    val maxDragPx = with(density) { 96.dp.toPx() }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    val settleX = remember { Animatable(0f) }
+    val currentPlayNext by rememberUpdatedState(onPlayNext)
+
+    Box(modifier.fillMaxWidth()) {
+        if (onPlayNext != null) {
+            val offset = if (dragging) dragX else settleX.value
+            val fraction = (offset / thresholdPx).coerceIn(0f, 1f)
+            if (fraction > 0.05f) {
+                Row(
+                    Modifier.align(Alignment.CenterStart)
+                        .padding(start = 22.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ext.accent.copy(alpha = (fraction * 0.22f).coerceAtMost(0.24f)))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .graphicsLayer { alpha = fraction },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                        contentDescription = null,
+                        tint = ext.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text("下一首", style = MaterialTheme.typography.labelSmall, color = ext.accent)
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth()
-                .background(bg.copy(alpha = 0.96f))
-                .statusBarsPadding()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 8.dp),
+                .then(
+                    if (onPlayNext != null) {
+                        Modifier.pointerInput(track.id, thresholdPx, reduced) {
+                            var crossed = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    crossed = false
+                                },
+                                onDragCancel = {
+                                    val start = dragX
+                                    scope.launch {
+                                        settleX.snapTo(start)
+                                        dragging = false
+                                        dragX = 0f
+                                        settleX.animateTo(
+                                            0f,
+                                            if (reduced) snap()
+                                            else
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    val finalX = dragX
+                                    scope.launch {
+                                        settleX.snapTo(finalX)
+                                        dragging = false
+                                        dragX = 0f
+                                        settleX.animateTo(
+                                            0f,
+                                            if (reduced) snap()
+                                            else
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                        )
+                                    }
+                                    if (finalX >= thresholdPx) {
+                                        haptics.confirm()
+                                        currentPlayNext?.invoke()
+                                    }
+                                },
+                                onHorizontalDrag = { change, amount ->
+                                    val next = (dragX + amount).coerceIn(0f, maxDragPx)
+                                    if (next > 0f || dragX > 0f) {
+                                        change.consume()
+                                        dragX = next
+                                        val nowCrossed = next >= thresholdPx
+                                        if (nowCrossed && !crossed) {
+                                            crossed = true
+                                            haptics.tick()
+                                        } else if (!nowCrossed) {
+                                            crossed = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    } else Modifier,
+                )
+                .graphicsLayer { translationX = if (dragging) dragX else settleX.value },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(
-                WhispIcons.AutoMirrored.Outlined.ArrowBack,
-                if (isPreview) "返回检索" else stringResource(R.string.action_back_library),
-                action = back,
-            )
-            Text(
-                shortTitle(title).ifBlank { title },
-                style = MaterialTheme.typography.titleMedium,
-                color = Cream,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
-            IconAction(
-                WhispIcons.Filled.PlayArrow,
-                stringResource(R.string.action_play_work),
-                Rose,
-                haptic = HapticKind.Confirm,
-                action = onPlay,
-            )
+            Box(Modifier.weight(1f)) {
+                TrackRow(track = track, active = active, playing = playing) {
+                    haptics.tick()
+                    onPlayTrack()
+                }
+            }
+            if (inLibrary) {
+                IconAction(
+                    WhispIcons.Outlined.MoreVert,
+                    "曲目操作",
+                    ext.textSecondary,
+                    haptic = HapticKind.Tick,
+                    action = onTrackMenu,
+                )
+            }
         }
     }
 }
@@ -600,14 +782,17 @@ internal fun LazyListScope.detailTracksSection(
     sections: List<TrackSection>,
     inLibrary: Boolean,
     activeTrackId: String?,
+    activePlaying: Boolean = true,
     onAddSectionToPlaylist: (TrackSection) -> Unit,
     onPlaySection: (TrackSection) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
+    onPlayNextTrack: ((TrackEntity) -> Unit)? = null,
     onTrackMenu: (TrackEntity) -> Unit,
 ) {
     sections.forEach { section ->
         if (sections.size > 1) {
             item(key = "section:${section.key}") {
+                val ext = whispColors
                 val sectionDuration =
                     remember(section.tracks) {
                         section.tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
@@ -621,19 +806,23 @@ internal fun LazyListScope.detailTracksSection(
                         Text(
                             section.title,
                             style = MaterialTheme.typography.titleMedium,
-                            color = Cream,
+                            color = ext.textPrimary,
                         )
                         val sub =
                             if (sectionDuration > 0L)
                                 "${section.tracks.size} 曲 · ${clock(sectionDuration)}"
                             else "${section.tracks.size} 曲"
-                        Text(sub, style = MaterialTheme.typography.bodySmall.tnum, color = Muted)
+                        Text(
+                            sub,
+                            style = MaterialTheme.typography.bodySmall.tnum,
+                            color = ext.textSecondary,
+                        )
                     }
                     if (inLibrary) {
                         IconAction(
                             WhispIcons.AutoMirrored.Outlined.QueueMusic,
                             "将${section.title}加入歌单",
-                            Muted,
+                            ext.textSecondary,
                             haptic = HapticKind.Tick,
                         ) {
                             onAddSectionToPlaylist(section)
@@ -642,7 +831,7 @@ internal fun LazyListScope.detailTracksSection(
                     IconAction(
                         WhispIcons.Outlined.PlayArrow,
                         "播放${section.title}",
-                        Rose,
+                        ext.accent,
                         haptic = HapticKind.Confirm,
                     ) {
                         onPlaySection(section)
@@ -651,25 +840,16 @@ internal fun LazyListScope.detailTracksSection(
             }
         }
         items(section.tracks, key = { it.id }) { track ->
-            val haptics = rememberWhispHaptics()
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    TrackRow(track, activeTrackId == track.id) {
-                        haptics.tick()
-                        onPlayTrack(track)
-                    }
-                }
-                if (inLibrary) {
-                    IconAction(
-                        WhispIcons.Outlined.MoreVert,
-                        "曲目操作",
-                        Muted,
-                        haptic = HapticKind.Tick,
-                    ) {
-                        onTrackMenu(track)
-                    }
-                }
-            }
+            val isActive = activeTrackId == track.id
+            SwipeableDetailTrackRow(
+                track = track,
+                active = isActive,
+                playing = isActive && activePlaying,
+                inLibrary = inLibrary,
+                onPlayTrack = { onPlayTrack(track) },
+                onPlayNext = onPlayNextTrack?.let { cb -> { cb(track) } },
+                onTrackMenu = { onTrackMenu(track) },
+            )
         }
     }
 }
@@ -684,7 +864,7 @@ internal fun LazyListScope.detailAttachmentsSection(
             Text(
                 "台本",
                 style = MaterialTheme.typography.titleLarge,
-                color = Cream,
+                color = whispColors.textPrimary,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
             )
         }
@@ -697,7 +877,7 @@ internal fun LazyListScope.detailAttachmentsSection(
             Text(
                 "附赠",
                 style = MaterialTheme.typography.titleLarge,
-                color = Cream,
+                color = whispColors.textPrimary,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
             )
         }

@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.whisp.R
@@ -135,6 +136,7 @@ internal fun LibraryFilterSheet(
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
@@ -149,7 +151,7 @@ internal fun LibraryFilterSheet(
                 Text(
                     "筛选作品",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 if (hasAdvancedFilter) {
@@ -157,7 +159,7 @@ internal fun LibraryFilterSheet(
                 }
                 TextButton(onClick = dismiss) { Text("完成", fontWeight = FontWeight.SemiBold) }
             }
-            Text("收听状态", style = MaterialTheme.typography.labelLarge, color = Muted)
+            Text("收听状态", style = MaterialTheme.typography.labelLarge, color = ext.textSecondary)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listenFilterOptions, key = { it.first }) { (key, label) ->
                     FilterChip(
@@ -171,7 +173,11 @@ internal fun LibraryFilterSheet(
                 }
             }
             if (sourceList.isNotEmpty()) {
-                Text("按来源筛选", style = MaterialTheme.typography.labelLarge, color = Muted)
+                Text(
+                    "按来源筛选",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ext.textSecondary,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item(key = "src-all") {
                         FilterChip(
@@ -220,12 +226,15 @@ internal fun LibraryFilterSheet(
 internal fun PlaylistTabContent(
     playlists: List<PlaylistSummary>,
     state: LazyListState,
+    modifier: Modifier = Modifier,
     onCreate: () -> Unit,
     onOpen: (PlaylistSummary) -> Unit,
     onPlay: (PlaylistSummary) -> Unit,
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     if (playlists.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             WhispEmptyState(
                 icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
                 title = "暂无自定义歌单",
@@ -242,7 +251,7 @@ internal fun PlaylistTabContent(
     }
     val bottomChrome = LocalBottomChromePadding.current
     LazyColumn(
-        Modifier.fillMaxSize(),
+        modifier.fillMaxSize(),
         state = state,
         contentPadding =
             PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp + bottomChrome),
@@ -252,7 +261,7 @@ internal fun PlaylistTabContent(
             OutlinedButton(
                 onClick = onCreate,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Icon(WhispIcons.Outlined.Add, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -261,6 +270,7 @@ internal fun PlaylistTabContent(
         }
         items(playlists, key = { it.id }) { pl ->
             WhispCardRow(
+                modifier = if (reduced) Modifier else Modifier.animateItem(),
                 padding = PaddingValues(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
                 onClick = { onOpen(pl) },
             ) {
@@ -273,14 +283,14 @@ internal fun PlaylistTabContent(
                     Text(
                         pl.name,
                         style = MaterialTheme.typography.titleMedium,
-                        color = Cream,
+                        color = ext.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "${pl.itemCount} 条曲目/片段",
                         style = MaterialTheme.typography.bodySmall.tnum,
-                        color = Muted,
+                        color = ext.textSecondary,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
@@ -288,7 +298,7 @@ internal fun PlaylistTabContent(
                     IconAction(
                         WhispIcons.Filled.PlayArrow,
                         "播放歌单",
-                        Rose,
+                        ext.accent,
                         haptic = HapticKind.Confirm,
                     ) {
                         onPlay(pl)
@@ -304,10 +314,12 @@ internal fun LibraryViewStatusBar(
     sortKey: String,
     layout: String,
     activeFilterCount: Int,
+    horizontalPadding: Dp = 16.dp,
     onOpenSort: () -> Unit,
     onOpenFilter: () -> Unit,
     onOpenLayout: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
     val sortLabel =
         remember(sortKey) {
@@ -317,7 +329,7 @@ internal fun LibraryViewStatusBar(
     val filterActive = activeFilterCount > 0
     val layoutActive = layout != LibraryLayout.GRID
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -325,7 +337,7 @@ internal fun LibraryViewStatusBar(
             icon = WhispIcons.Outlined.SwapVert,
             label = sortLabel,
             active = sortActive,
-            accent = Rose,
+            accent = ext.accent,
             description = stringResource(R.string.action_toggle_order),
         ) {
             haptics.tick()
@@ -335,7 +347,7 @@ internal fun LibraryViewStatusBar(
             icon = WhispIcons.Outlined.Tune,
             label = if (filterActive) "筛选 · $activeFilterCount" else "筛选",
             active = filterActive,
-            accent = Lavender,
+            accent = ext.secondaryAccent,
             description = "筛选作品",
         ) {
             haptics.tick()
@@ -351,7 +363,7 @@ internal fun LibraryViewStatusBar(
                     else -> "网格"
                 },
             active = layoutActive,
-            accent = Rose,
+            accent = ext.accent,
             description = stringResource(R.string.action_switch_layout),
         ) {
             haptics.tick()
@@ -361,7 +373,7 @@ internal fun LibraryViewStatusBar(
 }
 
 @Composable
-private fun StatusStripChip(
+internal fun StatusStripChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
@@ -369,6 +381,7 @@ private fun StatusStripChip(
     description: String,
     onClick: () -> Unit,
 ) {
+    val ext = whispColors
     val shape = RoundedCornerShape(999.dp)
     Row(
         Modifier.heightIn(min = 34.dp)
@@ -389,11 +402,16 @@ private fun StatusStripChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, null, tint = if (active) accent else Muted, modifier = Modifier.size(15.dp))
+        Icon(
+            icon,
+            null,
+            tint = if (active) accent else ext.textSecondary,
+            modifier = Modifier.size(15.dp),
+        )
         Text(
             label,
             style = MaterialTheme.typography.labelMedium.tnum,
-            color = if (active) accent else Muted,
+            color = if (active) accent else ext.textSecondary,
             maxLines = 1,
         )
     }
@@ -406,8 +424,10 @@ internal fun WorkQuickActionsSheet(
     onToggleFavorite: () -> Unit,
     onDownload: () -> Unit,
     onOpenDetail: () -> Unit,
+    onStartMultiSelect: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val coverImage = remember(work.coverId) { work.coverId?.let { WhispImage.Asset(it) } }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
@@ -425,7 +445,7 @@ internal fun WorkQuickActionsSheet(
                 Text(
                     shortTitle(work.title).ifBlank { work.title },
                     style = MaterialTheme.typography.titleMedium,
-                    color = Cream,
+                    color = ext.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -433,7 +453,7 @@ internal fun WorkQuickActionsSheet(
                     Text(
                         work.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
+                        color = ext.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -449,7 +469,7 @@ internal fun WorkQuickActionsSheet(
             icon = WhispIcons.Filled.PlayArrow,
             title = "立即播放",
             subtitle = "继续或从首曲开始收听",
-            tint = Rose,
+            tint = ext.accent,
         ) {
             dismiss()
             onPlay()
@@ -459,7 +479,7 @@ internal fun WorkQuickActionsSheet(
                 if (work.favorite) WhispIcons.Filled.Favorite
                 else WhispIcons.Outlined.FavoriteBorder,
             title = if (work.favorite) "取消收藏" else "加入收藏",
-            tint = Rose,
+            tint = ext.accent,
         ) {
             dismiss()
             onToggleFavorite()
@@ -469,17 +489,28 @@ internal fun WorkQuickActionsSheet(
                 icon = WhispIcons.Outlined.Download,
                 title = "离线下载整部作品",
                 subtitle = "保存到本机随时无网收听",
-                tint = Sage,
+                tint = ext.positive,
             ) {
                 dismiss()
                 onDownload()
+            }
+        }
+        onStartMultiSelect?.let { startSelect ->
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.Checklist,
+                title = "批量选择",
+                subtitle = "勾选多部作品批量收藏、下载或加入歌单",
+                tint = ext.secondaryAccent,
+            ) {
+                dismiss()
+                startSelect()
             }
         }
         WhispSheetRow(
             icon = WhispIcons.Outlined.Info,
             title = "查看作品详情",
             subtitle = "曲目列表、简介、台本与特典",
-            tint = Lavender,
+            tint = ext.secondaryAccent,
         ) {
             dismiss()
             onOpenDetail()
@@ -496,6 +527,7 @@ internal fun ContinueListeningBanner(
     onOpenDetail: () -> Unit,
     onResumePlay: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
     val reduced = LocalReducedMotion.current
     val amoled = LocalAmoledBlack.current
@@ -508,14 +540,24 @@ internal fun ContinueListeningBanner(
     val cardColor by
         animateColorAsState(
             targetValue =
-                ambient?.let { amb -> lerp(base, amb, if (amoled) 0.16f else 0.28f) } ?: base,
+                ambient?.let { amb ->
+                    lerp(
+                        base,
+                        amb,
+                        when {
+                            !ext.isDark -> 0.12f
+                            amoled -> 0.16f
+                            else -> 0.28f
+                        },
+                    )
+                } ?: base,
             animationSpec = tween(if (reduced) 0 else 280),
             label = "continue-ambient",
         )
     WhispCard(
         radius = 20.dp,
         color = cardColor,
-        border = Rose.copy(alpha = 0.26f),
+        border = ext.accent.copy(alpha = 0.26f),
         padding = PaddingValues(0.dp),
         spacing = 0.dp,
         onClick = onOpenDetail,
@@ -539,21 +581,21 @@ internal fun ContinueListeningBanner(
                     Text(
                         "继续收听",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Rose,
+                        color = ext.accent,
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (progress.positionMs > 0L) {
                         Text(
                             " · ${clock(progress.positionMs)}",
                             style = MaterialTheme.typography.labelSmall.tnum,
-                            color = Muted,
+                            color = ext.textSecondary,
                         )
                     }
                 }
                 Text(
                     shortTitle(work.title).ifBlank { work.title },
                     style = MaterialTheme.typography.titleMedium,
-                    color = Cream,
+                    color = ext.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
@@ -562,7 +604,7 @@ internal fun ContinueListeningBanner(
                     Text(
                         work.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
+                        color = ext.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 1.dp),
@@ -572,7 +614,7 @@ internal fun ContinueListeningBanner(
             Box(
                 Modifier.size(48.dp)
                     .clip(CircleShape)
-                    .background(Rose.copy(alpha = 0.18f))
+                    .background(ext.accent.copy(alpha = 0.18f))
                     .clickable {
                         haptics.confirm()
                         onResumePlay()
@@ -582,7 +624,7 @@ internal fun ContinueListeningBanner(
                 Icon(
                     WhispIcons.Filled.PlayArrow,
                     "立即继续收听",
-                    tint = Rose,
+                    tint = ext.accent,
                     modifier = Modifier.size(24.dp),
                 )
             }
@@ -596,7 +638,7 @@ internal fun ContinueListeningBanner(
                 Box(
                     Modifier.fillMaxHeight()
                         .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
-                        .background(Rose),
+                        .background(ext.accent),
                 )
             }
         }
@@ -605,6 +647,7 @@ internal fun ContinueListeningBanner(
 
 @Composable
 internal fun SeriesSummaryCard(summary: SeriesSummary, onClick: () -> Unit) {
+    val ext = whispColors
     WhispCardRow(onClick = onClick) {
         Artwork(
             image = summary.coverId?.let { WhispImage.Asset(it) },
@@ -622,18 +665,18 @@ internal fun SeriesSummaryCard(summary: SeriesSummary, onClick: () -> Unit) {
             Text(
                 summary.series,
                 style = MaterialTheme.typography.titleMedium,
-                color = Cream,
+                color = ext.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 "${summary.workCount} 部作品",
                 style = MaterialTheme.typography.bodySmall.tnum,
-                color = Muted,
+                color = ext.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
-        Icon(WhispIcons.Outlined.ChevronRight, null, tint = Muted)
+        Icon(WhispIcons.Outlined.ChevronRight, null, tint = ext.textSecondary)
     }
 }

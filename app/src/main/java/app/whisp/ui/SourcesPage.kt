@@ -128,6 +128,8 @@ internal fun SourcesPage(
     val trackIdsByWork = offlineBundle.first
     val offlineWorks = offlineBundle.second
 
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     Column(
         Modifier.fillMaxSize().statusBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -141,23 +143,28 @@ internal fun SourcesPage(
             Text(
                 stringResource(R.string.title_sources),
                 style = MaterialTheme.typography.headlineLarge,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
             IconAction(
                 WhispIcons.Outlined.Storage,
                 "存储管理",
-                Muted,
+                ext.textSecondary,
                 haptic = HapticKind.Tick,
                 action = storage,
             )
-            IconAction(WhispIcons.Outlined.Add, "添加来源", Cream, haptic = HapticKind.Tick) {
+            IconAction(
+                WhispIcons.Outlined.Add,
+                "添加来源",
+                ext.textPrimary,
+                haptic = HapticKind.Tick,
+            ) {
                 adding = true
             }
         }
         val bottomChrome = LocalBottomChromePadding.current
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().whispChromeScroll(),
             state = listState,
             contentPadding =
                 PaddingValues(
@@ -171,6 +178,7 @@ internal fun SourcesPage(
             items(sources, key = { it.id }, contentType = { "source" }) { source ->
                 val count = workCountsBySource[source.id] ?: 0
                 WhispCardRow(
+                    modifier = if (reduced) Modifier else Modifier.animateItem(),
                     padding = PaddingValues(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
                     onClick = {
                         when (source.kindType) {
@@ -183,13 +191,13 @@ internal fun SourcesPage(
                     Box(
                         Modifier.size(42.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Rose.copy(alpha = 0.14f)),
+                            .background(ext.accent.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             sourceIcon(source.kindType),
                             null,
-                            tint = Rose,
+                            tint = ext.accent,
                             modifier = Modifier.size(21.dp),
                         )
                     }
@@ -197,7 +205,7 @@ internal fun SourcesPage(
                         Text(
                             source.name,
                             style = MaterialTheme.typography.titleMedium,
-                            color = Cream,
+                            color = ext.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -230,25 +238,29 @@ internal fun SourcesPage(
                             color =
                                 if (source.error != null && source.id !in busy)
                                     MaterialTheme.colorScheme.error
-                                else Muted,
+                                else ext.textSecondary,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                     if (source.id in busy) {
                         CircularProgressIndicator(
                             Modifier.padding(end = 10.dp).size(22.dp),
-                            color = Rose,
+                            color = ext.accent,
                             strokeWidth = 2.dp,
                         )
                     } else if (source.kindType in setOf(SourceKind.ASMRONE, SourceKind.DLSITE)) {
-                        IconAction(WhispIcons.Outlined.MoreVert, "管理${source.name}", Muted) {
+                        IconAction(
+                            WhispIcons.Outlined.MoreVert,
+                            "管理${source.name}",
+                            ext.textSecondary,
+                        ) {
                             selectedId = source.id
                         }
                     } else {
                         IconAction(
                             WhispIcons.Outlined.Refresh,
                             "刷新${source.name}",
-                            Muted,
+                            ext.textSecondary,
                             haptic = HapticKind.Tick,
                         ) {
                             graph.sync.scheduleScan(source.id)
@@ -281,13 +293,13 @@ internal fun SourcesPage(
                         Text(
                             "离线",
                             style = MaterialTheme.typography.titleLarge,
-                            color = Cream,
+                            color = ext.textPrimary,
                             modifier = Modifier.weight(1f),
                         )
                         IconAction(
                             WhispIcons.Outlined.PlayArrow,
                             "继续下载",
-                            Rose,
+                            ext.accent,
                             haptic = HapticKind.Tick,
                         ) {
                             graph.offline.resumeDownloads()
@@ -295,7 +307,7 @@ internal fun SourcesPage(
                         IconAction(
                             WhispIcons.Outlined.Pause,
                             "暂停下载",
-                            Muted,
+                            ext.textSecondary,
                             haptic = HapticKind.Tick,
                         ) {
                             graph.offline.pauseDownloads()
@@ -309,6 +321,7 @@ internal fun SourcesPage(
                     graph = graph,
                     work = work,
                     trackIds = trackIds,
+                    modifier = if (reduced) Modifier else Modifier.animateItem(),
                     openWork = openWork,
                     onRemove = { confirmingRemoveOffline = work },
                     onRetry = { runAction { graph.offline.downloadWork(work.id) } },
@@ -423,10 +436,12 @@ private fun OfflineWorkRow(
     graph: AppGraph,
     work: WorkEntity,
     trackIds: List<String>,
+    modifier: Modifier = Modifier,
     openWork: (String) -> Unit,
     onRemove: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val ext = whispColors
     val uiState by
         remember(work.id, work.offlineAttachments, trackIds) {
                 graph.media.downloads
@@ -454,6 +469,7 @@ private fun OfflineWorkRow(
             .collectAsStateWithLifecycle(initialValue = OfflineWorkUiState())
 
     WhispCard(
+        modifier = modifier,
         radius = 18.dp,
         padding = PaddingValues(12.dp),
         spacing = 0.dp,
@@ -470,7 +486,7 @@ private fun OfflineWorkRow(
                 Text(
                     shortTitle(work.title).ifBlank { work.title },
                     style = MaterialTheme.typography.titleSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -485,8 +501,8 @@ private fun OfflineWorkRow(
                     color =
                         when {
                             uiState.failed -> MaterialTheme.colorScheme.error
-                            uiState.complete -> Sage
-                            else -> Muted
+                            uiState.complete -> ext.positive
+                            else -> ext.textSecondary
                         },
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -495,7 +511,7 @@ private fun OfflineWorkRow(
                 IconAction(
                     WhispIcons.Outlined.Refresh,
                     "重试下载",
-                    Muted,
+                    ext.textSecondary,
                     haptic = HapticKind.Tick,
                     action = onRetry,
                 )
@@ -503,7 +519,7 @@ private fun OfflineWorkRow(
             IconAction(
                 WhispIcons.Outlined.DeleteOutline,
                 if (uiState.complete) "移除离线副本" else "取消并移除下载",
-                Muted,
+                ext.textSecondary,
                 haptic = HapticKind.Tick,
                 action = onRemove,
             )
@@ -516,7 +532,7 @@ private fun OfflineWorkRow(
                         .padding(top = 10.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(999.dp)),
-                color = if (uiState.failed) MaterialTheme.colorScheme.error else Rose,
+                color = if (uiState.failed) MaterialTheme.colorScheme.error else ext.accent,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }

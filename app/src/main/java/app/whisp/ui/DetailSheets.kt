@@ -28,6 +28,7 @@ internal fun DetailDownloadSectionPickerSheet(
     onDownloadAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
@@ -35,13 +36,13 @@ internal fun DetailDownloadSectionPickerSheet(
             Text(
                 "选择离线下载版本",
                 style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
             )
             Text(
                 "多版本作品可只下载指定格式以节省存储空间",
                 style = MaterialTheme.typography.bodySmall,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
             )
             sections.forEach { section ->
@@ -97,7 +98,7 @@ internal fun DetailTrackMenuSheet(
             Text(
                 targetTrack.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = Cream,
+                color = whispColors.textPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
@@ -162,6 +163,7 @@ internal fun DetailDownloadManageSheet(
     onRequestRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val (offline, downloading, downloadPaused, downloadProgress) = summary
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
@@ -174,7 +176,7 @@ internal fun DetailDownloadManageSheet(
                     else -> "离线下载中 · ${(downloadProgress * 100).toInt()}%"
                 },
                 style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
             )
             if (downloading || downloadPaused) {
@@ -185,7 +187,7 @@ internal fun DetailDownloadManageSheet(
                             .padding(horizontal = 24.dp, vertical = 4.dp)
                             .height(5.dp)
                             .clip(RoundedCornerShape(999.dp)),
-                    color = Rose,
+                    color = ext.accent,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
             }

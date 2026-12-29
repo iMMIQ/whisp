@@ -28,10 +28,12 @@ internal fun WhispSheetRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
-    tint: Color = Rose,
+    tint: Color = Color.Unspecified,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val colors = whispColors
+    val resolvedTint = if (tint != Color.Unspecified) tint else colors.accent
     Row(
         Modifier.fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
@@ -40,9 +42,9 @@ internal fun WhispSheetRow(
     ) {
         Box(
             Modifier.size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(13.dp))
                 .background(
-                    if (enabled) tint.copy(alpha = 0.14f)
+                    if (enabled) resolvedTint.copy(alpha = 0.14f)
                     else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
                 ),
             contentAlignment = Alignment.Center,
@@ -50,7 +52,7 @@ internal fun WhispSheetRow(
             Icon(
                 icon,
                 null,
-                tint = if (enabled) tint else Muted.copy(alpha = 0.4f),
+                tint = if (enabled) resolvedTint else colors.textSecondary.copy(alpha = 0.4f),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -58,13 +60,15 @@ internal fun WhispSheetRow(
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (enabled) Cream else Cream.copy(alpha = 0.4f),
+                color = if (enabled) colors.textPrimary else colors.textPrimary.copy(alpha = 0.4f),
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (enabled) Muted else Muted.copy(alpha = 0.4f),
+                    color =
+                        if (enabled) colors.textSecondary
+                        else colors.textSecondary.copy(alpha = 0.4f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -73,7 +77,9 @@ internal fun WhispSheetRow(
         Icon(
             WhispIcons.Outlined.ChevronRight,
             null,
-            tint = if (enabled) Muted.copy(alpha = 0.7f) else Muted.copy(alpha = 0.25f),
+            tint =
+                if (enabled) colors.textSecondary.copy(alpha = 0.7f)
+                else colors.textSecondary.copy(alpha = 0.25f),
             modifier = Modifier.size(18.dp),
         )
     }
@@ -90,6 +96,7 @@ internal fun WhispToggleRow(
     enabled: Boolean = true,
 ) {
     val haptics = rememberWhispHaptics()
+    val colors = whispColors
     Row(
         modifier
             .fillMaxWidth()
@@ -112,13 +119,13 @@ internal fun WhispToggleRow(
             Text(
                 label,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) Cream else Cream.copy(alpha = 0.45f),
+                color = if (enabled) colors.textPrimary else colors.textPrimary.copy(alpha = 0.45f),
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    color = colors.textSecondary,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -137,16 +144,19 @@ internal fun WhispConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = whispColors
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title, color = Cream) },
-        text = { Text(message, color = Muted) },
+        shape = RoundedCornerShape(26.dp),
+        title = { Text(title, color = colors.textPrimary) },
+        text = { Text(message, color = colors.textSecondary) },
         confirmButton = {
             TextButton(enabled = !busy, onClick = onConfirm) {
                 Text(
                     confirmLabel,
-                    color = if (destructive) MaterialTheme.colorScheme.error else Rose,
+                    color = if (destructive) MaterialTheme.colorScheme.error else colors.accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         },
@@ -163,6 +173,7 @@ internal fun WhispSheet(
     dismissible: Boolean = true,
     content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
 ) {
+    val colors = whispColors
     val currentDismissible by rememberUpdatedState(dismissible)
     val sheet =
         rememberBottomSheetState(
@@ -189,9 +200,12 @@ internal fun WhispSheet(
         onDismissRequest = { if (currentDismissible) onDismissRequest() },
         sheetState = sheet,
         sheetGesturesEnabled = dismissible,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = Cream,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Muted.copy(alpha = 0.45f)) },
+        contentColor = colors.textPrimary,
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(color = colors.textSecondary.copy(alpha = 0.42f))
+        },
     ) {
         content(dismiss)
     }
@@ -216,7 +230,7 @@ internal fun WhispSheetFooter(
             enabled = !busy,
             onClick = onCancel,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             Text(cancelLabel)
         }
@@ -228,7 +242,7 @@ internal fun WhispSheetFooter(
                     Modifier.weight(1f)
                         .heightIn(min = 48.dp)
                         .then(if (confirmTag != null) Modifier.testTag(confirmTag) else Modifier),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
             ) {
                 if (confirmSpinner && busy) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -252,11 +266,12 @@ internal fun <T> WhispSelectionSheet(
     icon: ((T) -> ImageVector)? = null,
 ) {
     val haptics = rememberWhispHaptics()
+    val colors = whispColors
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Text(
             title,
             style = MaterialTheme.typography.headlineSmall,
-            color = Cream,
+            color = colors.textPrimary,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
         )
         Column(
@@ -286,7 +301,7 @@ internal fun <T> WhispSelectionSheet(
                         Icon(
                             icon(option),
                             null,
-                            tint = if (isSelected) Rose else Muted,
+                            tint = if (isSelected) colors.accent else colors.textSecondary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -297,13 +312,13 @@ internal fun <T> WhispSelectionSheet(
                         Text(
                             label(option),
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (isSelected) Rose else Cream,
+                            color = if (isSelected) colors.accent else colors.textPrimary,
                         )
                         subtitle?.invoke(option)?.let { sub ->
                             Text(
                                 sub,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Muted,
+                                color = colors.textSecondary,
                                 modifier = Modifier.padding(top = 2.dp),
                             )
                         }
@@ -312,7 +327,7 @@ internal fun <T> WhispSelectionSheet(
                         Icon(
                             WhispIcons.Outlined.Check,
                             null,
-                            tint = Rose,
+                            tint = colors.accent,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -334,16 +349,18 @@ internal fun WhispTextInputDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = whispColors
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title, color = Cream) },
+        shape = RoundedCornerShape(26.dp),
+        title = { Text(title, color = colors.textPrimary) },
         text = {
             WhispTextField(
                 value = value,
                 onValueChange = { onValueChange(it.take(maxLength)) },
                 label = label,
-                radius = 12.dp,
+                radius = 14.dp,
             )
         },
         confirmButton = {
@@ -351,7 +368,7 @@ internal fun WhispTextInputDialog(
                 enabled = value.isNotBlank(),
                 onClick = { onConfirm(value.trim()) },
             ) {
-                Text(confirmLabel, color = Rose)
+                Text(confirmLabel, color = colors.accent, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

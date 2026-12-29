@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -47,11 +48,18 @@ private class RootEntryHostState {
     var sharedTransitionActive by mutableStateOf(false)
     var miniTransition by mutableStateOf(false)
     var useNavRail by mutableStateOf(false)
-    var background by mutableStateOf(androidx.compose.ui.graphics.Color.Black)
+    var background by mutableStateOf(Color.Black)
     var currentWork by mutableStateOf<WorkDetails?>(null)
     var currentTrack by mutableStateOf<TrackEntity?>(null)
+    var isPlaying by mutableStateOf(false)
     var asmrSourceId by mutableStateOf<String?>(null)
 }
+
+private fun Any.isDetailDestination(): Boolean =
+    this is WhispRoute.Detail || this is WhispRoute.AsmrPreview || this is WhispRoute.DlsiteWork
+
+private fun Any.isDrillDestination(): Boolean =
+    this is WhispRoute.AsmrOne || this is WhispRoute.Dlsite || this is WhispRoute.Storage
 
 @Composable
 private fun WhispRouteFrame(
@@ -149,7 +157,12 @@ fun WhispRoot(
         onPauseOrDispose {}
     }
     val effectiveReduceMotion = settings.reduceMotion || systemReducedMotion
-    WhispTheme(reduceMotion = effectiveReduceMotion, amoledBlack = settings.amoledBlack) {
+    WhispTheme(
+        reduceMotion = effectiveReduceMotion,
+        amoledBlack = settings.amoledBlack,
+        themeMode = settings.themeMode,
+        dynamicColor = settings.dynamicColor,
+    ) {
         val bg = MaterialTheme.colorScheme.background
         val sources by graph.library.sourceList.collectAsStateWithLifecycle()
         val cacheEpoch by graph.images.cacheEpoch.collectAsStateWithLifecycle()
@@ -157,6 +170,9 @@ fun WhispRoot(
         val audioOnly by graph.playback.audioOnly.collectAsStateWithLifecycle()
         val hasVideo by
             remember(graph) { graph.playback.state.map { it.hasVideo }.distinctUntilChanged() }
+                .collectAsStateWithLifecycle(initialValue = false)
+        val isPlaying by
+            remember(graph) { graph.playback.state.map { it.playing }.distinctUntilChanged() }
                 .collectAsStateWithLifecycle(initialValue = false)
         val current = activeSession?.first
         val currentTrack = activeSession?.second
@@ -175,7 +191,12 @@ fun WhispRoot(
             }
         SideEffect { previousRouteRef.value = route }
         val snackbar = remember { SnackbarHostState() }
+        val chromeScroll = remember { ChromeScrollState() }
+        var miniExpandProgress by remember { mutableFloatStateOf(0f) }
         val scope = rememberCoroutineScope()
+
+        LaunchedEffect(navigator.activeTabIndex, route) { chromeScroll.show() }
+        LaunchedEffect(isPlayerRoute) { if (isPlayerRoute) miniExpandProgress = 0f }
 
         WhispRootSideEffects(
             graph = graph,
@@ -194,11 +215,11 @@ fun WhispRoot(
         val showMini = !isPlayerRoute && current != null && currentTrack != null
         val containerWidthDp =
             with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
-        // Use standard Material 3 Medium breakpoint (600dp) and keep the NavRail persistent across
-        // child destinations (except fullscreen Player) to avoid layout jumps on push/pop.
+        // Use Material 3 Medium (600dp) for NavRail and Expanded (840dp) for wide drawer rail.
         val useNavRail = containerWidthDp >= 600.dp && !isPlayerRoute
-        val showBottomNavBar = showBottomNav && !useNavRail
-        val showAnyBottom = showMini || showBottomNavBar
+        val expandedNavRail = containerWidthDp >= 840.dp
+        val showBottomNavBar = showBottomNav && !useNavRail && chromeScroll.bottomBarVisible
+        val showAnyBottom = showMini || (showBottomNav && !useNavRail)
 
         SharedTransitionLayout(Modifier.fillMaxSize()) {
             val shared = this
@@ -210,23 +231,23 @@ fun WhispRoot(
                 LocalVideoBoundsReporter provides onVideoBoundsChanged,
                 LocalPipMode provides pipVideoActive,
                 LocalAppLocked provides appLocked,
+                LocalChromeScrollState provides chromeScroll,
             ) {
                 Box(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxSize().background(bg)) {
                         AnimatedVisibility(
                             visible = useNavRail,
                             enter =
-                                if (effectiveReduceMotion)
-                                    androidx.compose.animation.EnterTransition.None
+                                if (effectiveReduceMotion) EnterTransition.None
                                 else expandHorizontally(expandFrom = Alignment.Start) + fadeIn(),
                             exit =
-                                if (effectiveReduceMotion)
-                                    androidx.compose.animation.ExitTransition.None
+                                if (effectiveReduceMotion) ExitTransition.None
                                 else
                                     shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(),
                         ) {
                             WhispNavRail(
                                 activeTabIndex = navigator.activeTabIndex,
+                                expanded = expandedNavRail,
                                 onSelect = navigator::selectTab,
                             )
                         }
@@ -246,7 +267,7 @@ fun WhispRoot(
                                         containerColor = MaterialTheme.colorScheme.inverseSurface,
                                         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                                         actionColor = MaterialTheme.colorScheme.inversePrimary,
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(16.dp),
                                     )
                                 }
                             },
@@ -263,12 +284,12 @@ fun WhispRoot(
                                                 .background(
                                                     Brush.verticalGradient(
                                                         0.0f to Color.Transparent,
-                                                        0.22f to bg.copy(alpha = 0.88f),
-                                                        0.55f to bg.copy(alpha = 0.96f),
-                                                        1.0f to bg,
+                                                        0.48f to bg.copy(alpha = 0.56f),
+                                                        1.0f to bg.copy(alpha = 0.90f),
                                                     ),
                                                 )
-                                                .navigationBarsPadding(),
+                                                .navigationBarsPadding()
+                                                .padding(bottom = 2.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
                                             if (current != null && currentTrack != null) {
@@ -277,33 +298,46 @@ fun WhispRoot(
                                                     detail = current,
                                                     track = currentTrack,
                                                     shareCover = miniTransition,
+                                                    artworkDynamicAccent =
+                                                        settings.artworkDynamicAccent,
+                                                    onExpandProgress = { miniExpandProgress = it },
                                                     onClick = { navigator.push(WhispRoute.Player) },
                                                 )
                                             }
                                             AnimatedVisibility(
                                                 visible = showBottomNavBar,
                                                 enter =
-                                                    if (effectiveReduceMotion) {
-                                                        androidx.compose.animation.EnterTransition
-                                                            .None
-                                                    } else fadeIn(tween(160)) + expandVertically(),
+                                                    if (effectiveReduceMotion) EnterTransition.None
+                                                    else
+                                                        fadeIn(tween(180)) +
+                                                            expandVertically(
+                                                                expandFrom = Alignment.Bottom,
+                                                            ) +
+                                                            slideInVertically(
+                                                                spring(
+                                                                    dampingRatio =
+                                                                        Spring.DampingRatioNoBouncy,
+                                                                    stiffness =
+                                                                        Spring.StiffnessMedium,
+                                                                ),
+                                                            ) {
+                                                                it / 2
+                                                            },
                                                 exit =
-                                                    if (effectiveReduceMotion) {
-                                                        androidx.compose.animation.ExitTransition
-                                                            .None
-                                                    } else fadeOut(tween(120)) + shrinkVertically(),
+                                                    if (effectiveReduceMotion) ExitTransition.None
+                                                    else
+                                                        fadeOut(tween(130)) +
+                                                            shrinkVertically(
+                                                                shrinkTowards = Alignment.Bottom,
+                                                            ) +
+                                                            slideOutVertically(tween(140)) {
+                                                                it / 2
+                                                            },
                                             ) {
-                                                Column(
+                                                Box(
                                                     Modifier.fillMaxWidth(),
-                                                    horizontalAlignment =
-                                                        Alignment.CenterHorizontally,
+                                                    contentAlignment = Alignment.Center,
                                                 ) {
-                                                    HorizontalDivider(
-                                                        thickness = 0.5.dp,
-                                                        color =
-                                                            MaterialTheme.colorScheme
-                                                                .outlineVariant,
-                                                    )
                                                     WhispBottomNav(
                                                         activeTabIndex = navigator.activeTabIndex,
                                                         onSelect = navigator::selectTab,
@@ -324,6 +358,7 @@ fun WhispRoot(
                             entryHost.background = bg
                             entryHost.currentWork = current
                             entryHost.currentTrack = currentTrack
+                            entryHost.isPlaying = isPlaying
                             entryHost.asmrSourceId =
                                 sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
                             val navEntryProvider =
@@ -335,6 +370,7 @@ fun WhispRoot(
                                                     graph = graph,
                                                     activeMiniWorkId =
                                                         entryHost.currentWork?.work?.id,
+                                                    isPlaying = entryHost.isPlaying,
                                                     reselectTick = navigator.tabReselects[0],
                                                     open = {
                                                         navigator.push(
@@ -540,8 +576,7 @@ fun WhispRoot(
                                     }
                                 }
                             // Keep one SaveableStateHolder decorator per top-level tab stack so
-                            // switching tabs preserves each tab's rememberSaveable
-                            // scroll/filter/query
+                            // switching tabs preserves each tab's rememberSaveable scroll/filter
                             // state.
                             val activeEntries =
                                 navigator.tabStacks
@@ -556,89 +591,177 @@ fun WhispRoot(
                                         )
                                     }[navigator.activeTabIndex]
                             val reducedFade = fadeIn(tween(100)) togetherWith fadeOut(tween(100))
-                            NavDisplay(
-                                entries = activeEntries,
-                                onBack = navigator::popBack,
-                                modifier = Modifier.fillMaxSize(),
-                                transitionSpec = {
-                                    when {
-                                        effectiveReduceMotion -> reducedFade
-                                        targetState.key is WhispRoute.Player ->
-                                            (fadeIn(tween(240)) +
-                                                slideInVertically(
-                                                    spring(
-                                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                                        stiffness = Spring.StiffnessMediumLow,
-                                                    ),
-                                                ) {
-                                                    it / 12
-                                                }) togetherWith fadeOut(tween(160))
-                                        else -> fadeIn(tween(220)) togetherWith fadeOut(tween(150))
-                                    }
-                                },
-                                popTransitionSpec = {
-                                    when {
-                                        effectiveReduceMotion -> reducedFade
-                                        initialState.key is WhispRoute.Player ->
-                                            fadeIn(tween(180, delayMillis = 40)) togetherWith
-                                                (fadeOut(tween(140)) +
-                                                    slideOutVertically(
+                            Box(Modifier.fillMaxSize()) {
+                                NavDisplay(
+                                    entries = activeEntries,
+                                    onBack = navigator::popBack,
+                                    modifier =
+                                        Modifier.fillMaxSize().graphicsLayer {
+                                            if (!effectiveReduceMotion && miniExpandProgress > 0f) {
+                                                val s = 1f - miniExpandProgress * 0.022f
+                                                scaleX = s
+                                                scaleY = s
+                                            }
+                                        },
+                                    transitionSpec = {
+                                        when {
+                                            effectiveReduceMotion -> reducedFade
+                                            targetState.key is WhispRoute.Player ->
+                                                (fadeIn(tween(240)) +
+                                                    scaleIn(
+                                                        tween(240, easing = FastOutSlowInEasing),
+                                                        initialScale = 0.96f,
+                                                        transformOrigin = TransformOrigin(0.5f, 1f),
+                                                    ) +
+                                                    slideInVertically(
+                                                        spring(
+                                                            dampingRatio =
+                                                                Spring.DampingRatioNoBouncy,
+                                                            stiffness = Spring.StiffnessMediumLow,
+                                                        ),
+                                                    ) {
+                                                        it / 5
+                                                    }) togetherWith
+                                                    (fadeOut(tween(160)) +
+                                                        scaleOut(
+                                                            tween(180),
+                                                            targetScale = 0.97f,
+                                                        ))
+                                            targetState.key.isDetailDestination() ->
+                                                (fadeIn(tween(220)) +
+                                                    scaleIn(
+                                                        tween(220, easing = FastOutSlowInEasing),
+                                                        initialScale = 0.95f,
+                                                    )) togetherWith
+                                                    (fadeOut(tween(150)) +
+                                                        scaleOut(
+                                                            tween(150),
+                                                            targetScale = 1.02f,
+                                                        ))
+                                            targetState.key.isDrillDestination() ->
+                                                (fadeIn(tween(210)) +
+                                                    slideInHorizontally(
                                                         spring(
                                                             dampingRatio =
                                                                 Spring.DampingRatioNoBouncy,
                                                             stiffness = Spring.StiffnessMedium,
                                                         ),
                                                     ) {
-                                                        it / 10
-                                                    })
-                                        else ->
-                                            fadeIn(tween(180, delayMillis = 60)) togetherWith
-                                                fadeOut(tween(100))
-                                    }
-                                },
-                                predictivePopTransitionSpec = { edge ->
-                                    when {
-                                        effectiveReduceMotion -> reducedFade
-                                        initialState.key is WhispRoute.Player ->
-                                            // Match the bottom-sheet vertical spatial metaphor for
-                                            // Player.
-                                            (fadeIn(tween(240), initialAlpha = .72f) +
-                                                scaleIn(
-                                                    tween(240),
-                                                    initialScale = .98f,
-                                                )) togetherWith
-                                                (slideOutVertically(tween(240)) { it / 5 } +
-                                                    scaleOut(
-                                                        tween(240),
-                                                        targetScale = .94f,
-                                                        transformOrigin = TransformOrigin(0.5f, 1f),
-                                                    ) +
-                                                    fadeOut(tween(180)))
-                                        else -> {
-                                            val direction =
-                                                if (edge == NavigationEvent.EDGE_RIGHT) -1 else 1
-                                            (fadeIn(tween(260), initialAlpha = .72f) +
-                                                scaleIn(
-                                                    tween(260),
-                                                    initialScale = .99f,
-                                                )) togetherWith
-                                                (slideOutHorizontally(tween(260)) {
-                                                    direction * it / 6
-                                                } +
-                                                    scaleOut(
-                                                        tween(260),
-                                                        targetScale = .94f,
-                                                        transformOrigin =
-                                                            TransformOrigin(
-                                                                if (direction > 0) 0f else 1f,
-                                                                .5f,
-                                                            ),
-                                                    ) +
-                                                    fadeOut(tween(180)))
+                                                        it / 8
+                                                    }) togetherWith
+                                                    (fadeOut(tween(140)) +
+                                                        slideOutHorizontally(tween(180)) {
+                                                            -it / 14
+                                                        })
+                                            else ->
+                                                fadeIn(tween(190)) togetherWith fadeOut(tween(130))
                                         }
-                                    }
-                                },
-                            )
+                                    },
+                                    popTransitionSpec = {
+                                        when {
+                                            effectiveReduceMotion -> reducedFade
+                                            initialState.key is WhispRoute.Player ->
+                                                (fadeIn(tween(190, delayMillis = 30)) +
+                                                    scaleIn(
+                                                        tween(220),
+                                                        initialScale = 0.97f,
+                                                    )) togetherWith
+                                                    (fadeOut(tween(150)) +
+                                                        scaleOut(
+                                                            tween(180),
+                                                            targetScale = 0.95f,
+                                                            transformOrigin =
+                                                                TransformOrigin(0.5f, 1f),
+                                                        ) +
+                                                        slideOutVertically(
+                                                            spring(
+                                                                dampingRatio =
+                                                                    Spring.DampingRatioNoBouncy,
+                                                                stiffness = Spring.StiffnessMedium,
+                                                            ),
+                                                        ) {
+                                                            it / 5
+                                                        })
+                                            initialState.key.isDetailDestination() ->
+                                                (fadeIn(tween(190, delayMillis = 40)) +
+                                                    scaleIn(
+                                                        tween(200),
+                                                        initialScale = 1.02f,
+                                                    )) togetherWith
+                                                    (fadeOut(tween(130)) +
+                                                        scaleOut(
+                                                            tween(150),
+                                                            targetScale = 0.95f,
+                                                        ))
+                                            initialState.key.isDrillDestination() ->
+                                                (fadeIn(tween(190, delayMillis = 30)) +
+                                                    slideInHorizontally(tween(200)) {
+                                                        -it / 14
+                                                    }) togetherWith
+                                                    (fadeOut(tween(140)) +
+                                                        slideOutHorizontally(tween(180)) {
+                                                            it / 8
+                                                        })
+                                            else ->
+                                                fadeIn(tween(180, delayMillis = 40)) togetherWith
+                                                    fadeOut(tween(100))
+                                        }
+                                    },
+                                    predictivePopTransitionSpec = { edge ->
+                                        when {
+                                            effectiveReduceMotion -> reducedFade
+                                            initialState.key is WhispRoute.Player ->
+                                                (fadeIn(tween(240), initialAlpha = .72f) +
+                                                    scaleIn(
+                                                        tween(240),
+                                                        initialScale = .98f,
+                                                    )) togetherWith
+                                                    (slideOutVertically(tween(240)) { it / 5 } +
+                                                        scaleOut(
+                                                            tween(240),
+                                                            targetScale = .94f,
+                                                            transformOrigin =
+                                                                TransformOrigin(0.5f, 1f),
+                                                        ) +
+                                                        fadeOut(tween(180)))
+                                            else -> {
+                                                val direction =
+                                                    if (edge == NavigationEvent.EDGE_RIGHT) -1
+                                                    else 1
+                                                (fadeIn(tween(260), initialAlpha = .72f) +
+                                                    scaleIn(
+                                                        tween(260),
+                                                        initialScale = .99f,
+                                                    )) togetherWith
+                                                    (slideOutHorizontally(tween(260)) {
+                                                        direction * it / 6
+                                                    } +
+                                                        scaleOut(
+                                                            tween(260),
+                                                            targetScale = .94f,
+                                                            transformOrigin =
+                                                                TransformOrigin(
+                                                                    if (direction > 0) 0f else 1f,
+                                                                    .5f,
+                                                                ),
+                                                        ) +
+                                                        fadeOut(tween(180)))
+                                            }
+                                        }
+                                    },
+                                )
+                                // Continuous veil responding to upward MiniPlayer drag-to-expand.
+                                if (!isPlayerRoute && miniExpandProgress > 0.005f) {
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .background(
+                                                Color.Black.copy(
+                                                    alpha = miniExpandProgress * 0.36f,
+                                                ),
+                                            ),
+                                    )
+                                }
+                            }
                         }
                     }
                     if (pipVideoActive) {
@@ -656,6 +779,8 @@ private fun MiniPlayerSlot(
     detail: WorkDetails,
     track: TrackEntity,
     shareCover: Boolean,
+    artworkDynamicAccent: Boolean,
+    onExpandProgress: (Float) -> Unit,
     onClick: () -> Unit,
 ) {
     val state by graph.playback.state.collectAsStateWithLifecycle()
@@ -674,6 +799,8 @@ private fun MiniPlayerSlot(
         playback = graph.playback,
         onToggle = graph.playback::togglePlay,
         shareCover = shareCover,
+        artworkDynamicAccent = artworkDynamicAccent,
+        onExpandProgress = onExpandProgress,
         onClick = onClick,
     )
 }

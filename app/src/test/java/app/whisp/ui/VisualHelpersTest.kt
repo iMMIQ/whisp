@@ -3,6 +3,7 @@ package app.whisp.ui
 
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -10,6 +11,7 @@ import app.whisp.data.LibraryLayout
 import app.whisp.data.LibrarySort
 import app.whisp.data.ProgressEntity
 import app.whisp.data.Settings
+import app.whisp.data.ThemeMode
 import app.whisp.data.TrackSummary
 import org.junit.Assert.*
 import org.junit.Test
@@ -186,5 +188,55 @@ class VisualHelpersTest {
         val side = AudioComfortPreset.SIDE_SLEEP.apply(base)
         assertTrue(side.monoAudio)
         assertTrue(side.nightDynamics)
+    }
+
+    @Test
+    fun themeAndAppearanceSettingsNormalizeSafely() {
+        val defaults = Settings()
+        assertEquals(ThemeMode.DARK, defaults.themeMode)
+        assertFalse(defaults.dynamicColor)
+        assertTrue(defaults.artworkDynamicAccent)
+        assertTrue(defaults.subtitleAlignLeft)
+
+        assertEquals(
+            ThemeMode.LIGHT,
+            defaults.copy(themeMode = ThemeMode.LIGHT).normalized().themeMode,
+        )
+        assertEquals(
+            ThemeMode.SYSTEM,
+            defaults.copy(themeMode = ThemeMode.SYSTEM).normalized().themeMode,
+        )
+        assertEquals(
+            ThemeMode.DARK,
+            defaults.copy(themeMode = "unknown-mode").normalized().themeMode,
+        )
+    }
+
+    @Test
+    fun deriveArtworkAccentMaintainsContrastAndGrayscaleFallback() {
+        // Near-grayscale ambient falls back to brand rose in dark mode
+        val grayAccentDark = deriveArtworkAccent(Color(0xFF282828), isDark = true)
+        assertEquals(Rose, grayAccentDark)
+
+        // Saturated cyan-blue cover produces luminous pastel accent in dark mode and deep readable
+        // accent in light mode
+        val blueSeed = Color(0xFF223D54)
+        val darkAccent = deriveArtworkAccent(blueSeed, isDark = true)
+        val lightAccent = deriveArtworkAccent(blueSeed, isDark = false)
+        val darkHsv = FloatArray(3)
+        val lightHsv = FloatArray(3)
+        AndroidColor.colorToHSV(darkAccent.toArgb(), darkHsv)
+        AndroidColor.colorToHSV(lightAccent.toArgb(), lightHsv)
+        assertTrue("Dark accent must stay luminous (${darkHsv[2]})", darkHsv[2] >= 0.83f)
+        assertTrue("Light accent must stay deep enough (${lightHsv[2]})", lightHsv[2] <= 0.67f)
+
+        val darkContainer = deriveArtworkContainer(darkAccent, isDark = true)
+        val lightContainer = deriveArtworkContainer(lightAccent, isDark = false)
+        val dcHsv = FloatArray(3)
+        val lcHsv = FloatArray(3)
+        AndroidColor.colorToHSV(darkContainer.toArgb(), dcHsv)
+        AndroidColor.colorToHSV(lightContainer.toArgb(), lcHsv)
+        assertTrue("Dark container must stay dark (${dcHsv[2]})", dcHsv[2] <= 0.32f)
+        assertTrue("Light container must stay soft (${lcHsv[2]})", lcHsv[2] >= 0.92f)
     }
 }

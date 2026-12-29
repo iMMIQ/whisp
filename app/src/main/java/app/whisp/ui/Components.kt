@@ -12,8 +12,10 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -27,6 +29,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -41,10 +46,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,6 +75,61 @@ import app.whisp.R
 import app.whisp.data.TextEncoding
 import kotlinx.coroutines.launch
 
+/** Subtle tactile press scale micro-interaction respecting reduced motion. */
+internal fun Modifier.whispPressScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.975f,
+): Modifier = composed {
+    val reduced = LocalReducedMotion.current
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by
+        animateFloatAsState(
+            targetValue = if (pressed && !reduced) pressedScale else 1f,
+            animationSpec =
+                if (reduced) snap()
+                else
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessHigh,
+                    ),
+            label = "whisp-press-scale",
+        )
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/** Diagonal shimmer sweep brush for modern skeleton loading placeholders. */
+@Composable
+internal fun rememberShimmerBrush(): Brush {
+    val reduced = LocalReducedMotion.current
+    val base = MaterialTheme.colorScheme.surfaceContainerHighest
+    if (reduced) {
+        return remember(base) {
+            Brush.linearGradient(listOf(base.copy(alpha = 0.42f), base.copy(alpha = 0.42f)))
+        }
+    }
+    val highlight = whispColors.textPrimary.copy(alpha = if (whispColors.isDark) 0.12f else 0.35f)
+    val transition = rememberInfiniteTransition(label = "whisp-shimmer")
+    val progress by
+        transition.animateFloat(
+            initialValue = -0.6f,
+            targetValue = 1.6f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+            label = "whisp-shimmer-x",
+        )
+    return Brush.linearGradient(
+        colors = listOf(base.copy(alpha = 0.38f), highlight, base.copy(alpha = 0.38f)),
+        start = Offset(progress * 700f - 280f, progress * 220f - 120f),
+        end = Offset(progress * 700f + 220f, progress * 220f + 160f),
+    )
+}
+
 @Composable
 internal fun WhispSearchBar(
     value: String,
@@ -79,26 +141,40 @@ internal fun WhispSearchBar(
     clearLabel: String = "清空搜索",
     submitLabel: String = "搜索",
 ) {
+    val colors = whispColors
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
         singleLine = true,
-        shape = RoundedCornerShape(18.dp),
-        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Cream, fontSize = 15.sp),
-        placeholder = { Text(placeholder, color = Muted.copy(alpha = 0.8f), fontSize = 15.sp) },
+        shape = RoundedCornerShape(22.dp),
+        textStyle =
+            MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary, fontSize = 15.sp),
+        placeholder = {
+            Text(placeholder, color = colors.textSecondary.copy(alpha = 0.8f), fontSize = 15.sp)
+        },
         leadingIcon = {
-            Icon(WhispIcons.Outlined.Search, null, tint = Muted, modifier = Modifier.size(20.dp))
+            Icon(
+                WhispIcons.Outlined.Search,
+                null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(20.dp),
+            )
         },
         trailingIcon = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (value.isNotEmpty()) {
-                    IconAction(WhispIcons.Outlined.Close, clearLabel, Muted) {
+                    IconAction(WhispIcons.Outlined.Close, clearLabel, colors.textSecondary) {
                         if (onClear != null) onClear() else onValueChange("")
                     }
                 }
                 if (onSubmit != null) {
-                    IconAction(WhispIcons.Outlined.Search, submitLabel, Rose, action = onSubmit)
+                    IconAction(
+                        WhispIcons.Outlined.Search,
+                        submitLabel,
+                        colors.accent,
+                        action = onSubmit,
+                    )
                 }
             }
         },
@@ -106,9 +182,9 @@ internal fun WhispSearchBar(
             OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                focusedBorderColor = Rose.copy(alpha = 0.7f),
+                focusedBorderColor = colors.accent.copy(alpha = 0.72f),
                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                cursorColor = Rose,
+                cursorColor = colors.accent,
             ),
         keyboardOptions =
             if (onSubmit != null) KeyboardOptions(imeAction = ImeAction.Search)
@@ -128,6 +204,7 @@ internal fun <T> WhispTabBar(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val reduced = LocalReducedMotion.current
+    val colors = whispColors
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -135,40 +212,40 @@ internal fun <T> WhispTabBar(
         Row(
             modifier =
                 Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             options.forEach { (value, label) ->
                 val isSelected = selected == value
                 val bg by
                     animateColorAsState(
-                        if (isSelected) Rose.copy(alpha = 0.16f) else Color.Transparent,
+                        if (isSelected) colors.accent.copy(alpha = 0.16f) else Color.Transparent,
                         tween(if (reduced) 0 else 160),
                         label = "tab-bg",
                     )
                 val fg by
                     animateColorAsState(
-                        if (isSelected) Rose else Muted,
+                        if (isSelected) colors.accent else colors.textSecondary,
                         tween(if (reduced) 0 else 160),
                         label = "tab-fg",
                     )
                 val border by
                     animateColorAsState(
-                        if (isSelected) Rose.copy(alpha = 0.30f) else Color.Transparent,
+                        if (isSelected) colors.accent.copy(alpha = 0.32f) else Color.Transparent,
                         tween(if (reduced) 0 else 160),
                         label = "tab-border",
                     )
                 Box(
-                    Modifier.heightIn(min = 48.dp)
+                    Modifier.heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(bg)
-                        .border(0.5.dp, border, RoundedCornerShape(999.dp))
+                        .border(0.75.dp, border, RoundedCornerShape(999.dp))
                         .selectable(
                             selected = isSelected,
                             role = androidx.compose.ui.semantics.Role.Tab,
                             onClick = { onSelect(value) },
                         )
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 15.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -193,25 +270,38 @@ internal fun WhispEmptyState(
     subtitle: String? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
+    val colors = whispColors
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(64.dp)
+            Modifier.size(68.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface)
-                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            colors.accent.copy(alpha = 0.16f),
+                            MaterialTheme.colorScheme.surface,
+                        ),
+                    ),
+                )
+                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = Rose.copy(alpha = 0.85f), modifier = Modifier.size(28.dp))
+            Icon(
+                icon,
+                null,
+                tint = colors.accent.copy(alpha = 0.90f),
+                modifier = Modifier.size(28.dp),
+            )
         }
         Spacer(Modifier.height(16.dp))
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
-            color = Cream,
+            color = colors.textPrimary,
             textAlign = TextAlign.Center,
         )
         if (!subtitle.isNullOrBlank()) {
@@ -219,7 +309,7 @@ internal fun WhispEmptyState(
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Muted,
+                color = colors.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
@@ -288,8 +378,10 @@ internal fun AnimatedPlayingBars(
                     (0.45f + 0.52f * ((kotlin.math.sin(p * twoPi + 2.1) + 1.0) * 0.5).toFloat()),
                     (0.32f + 0.54f * ((kotlin.math.sin(p * twoPi + 4.2) + 1.0) * 0.5).toFloat()),
                 )
-            } else {
+            } else if (active) {
                 floatArrayOf(0.46f, 0.86f, 0.62f)
+            } else {
+                floatArrayOf(0.30f, 0.42f, 0.30f)
             }
         heights.forEachIndexed { idx, frac ->
             val h = size.height * frac.coerceIn(0.24f, 0.96f)
@@ -308,7 +400,7 @@ internal fun AnimatedPlayingBars(
 internal fun IconAction(
     icon: ImageVector,
     label: String,
-    tint: Color = Cream,
+    tint: Color = Color.Unspecified,
     enabled: Boolean = true,
     feedback: Boolean = false,
     haptic: HapticKind = if (feedback) HapticKind.Confirm else HapticKind.None,
@@ -318,6 +410,9 @@ internal fun IconAction(
     val haptics = rememberWhispHaptics()
     val backdrop = LocalCoverControls.current
     val reduced = LocalReducedMotion.current
+    val colors = whispColors
+    val resolvedTint =
+        if (tint != Color.Unspecified) tint else if (backdrop) Cream else colors.textPrimary
     val scope = rememberCoroutineScope()
     val popScale = remember { Animatable(1f) }
     IconButton(
@@ -346,8 +441,8 @@ internal fun IconAction(
             (if (backdrop)
                     Modifier.padding(2.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = .46f))
-                        .border(0.5.dp, Cream.copy(alpha = 0.12f), CircleShape)
+                        .background(ScrimDark.copy(alpha = .50f))
+                        .border(0.6.dp, Cream.copy(alpha = 0.16f), CircleShape)
                 else Modifier)
                 .then(
                     if (stateDescription != null)
@@ -358,7 +453,7 @@ internal fun IconAction(
         Icon(
             icon,
             label,
-            tint = if (enabled) tint else tint.copy(alpha = .35f),
+            tint = if (enabled) resolvedTint else resolvedTint.copy(alpha = .35f),
             modifier =
                 if (feedback && !reduced)
                     Modifier.graphicsLayer {
@@ -472,24 +567,34 @@ internal fun WhispCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(radius)
+    val interactive = onClick != null || onLongClick != null
+    val interactionSource = remember { MutableInteractionSource() }
     val interactionModifier =
         when {
             onClick != null && onLongClick != null ->
                 Modifier.combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
                     hapticFeedbackEnabled = LocalTouchFeedback.current,
                     onClick = onClick,
                     onLongClickLabel = "快捷操作",
                     onLongClick = onLongClick,
                 )
-            onClick != null -> Modifier.clickable(onClick = onClick)
+            onClick != null ->
+                Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onClick,
+                )
             else -> Modifier
         }
     Column(
         modifier
             .fillMaxWidth()
+            .then(if (interactive) Modifier.whispPressScale(interactionSource) else Modifier)
             .clip(shape)
             .background(color)
-            .border(0.5.dp, border, shape)
+            .border(0.6.dp, border, shape)
             .then(interactionModifier)
             .padding(padding),
         verticalArrangement = Arrangement.spacedBy(spacing),
@@ -508,13 +613,23 @@ internal fun WhispCardRow(
     content: @Composable RowScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(radius)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.whispPressScale(interactionSource) else Modifier)
             .clip(shape)
             .background(color)
-            .border(0.5.dp, border, shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .border(0.6.dp, border, shape)
+            .then(
+                if (onClick != null)
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = ripple(),
+                        onClick = onClick,
+                    )
+                else Modifier,
+            )
             .padding(padding),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -605,8 +720,13 @@ internal fun WhispErrorBanner(
         modifier
             .fillMaxWidth()
             .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
+            .border(
+                0.5.dp,
+                MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                RoundedCornerShape(14.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

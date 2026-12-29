@@ -3,6 +3,13 @@ package app.whisp.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -10,13 +17,16 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -43,12 +53,15 @@ internal enum class LibraryTab(@param:StringRes val labelRes: Int) {
 internal fun LibraryPage(
     graph: AppGraph,
     activeMiniWorkId: String? = null,
+    isPlaying: Boolean = false,
     reselectTick: Int = 0,
     open: (String) -> Unit,
     resumePlay: (String) -> Unit = open,
     sources: () -> Unit,
     openPlayer: () -> Unit = {},
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     val visibleCount by graph.library.visibleWorkCount.collectAsStateWithLifecycle()
     val seriesSummaries by graph.library.seriesSummaries.collectAsStateWithLifecycle()
     val playlists by graph.library.playlists.collectAsStateWithLifecycle()
@@ -77,6 +90,9 @@ internal fun LibraryPage(
     var creatingPlaylist by rememberSaveable { mutableStateOf(false) }
     var newPlaylistName by rememberSaveable { mutableStateOf("") }
     var quickActionWork by remember { mutableStateOf<WorkEntity?>(null) }
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedWorkIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchPlaylistWorkIds by remember { mutableStateOf<List<String>?>(null) }
     val allGridState = rememberLazyGridState()
     val allListState = rememberLazyListState()
     val favGridState = rememberLazyGridState()
@@ -121,9 +137,25 @@ internal fun LibraryPage(
         filterTag = ""
     }
 
-    // Intercept system back for in-page series drilldown and search bar expansion.
-    BackHandler(enabled = series != null) { series = null }
-    BackHandler(enabled = searching && series == null) {
+    fun exitSelectionMode() {
+        selectionMode = false
+        selectedWorkIds = emptySet()
+    }
+
+    fun toggleWorkSelected(workId: String) {
+        haptics.tick()
+        val next =
+            if (workId in selectedWorkIds) selectedWorkIds - workId else selectedWorkIds + workId
+        selectedWorkIds = next
+        if (next.isEmpty()) selectionMode = false
+    }
+
+    LaunchedEffect(tab, series) { exitSelectionMode() }
+
+    // Intercept system back for selection mode, series drilldown, and search bar expansion.
+    BackHandler(enabled = selectionMode) { exitSelectionMode() }
+    BackHandler(enabled = !selectionMode && series != null) { series = null }
+    BackHandler(enabled = !selectionMode && searching && series == null) {
         searching = false
         query = ""
     }
@@ -140,6 +172,7 @@ internal fun LibraryPage(
 
     LaunchedEffect(reselectTick) {
         if (reselectTick > 0) {
+            exitSelectionMode()
             series = null
             when {
                 tab == LibraryTab.PLAYLISTS -> playlistListState.animateScrollToItem(0)
@@ -240,250 +273,347 @@ internal fun LibraryPage(
 
     val showWorkListControls =
         tab != LibraryTab.PLAYLISTS && (tab != LibraryTab.SERIES || series != null)
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    series ?: stringResource(R.string.title_library),
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = Cream,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
-            }
-            IconAction(
-                WhispIcons.Outlined.Search,
-                stringResource(R.string.action_search_works),
-                tint = if (searching || query.isNotBlank()) Rose else Cream,
-                haptic = HapticKind.Tick,
-            ) {
-                searching = !searching
-                if (!searching) query = ""
-            }
-        }
-        WhispExpandVisibility(visible = searching) {
-            WhispSearchBar(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = "作品、声优、社团、标签、RJ/VJ",
-                modifier =
-                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        .focusRequester(searchFocus),
-            )
-        }
-        val tabAllLabel = stringResource(LibraryTab.ALL.labelRes)
-        val tabFavLabel = stringResource(LibraryTab.FAVORITES.labelRes)
-        val tabSeriesLabel = stringResource(LibraryTab.SERIES.labelRes)
-        val tabOfflineLabel = stringResource(LibraryTab.OFFLINE.labelRes)
-        val tabPlaylistsLabel = stringResource(LibraryTab.PLAYLISTS.labelRes)
-        val libraryTabOptions =
-            remember(tabAllLabel, tabFavLabel, tabSeriesLabel, tabOfflineLabel, tabPlaylistsLabel) {
-                listOf(
-                    LibraryTab.ALL to tabAllLabel,
-                    LibraryTab.FAVORITES to tabFavLabel,
-                    LibraryTab.SERIES to tabSeriesLabel,
-                    LibraryTab.OFFLINE to tabOfflineLabel,
-                    LibraryTab.PLAYLISTS to tabPlaylistsLabel,
-                )
-            }
-        WhispTabBar(
-            options = libraryTabOptions,
-            selected = tab,
-            onSelect = { item ->
-                haptics.tick()
-                tab = item
-                series = null
-            },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            trailing =
-                if (series != null) {
-                    {
-                        IconAction(
-                            WhispIcons.Outlined.Close,
-                            stringResource(R.string.action_exit_series),
-                            Muted,
-                            haptic = HapticKind.Tick,
-                        ) {
-                            series = null
-                        }
-                    }
-                } else null,
-        )
-        if (showWorkListControls && visibleCount > 0) {
-            LibraryViewStatusBar(
-                sortKey = settings.librarySort,
-                layout = settings.libraryLayout,
-                activeFilterCount = activeFilterCount,
-                onOpenSort = { sortSheet = true },
-                onOpenFilter = { filterSheet = true },
-                onOpenLayout = { layoutSheet = true },
-            )
-        }
-        WhispExpandVisibility(visible = hasAdvancedFilter && tab != LibraryTab.PLAYLISTS) {
-            val activeChips = buildList {
-                filterSourceId?.let { srcId ->
-                    val label = sourceList.firstOrNull { it.id == srcId }?.name ?: "指定来源"
-                    add(Triple("chip-src", label) { filterSourceId = null })
-                }
-                if (filterListen != ListenFilter.ALL) {
-                    val label =
-                        listenFilterOptions.firstOrNull { it.first == filterListen }?.second
-                            ?: filterListen
-                    add(Triple("chip-listen", label) { filterListen = ListenFilter.ALL })
-                }
-                if (filterSubtitlesOnly)
-                    add(Triple("chip-sub", "有字幕") { filterSubtitlesOnly = false })
-                if (filterArtist.isNotBlank())
-                    add(Triple("chip-artist", "声优：$filterArtist") { filterArtist = "" })
-                if (filterTag.isNotBlank())
-                    add(Triple("chip-tag", "标签：$filterTag") { filterTag = "" })
-            }
-            LazyRow(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(activeChips, key = { it.first }) { (_, label, clear) ->
-                    RemovableFilterChip(label = label, onRemove = clear)
-                }
-            }
-        }
-        when {
-            tab == LibraryTab.PLAYLISTS ->
-                PlaylistTabContent(
-                    playlists = playlists,
-                    state = playlistListState,
-                    onCreate = {
-                        newPlaylistName = ""
-                        creatingPlaylist = true
-                    },
-                    onOpen = { activePlaylistId = it.id },
-                    onPlay = { pl ->
-                        graph.playback.playPlaylist(pl.id)
-                        openPlayer()
-                    },
-                )
-            visibleCount == 0 &&
-                pagedWorks.itemCount == 0 &&
-                pagedWorks.loadState.refresh is LoadState.NotLoading ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WhispEmptyState(
-                        icon = WhispIcons.Outlined.LibraryMusic,
-                        title = "作品库还是空的",
-                        subtitle = "添加本地目录、NAS 或在线来源即可开始收听",
+    val bottomChrome = LocalBottomChromePadding.current
+
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+        Column(Modifier.fillMaxSize()) {
+            if (selectionMode) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconAction(
+                        WhispIcons.Outlined.Close,
+                        "退出多选",
+                        ext.textPrimary,
+                        haptic = HapticKind.Tick,
+                        action = ::exitSelectionMode,
+                    )
+                    Text(
+                        "已选 ${selectedWorkIds.size} 部",
+                        style = MaterialTheme.typography.titleLarge.tnum,
+                        color = ext.textPrimary,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    )
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            val loadedIds =
+                                (0 until pagedWorks.itemCount)
+                                    .mapNotNull { pagedWorks.peek(it)?.id }
+                                    .toSet()
+                            selectedWorkIds =
+                                if (
+                                    loadedIds.isNotEmpty() && selectedWorkIds.containsAll(loadedIds)
+                                )
+                                    emptySet()
+                                else selectedWorkIds + loadedIds
+                            if (selectedWorkIds.isEmpty()) selectionMode = false
+                        },
                     ) {
-                        FilledTonalButton(onClick = sources) {
-                            Icon(WhispIcons.Outlined.CreateNewFolder, null)
-                            Spacer(Modifier.width(10.dp))
-                            Text(stringResource(R.string.action_add_works))
-                        }
+                        Text("全选")
                     }
                 }
-            tab == LibraryTab.SERIES && series == null ->
-                if (filteredSeries.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        WhispEmptyState(
-                            icon = WhispIcons.Outlined.FolderOpen,
-                            title = if (query.isNotBlank()) "未找到匹配的系列" else "暂无系列分类",
-                            subtitle =
-                                if (query.isNotBlank()) "试试其他关键词或清空搜索" else "带有系列信息的作品会自动归类到这里",
+            } else {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            series ?: stringResource(R.string.title_library),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = ext.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
                         )
                     }
-                } else {
-                    val bottomChrome = LocalBottomChromePadding.current
-                    LazyColumn(
-                        Modifier.fillMaxSize(),
-                        state = seriesListState,
-                        contentPadding =
-                            PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 10.dp,
-                                bottom = 10.dp + bottomChrome,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(filteredSeries, key = { it.series }) { item ->
-                            SeriesSummaryCard(summary = item, onClick = { series = item.series })
+                    if (showWorkListControls && visibleCount > 0) {
+                        IconAction(
+                            WhispIcons.Outlined.Checklist,
+                            "批量管理",
+                            tint = ext.textSecondary,
+                            haptic = HapticKind.Tick,
+                        ) {
+                            selectionMode = true
+                            selectedWorkIds = emptySet()
                         }
                     }
-                }
-            // Wait for initial paging snapshot before mounting LazyGrid/LazyColumn so restored
-            // scroll state is never clamped back to 0 during an empty first frame.
-            pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.Loading ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (visibleCount > 0) {
-                        CircularProgressIndicator(color = Rose)
+                    IconAction(
+                        WhispIcons.Outlined.Search,
+                        stringResource(R.string.action_search_works),
+                        tint = if (searching || query.isNotBlank()) ext.accent else ext.textPrimary,
+                        haptic = HapticKind.Tick,
+                    ) {
+                        searching = !searching
+                        if (!searching) query = ""
                     }
                 }
-            pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.NotLoading ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    when {
-                        query.isNotBlank() || hasAdvancedFilter ->
-                            WhispEmptyState(
-                                icon = WhispIcons.Outlined.Search,
-                                title = "没有找到匹配的作品",
-                                subtitle = "尝试调整筛选条件或更换关键词、声优、标签与编号",
+            }
+            WhispExpandVisibility(visible = searching && !selectionMode) {
+                WhispSearchBar(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "作品、声优、社团、标签、RJ/VJ",
+                    modifier =
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            .focusRequester(searchFocus),
+                )
+            }
+            val tabAllLabel = stringResource(LibraryTab.ALL.labelRes)
+            val tabFavLabel = stringResource(LibraryTab.FAVORITES.labelRes)
+            val tabSeriesLabel = stringResource(LibraryTab.SERIES.labelRes)
+            val tabOfflineLabel = stringResource(LibraryTab.OFFLINE.labelRes)
+            val tabPlaylistsLabel = stringResource(LibraryTab.PLAYLISTS.labelRes)
+            val libraryTabOptions =
+                remember(
+                    tabAllLabel,
+                    tabFavLabel,
+                    tabSeriesLabel,
+                    tabOfflineLabel,
+                    tabPlaylistsLabel,
+                ) {
+                    listOf(
+                        LibraryTab.ALL to tabAllLabel,
+                        LibraryTab.FAVORITES to tabFavLabel,
+                        LibraryTab.SERIES to tabSeriesLabel,
+                        LibraryTab.OFFLINE to tabOfflineLabel,
+                        LibraryTab.PLAYLISTS to tabPlaylistsLabel,
+                    )
+                }
+            WhispTabBar(
+                options = libraryTabOptions,
+                selected = tab,
+                onSelect = { item ->
+                    haptics.tick()
+                    tab = item
+                    series = null
+                },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                trailing =
+                    if (series != null) {
+                        {
+                            IconAction(
+                                WhispIcons.Outlined.Close,
+                                stringResource(R.string.action_exit_series),
+                                ext.textSecondary,
+                                haptic = HapticKind.Tick,
                             ) {
-                                if (hasAdvancedFilter) {
-                                    FilledTonalButton(onClick = ::clearFilters) { Text("清除筛选") }
+                                series = null
+                            }
+                        }
+                    } else null,
+            )
+            WhispExpandVisibility(visible = hasAdvancedFilter && tab != LibraryTab.PLAYLISTS) {
+                val activeChips = buildList {
+                    filterSourceId?.let { srcId ->
+                        val label = sourceList.firstOrNull { it.id == srcId }?.name ?: "指定来源"
+                        add(Triple("chip-src", label) { filterSourceId = null })
+                    }
+                    if (filterListen != ListenFilter.ALL) {
+                        val label =
+                            listenFilterOptions.firstOrNull { it.first == filterListen }?.second
+                                ?: filterListen
+                        add(Triple("chip-listen", label) { filterListen = ListenFilter.ALL })
+                    }
+                    if (filterSubtitlesOnly)
+                        add(Triple("chip-sub", "有字幕") { filterSubtitlesOnly = false })
+                    if (filterArtist.isNotBlank())
+                        add(Triple("chip-artist", "声优：$filterArtist") { filterArtist = "" })
+                    if (filterTag.isNotBlank())
+                        add(Triple("chip-tag", "标签：$filterTag") { filterTag = "" })
+                }
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(activeChips, key = { it.first }) { (_, label, clear) ->
+                        RemovableFilterChip(label = label, onRemove = clear)
+                    }
+                }
+            }
+            when {
+                tab == LibraryTab.PLAYLISTS ->
+                    PlaylistTabContent(
+                        playlists = playlists,
+                        state = playlistListState,
+                        modifier = Modifier.whispChromeScroll(),
+                        onCreate = {
+                            newPlaylistName = ""
+                            creatingPlaylist = true
+                        },
+                        onOpen = { activePlaylistId = it.id },
+                        onPlay = { pl ->
+                            graph.playback.playPlaylist(pl.id)
+                            openPlayer()
+                        },
+                    )
+                visibleCount == 0 &&
+                    pagedWorks.itemCount == 0 &&
+                    pagedWorks.loadState.refresh is LoadState.NotLoading ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        WhispEmptyState(
+                            icon = WhispIcons.Outlined.LibraryMusic,
+                            title = "作品库还是空的",
+                            subtitle = "添加本地目录、NAS 或在线来源即可开始收听",
+                        ) {
+                            FilledTonalButton(onClick = sources) {
+                                Icon(WhispIcons.Outlined.CreateNewFolder, null)
+                                Spacer(Modifier.width(10.dp))
+                                Text(stringResource(R.string.action_add_works))
+                            }
+                        }
+                    }
+                tab == LibraryTab.SERIES && series == null ->
+                    if (filteredSeries.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            WhispEmptyState(
+                                icon = WhispIcons.Outlined.FolderOpen,
+                                title = if (query.isNotBlank()) "未找到匹配的系列" else "暂无系列分类",
+                                subtitle =
+                                    if (query.isNotBlank()) "试试其他关键词或清空搜索" else "带有系列信息的作品会自动归类到这里",
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxSize().whispChromeScroll(),
+                            state = seriesListState,
+                            contentPadding =
+                                PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 10.dp,
+                                    bottom = 10.dp + bottomChrome,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(filteredSeries, key = { it.series }) { item ->
+                                SeriesSummaryCard(
+                                    summary = item,
+                                    onClick = { series = item.series },
+                                )
+                            }
+                        }
+                    }
+                // Wait for initial paging snapshot before mounting LazyGrid/LazyColumn so restored
+                // scroll state is never clamped back to 0 during an empty first frame.
+                pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.Loading ->
+                    if (visibleCount > 0) {
+                        if (settings.libraryLayout == LibraryLayout.LIST) {
+                            WorkListSkeleton()
+                        } else {
+                            WorkGridSkeleton(
+                                compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
+                            )
+                        }
+                    }
+                pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.NotLoading ->
+                    Column(Modifier.fillMaxSize()) {
+                        if (showWorkListControls && visibleCount > 0) {
+                            LibraryViewStatusBar(
+                                sortKey = settings.librarySort,
+                                layout = settings.libraryLayout,
+                                activeFilterCount = activeFilterCount,
+                                onOpenSort = { sortSheet = true },
+                                onOpenFilter = { filterSheet = true },
+                                onOpenLayout = { layoutSheet = true },
+                            )
+                        }
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                query.isNotBlank() || hasAdvancedFilter ->
+                                    WhispEmptyState(
+                                        icon = WhispIcons.Outlined.Search,
+                                        title = "没有找到匹配的作品",
+                                        subtitle = "尝试调整筛选条件或更换关键词、声优、标签与编号",
+                                    ) {
+                                        if (hasAdvancedFilter) {
+                                            FilledTonalButton(onClick = ::clearFilters) {
+                                                Text("清除筛选")
+                                            }
+                                        }
+                                    }
+                                tab == LibraryTab.FAVORITES ->
+                                    WhispEmptyState(
+                                        icon = WhispIcons.Outlined.FavoriteBorder,
+                                        title = "暂无收藏作品",
+                                        subtitle = "在作品页或播放器点击爱心即可收藏",
+                                    )
+                                tab == LibraryTab.OFFLINE ->
+                                    WhispEmptyState(
+                                        icon = WhispIcons.Outlined.DownloadDone,
+                                        title = "暂无已离线作品",
+                                        subtitle = "在作品详情页点击下载按钮即可离线保存",
+                                    )
+                                else ->
+                                    WhispEmptyState(
+                                        icon = WhispIcons.Outlined.Headphones,
+                                        title = "暂无作品",
+                                    )
+                            }
+                        }
+                    }
+                pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.Error ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        WhispEmptyState(
+                            icon = WhispIcons.Outlined.ErrorOutline,
+                            title = "作品列表加载失败",
+                            subtitle =
+                                (pagedWorks.loadState.refresh as? LoadState.Error)
+                                    ?.error
+                                    ?.message
+                                    ?.takeIf { it.isNotBlank() } ?: "请点击重试刷新列表",
+                        ) {
+                            FilledTonalButton(onClick = { pagedWorks.retry() }) {
+                                Icon(WhispIcons.Outlined.Refresh, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("重试")
+                            }
+                        }
+                    }
+                settings.libraryLayout == LibraryLayout.LIST ->
+                    PagedWorkList(
+                        items = pagedWorks,
+                        imageOf = { it.coverId?.let { id -> WhispImage.Asset(id) } },
+                        onClick = { work ->
+                            if (selectionMode) toggleWorkSelected(work.id) else open(work.id)
+                        },
+                        modifier = Modifier.whispChromeScroll(enabled = !selectionMode),
+                        state = activeWorksList,
+                        tag = "library-list",
+                        progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
+                        offlineOf = { it.offlineAttachments },
+                        hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
+                        activeWorkId = activeMiniWorkId,
+                        isPlaying = isPlaying,
+                        selectionMode = selectionMode,
+                        selectedIds = selectedWorkIds,
+                        onLongClick = { work ->
+                            if (selectionMode) toggleWorkSelected(work.id)
+                            else quickActionWork = work
+                        },
+                        header = {
+                            if (showWorkListControls && visibleCount > 0 && !selectionMode) {
+                                item(key = "library-status-bar") {
+                                    LibraryViewStatusBar(
+                                        sortKey = settings.librarySort,
+                                        layout = settings.libraryLayout,
+                                        activeFilterCount = activeFilterCount,
+                                        horizontalPadding = 0.dp,
+                                        onOpenSort = { sortSheet = true },
+                                        onOpenFilter = { filterSheet = true },
+                                        onOpenLayout = { layoutSheet = true },
+                                    )
                                 }
                             }
-                        tab == LibraryTab.FAVORITES ->
-                            WhispEmptyState(
-                                icon = WhispIcons.Outlined.FavoriteBorder,
-                                title = "暂无收藏作品",
-                                subtitle = "在作品页或播放器点击爱心即可收藏",
-                            )
-                        tab == LibraryTab.OFFLINE ->
-                            WhispEmptyState(
-                                icon = WhispIcons.Outlined.DownloadDone,
-                                title = "暂无已离线作品",
-                                subtitle = "在作品详情页点击下载按钮即可离线保存",
-                            )
-                        else ->
-                            WhispEmptyState(
-                                icon = WhispIcons.Outlined.Headphones,
-                                title = "暂无作品",
-                            )
-                    }
-                }
-            pagedWorks.itemCount == 0 && pagedWorks.loadState.refresh is LoadState.Error ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WhispEmptyState(
-                        icon = WhispIcons.Outlined.ErrorOutline,
-                        title = "作品列表加载失败",
-                        subtitle =
-                            (pagedWorks.loadState.refresh as? LoadState.Error)
-                                ?.error
-                                ?.message
-                                ?.takeIf { it.isNotBlank() } ?: "请点击重试刷新列表",
-                    ) {
-                        FilledTonalButton(onClick = { pagedWorks.retry() }) {
-                            Icon(WhispIcons.Outlined.Refresh, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("重试")
-                        }
-                    }
-                }
-            settings.libraryLayout == LibraryLayout.LIST ->
-                PagedWorkList(
-                    items = pagedWorks,
-                    imageOf = { it.coverId?.let { id -> WhispImage.Asset(id) } },
-                    onClick = { open(it.id) },
-                    state = activeWorksList,
-                    tag = "library-list",
-                    progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
-                    offlineOf = { it.offlineAttachments },
-                    hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
-                    onLongClick = { quickActionWork = it },
-                    header =
-                        latestResume?.let { (work, progress) ->
-                            {
+                            latestResume?.let { (work, progress) ->
                                 item(key = "continue-listening") {
                                     ContinueListeningBanner(
                                         work = work,
@@ -496,22 +626,47 @@ internal fun LibraryPage(
                                 }
                             }
                         },
-                )
-            else ->
-                PagedWorkGrid(
-                    items = pagedWorks,
-                    imageOf = { it.coverId?.let { id -> WhispImage.Asset(id) } },
-                    onClick = { open(it.id) },
-                    state = activeWorksGrid,
-                    tag = "library-grid",
-                    compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
-                    progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
-                    offlineOf = { it.offlineAttachments },
-                    hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
-                    onLongClick = { quickActionWork = it },
-                    header =
-                        latestResume?.let { (work, progress) ->
-                            {
+                    )
+                else ->
+                    PagedWorkGrid(
+                        items = pagedWorks,
+                        imageOf = { it.coverId?.let { id -> WhispImage.Asset(id) } },
+                        onClick = { work ->
+                            if (selectionMode) toggleWorkSelected(work.id) else open(work.id)
+                        },
+                        modifier = Modifier.whispChromeScroll(enabled = !selectionMode),
+                        state = activeWorksGrid,
+                        tag = "library-grid",
+                        compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
+                        progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
+                        offlineOf = { it.offlineAttachments },
+                        hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
+                        activeWorkId = activeMiniWorkId,
+                        isPlaying = isPlaying,
+                        selectionMode = selectionMode,
+                        selectedIds = selectedWorkIds,
+                        onLongClick = { work ->
+                            if (selectionMode) toggleWorkSelected(work.id)
+                            else quickActionWork = work
+                        },
+                        header = {
+                            if (showWorkListControls && visibleCount > 0 && !selectionMode) {
+                                item(
+                                    key = "library-status-bar",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                ) {
+                                    LibraryViewStatusBar(
+                                        sortKey = settings.librarySort,
+                                        layout = settings.libraryLayout,
+                                        activeFilterCount = activeFilterCount,
+                                        horizontalPadding = 0.dp,
+                                        onOpenSort = { sortSheet = true },
+                                        onOpenFilter = { filterSheet = true },
+                                        onOpenLayout = { layoutSheet = true },
+                                    )
+                                }
+                            }
+                            latestResume?.let { (work, progress) ->
                                 item(
                                     key = "continue-listening",
                                     span = { GridItemSpan(maxLineSpan) },
@@ -527,8 +682,84 @@ internal fun LibraryPage(
                                 }
                             }
                         },
-                )
+                    )
+            }
         }
+
+        // Floating glass contextual batch action bar during multi-select mode.
+        AnimatedVisibility(
+            visible = selectionMode && selectedWorkIds.isNotEmpty(),
+            modifier =
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = bottomChrome + 10.dp, start = 16.dp, end = 16.dp),
+            enter =
+                fadeIn(tween(if (reduced) 0 else 160)) +
+                    slideInVertically(tween(if (reduced) 0 else 180)) { it / 2 },
+            exit =
+                fadeOut(tween(if (reduced) 0 else 120)) +
+                    slideOutVertically(tween(if (reduced) 0 else 150)) { it / 2 },
+        ) {
+            Row(
+                Modifier.widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .whispGlassSurface(
+                        shape = RoundedCornerShape(24.dp),
+                        borderColor = ext.accent.copy(alpha = 0.36f),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BatchBarAction(
+                    icon = WhispIcons.Outlined.FavoriteBorder,
+                    label = "收藏",
+                    onClick = {
+                        val ids = selectedWorkIds.toList()
+                        haptics.confirm()
+                        scope.launch {
+                            ids.forEach { id -> graph.library.toggleFavorite(id) }
+                            graph.messages.tryEmit("已切换 ${ids.size} 部作品的收藏状态")
+                        }
+                        exitSelectionMode()
+                    },
+                )
+                BatchBarAction(
+                    icon = WhispIcons.Outlined.Download,
+                    label = "离线下载",
+                    onClick = {
+                        val ids = selectedWorkIds.toList()
+                        haptics.confirm()
+                        scope.launchGuarded(
+                            onError = { graph.messages.tryEmit(it.message ?: "批量下载失败") },
+                        ) {
+                            ids.forEach { id -> graph.offline.downloadWork(id) }
+                            graph.messages.tryEmit("已加入 ${ids.size} 部作品离线下载")
+                        }
+                        exitSelectionMode()
+                    },
+                )
+                BatchBarAction(
+                    icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                    label = "加入歌单",
+                    onClick = {
+                        haptics.tick()
+                        batchPlaylistWorkIds = selectedWorkIds.toList()
+                    },
+                )
+            }
+        }
+    }
+
+    batchPlaylistWorkIds?.let { workIds ->
+        BatchAddWorksToPlaylistSheet(
+            graph = graph,
+            workIds = workIds,
+            onDone = {
+                batchPlaylistWorkIds = null
+                exitSelectionMode()
+            },
+            onDismiss = { batchPlaylistWorkIds = null },
+        )
     }
 
     if (creatingPlaylist) {
@@ -611,6 +842,10 @@ internal fun LibraryPage(
                 }
             },
             onOpenDetail = { open(targetWork.id) },
+            onStartMultiSelect = {
+                selectionMode = true
+                selectedWorkIds = setOf(targetWork.id)
+            },
             onDismiss = { quickActionWork = null },
         )
     }
@@ -623,5 +858,21 @@ internal fun LibraryPage(
             },
             onDismiss = { sortSheet = false },
         )
+    }
+}
+
+@Composable
+private fun BatchBarAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val ext = whispColors
+    Row(
+        Modifier.heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = ext.accent, modifier = Modifier.size(18.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = ext.textPrimary)
     }
 }

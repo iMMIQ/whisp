@@ -1,32 +1,43 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +47,13 @@ import app.whisp.data.WhispImage
 import app.whisp.data.WorkDetails
 import app.whisp.data.WorkEntity
 import app.whisp.playback.PlaybackCoordinator
+import kotlinx.coroutines.launch
+
+internal enum class PlayerViewMode(val label: String) {
+    COVER("封面"),
+    SUBTITLES("字幕"),
+    SCRIPT("台本"),
+}
 
 @Composable
 internal fun PlayerTopBar(
@@ -51,8 +69,16 @@ internal fun PlayerTopBar(
     modifier: Modifier = Modifier,
     bedsideDimMode: Boolean = false,
     onToggleBedsideDim: (() -> Unit)? = null,
-    onCollapseCover: (() -> Unit)? = null,
+    availableModes: List<PlayerViewMode> = emptyList(),
+    activeMode: PlayerViewMode? = null,
+    onSelectMode: ((PlayerViewMode) -> Unit)? = null,
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
+    val haptics = rememberWhispHaptics()
+    val useModeSwitcher =
+        availableModes.size > 1 && activeMode != null && onSelectMode != null && !overlayBackdrop
+    val defaultTint = if (overlayBackdrop) Cream else ext.textPrimary
     CompositionLocalProvider(LocalCoverControls provides overlayBackdrop) {
         Row(
             modifier
@@ -65,24 +91,81 @@ internal fun PlayerTopBar(
             IconAction(
                 WhispIcons.Outlined.KeyboardArrowDown,
                 stringResource(R.string.action_collapse_player),
+                tint = defaultTint,
                 haptic = HapticKind.Tick,
                 action = back,
             )
+            if (useModeSwitcher) {
+                Row(
+                    Modifier.whispGlassSurface(
+                            shape = RoundedCornerShape(999.dp),
+                            tint =
+                                if (ext.isDark)
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                                        alpha = 0.62f,
+                                    )
+                                else MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                        )
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    availableModes.forEach { mode ->
+                        val selected = mode == activeMode
+                        val pillBg by
+                            animateColorAsState(
+                                if (selected)
+                                    ext.accent.copy(alpha = if (ext.isDark) 0.24f else 0.16f)
+                                else Color.Transparent,
+                                tween(if (reduced) 0 else 160),
+                                label = "mode-pill-bg",
+                            )
+                        val labelColor by
+                            animateColorAsState(
+                                if (selected) ext.accent else ext.textSecondary,
+                                tween(if (reduced) 0 else 150),
+                                label = "mode-pill-text",
+                            )
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(pillBg)
+                                .clickable(role = Role.Tab) {
+                                    if (!selected) {
+                                        haptics.tick()
+                                        onSelectMode(mode)
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight =
+                                    if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = labelColor,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (onToggleBedsideDim != null) {
                     IconAction(
                         WhispIcons.Outlined.DarkMode,
                         if (bedsideDimMode) "退出床头微光" else "开启床头微光",
-                        tint = if (bedsideDimMode) AmberWarm else Cream,
+                        tint = if (bedsideDimMode) ext.warm else defaultTint,
                         haptic = HapticKind.Tick,
                         action = onToggleBedsideDim,
                     )
                 }
-                if (hasScripts) {
+                if (!useModeSwitcher && hasScripts) {
                     IconAction(
                         WhispIcons.Outlined.Description,
                         if (showScript) "关闭台本" else "查看台本",
-                        tint = if (showScript) Rose else Cream,
+                        tint = if (showScript) ext.accent else defaultTint,
                         haptic = HapticKind.Tick,
                         action = onToggleScript,
                     )
@@ -92,21 +175,15 @@ internal fun PlayerTopBar(
                         if (audioOnly) WhispIcons.Outlined.Videocam
                         else WhispIcons.Outlined.Headphones,
                         if (audioOnly) "显示画面" else "只听声音",
+                        tint = defaultTint,
                         haptic = HapticKind.Tick,
                         action = onToggleAudioOnly,
-                    )
-                }
-                if (onCollapseCover != null) {
-                    IconAction(
-                        WhispIcons.Outlined.KeyboardArrowUp,
-                        "收起封面以扩大字幕区",
-                        haptic = HapticKind.Tick,
-                        action = onCollapseCover,
                     )
                 }
                 IconAction(
                     WhispIcons.Outlined.Info,
                     "作品详情",
+                    tint = defaultTint,
                     haptic = HapticKind.Tick,
                     action = onOpenWorkDetail,
                 )
@@ -116,112 +193,79 @@ internal fun PlayerTopBar(
 }
 
 @Composable
-internal fun CollapsedPlayerCoverBar(
+internal fun CompactSubtitleCoverHeader(
     detail: WorkDetails,
+    track: TrackEntity,
     coverImage: WhispImage?,
     video: Boolean,
-    audioOnly: Boolean,
-    hasScripts: Boolean,
-    showScript: Boolean,
-    bedsideDimMode: Boolean,
-    onToggleAudioOnly: () -> Unit,
-    onToggleScript: () -> Unit,
-    onToggleBedsideDim: () -> Unit,
     onExpandCover: () -> Unit,
-    onOpenWorkDetail: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onAmbientPalette: (AmbientPalette) -> Unit,
-    back: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ext = whispColors
+    val shape = RoundedCornerShape(16.dp)
+    val trackLine =
+        remember(track.order, track.title) {
+            (if (track.order < 9999) "%02d · ".format(track.order) else "") + track.title
+        }
     Row(
         modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(horizontal = 18.dp, vertical = 4.dp)
+            .whispGlassSurface(
+                shape = shape,
+                tint =
+                    if (ext.isDark)
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.52f)
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+            )
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "切换到封面视图",
+                onClick = onExpandCover,
+            )
+            .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        IconAction(
-            WhispIcons.Outlined.KeyboardArrowDown,
-            stringResource(R.string.action_collapse_player),
-            haptic = HapticKind.Tick,
-            action = back,
+        Artwork(
+            image = coverImage,
+            description = detail.work.title,
+            modifier =
+                Modifier.size(width = 48.dp, height = 40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(10.dp),
+                    ),
+            sharedKey = detail.work.id.takeUnless { video },
+            onAmbientPalette = onAmbientPalette,
         )
-        Row(
-            Modifier.weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "展开封面",
-                    onClick = onExpandCover,
-                )
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Artwork(
-                image = coverImage,
-                description = detail.work.title,
-                modifier =
-                    Modifier.size(width = 46.dp, height = 38.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .border(
-                            0.5.dp,
-                            MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(9.dp),
-                        ),
-                sharedKey = detail.work.id.takeUnless { video },
-                onAmbientPalette = onAmbientPalette,
+        Column(Modifier.weight(1f)) {
+            Text(
+                shortTitle(detail.work.title).ifBlank { detail.work.title },
+                style = MaterialTheme.typography.titleSmall,
+                color = ext.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    shortTitle(detail.work.title).ifBlank { detail.work.title },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Cream,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (detail.work.artist.isNotBlank()) {
-                    Text(
-                        detail.work.artist,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        IconAction(
-            WhispIcons.Outlined.DarkMode,
-            if (bedsideDimMode) "退出床头微光" else "开启床头微光",
-            tint = if (bedsideDimMode) AmberWarm else Muted,
-            haptic = HapticKind.Tick,
-            action = onToggleBedsideDim,
-        )
-        if (hasScripts) {
-            IconAction(
-                WhispIcons.Outlined.Description,
-                if (showScript) "关闭台本" else "查看台本",
-                tint = if (showScript) Rose else Muted,
-                haptic = HapticKind.Tick,
-                action = onToggleScript,
-            )
-        }
-        if (video) {
-            IconAction(
-                if (audioOnly) WhispIcons.Outlined.Videocam else WhispIcons.Outlined.Headphones,
-                if (audioOnly) "显示画面" else "只听声音",
-                tint = Muted,
-                haptic = HapticKind.Tick,
-                action = onToggleAudioOnly,
+            Text(
+                trackLine,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = ext.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         IconAction(
-            WhispIcons.Outlined.Info,
-            "作品详情",
-            tint = Muted,
-            haptic = HapticKind.Tick,
-            action = onOpenWorkDetail,
+            if (detail.work.favorite) WhispIcons.Filled.Favorite
+            else WhispIcons.Outlined.FavoriteBorder,
+            if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
+            tint = if (detail.work.favorite) ext.accent else ext.textSecondary,
+            feedback = true,
+            action = onToggleFavorite,
         )
     }
 }
@@ -233,30 +277,195 @@ internal fun CoverTitleMeta(
     artistStyle: TextStyle,
     onOpenWorkDetail: () -> Unit,
 ) {
+    val ext = whispColors
     Text(
         shortTitle(work.title).ifBlank { work.title },
         style = titleStyle,
-        color = Cream,
+        color = ext.textPrimary,
         textAlign = TextAlign.Center,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier =
-            Modifier.clip(RoundedCornerShape(8.dp))
+            Modifier.clip(RoundedCornerShape(10.dp))
                 .clickable(
                     role = Role.Button,
                     onClickLabel = "查看作品详情",
                     onClick = onOpenWorkDetail,
-                ),
+                )
+                .padding(horizontal = 4.dp, vertical = 2.dp),
     )
     if (work.artist.isNotBlank()) {
         Text(
             work.artist,
             style = artistStyle,
-            color = Muted,
+            color = ext.textSecondary,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun SwipeableCoverArtwork(
+    detail: WorkDetails,
+    coverImage: WhispImage?,
+    video: Boolean,
+    playing: Boolean,
+    hasNext: Boolean,
+    hasPrevious: Boolean,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onAmbientPalette: (AmbientPalette) -> Unit,
+    modifier: Modifier,
+    cornerDp: androidx.compose.ui.unit.Dp = 24.dp,
+) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
+    val amoled = LocalAmoledBlack.current
+    val haptics = rememberWhispHaptics()
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val coverScale by
+        animateFloatAsState(
+            targetValue = if (playing || reduced) 1f else 0.93f,
+            animationSpec =
+                if (reduced) snap()
+                else
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+            label = "cover-play-scale",
+        )
+    val glowAlpha by
+        animateFloatAsState(
+            targetValue = if (playing && !amoled) (if (ext.isDark) 0.34f else 0.20f) else 0.10f,
+            animationSpec = tween(if (reduced) 0 else 420),
+            label = "cover-glow-alpha",
+        )
+
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    val settleX = remember { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
+    val currentHasNext by rememberUpdatedState(hasNext)
+    val currentHasPrev by rememberUpdatedState(hasPrevious)
+    val currentNext by rememberUpdatedState(onSkipNext)
+    val currentPrev by rememberUpdatedState(onSkipPrevious)
+
+    val shape = RoundedCornerShape(cornerDp)
+    Box(
+        modifier
+            .drawBehind {
+                if (glowAlpha > 0.01f) {
+                    val haloRadius = maxOf(size.width, size.height) * 0.72f
+                    drawCircle(
+                        brush =
+                            Brush.radialGradient(
+                                colors =
+                                    listOf(ext.accent.copy(alpha = glowAlpha), Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.58f),
+                                radius = haloRadius,
+                            ),
+                        radius = haloRadius,
+                        center = Offset(size.width * 0.5f, size.height * 0.58f),
+                    )
+                }
+            }
+            .pointerInput(swipeThresholdPx, reduced, haptics) {
+                val tracker = VelocityTracker()
+                var crossed = false
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        tracker.resetTracking()
+                        crossed = false
+                        dragging = true
+                    },
+                    onDragCancel = {
+                        val start = dragX
+                        scope.launch {
+                            settleX.snapTo(start)
+                            dragging = false
+                            dragX = 0f
+                            settleX.animateTo(
+                                0f,
+                                if (reduced) snap()
+                                else
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                            )
+                        }
+                    },
+                    onDragEnd = {
+                        val vx = tracker.calculateVelocity().x
+                        val finalX = dragX
+                        scope.launch {
+                            settleX.snapTo(finalX)
+                            dragging = false
+                            dragX = 0f
+                            settleX.animateTo(
+                                0f,
+                                if (reduced) snap()
+                                else
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                            )
+                        }
+                        if ((finalX <= -swipeThresholdPx || vx < -950f) && currentHasNext) {
+                            currentNext()
+                        } else if ((finalX >= swipeThresholdPx || vx > 950f) && currentHasPrev) {
+                            currentPrev()
+                        }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        val minX = if (currentHasNext) -swipeThresholdPx * 1.45f else -24f
+                        val maxX = if (currentHasPrev) swipeThresholdPx * 1.45f else 24f
+                        val next = (dragX + dragAmount).coerceIn(minX, maxX)
+                        dragX = next
+                        change.consume()
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        val nowCrossed =
+                            (next <= -swipeThresholdPx && currentHasNext) ||
+                                (next >= swipeThresholdPx && currentHasPrev)
+                        if (nowCrossed && !crossed) {
+                            crossed = true
+                            haptics.tick()
+                        } else if (!nowCrossed) {
+                            crossed = false
+                        }
+                    },
+                )
+            }
+            .graphicsLayer {
+                val x = if (dragging) dragX else settleX.value
+                val ratio = (x / swipeThresholdPx.coerceAtLeast(1f)).coerceIn(-1.2f, 1.2f)
+                translationX = x * 0.42f
+                rotationZ = if (reduced) 0f else ratio * 2.4f
+                scaleX = coverScale
+                scaleY = coverScale
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Artwork(
+            image = coverImage,
+            description = detail.work.title,
+            modifier =
+                Modifier.fillMaxSize()
+                    .clip(shape)
+                    .border(
+                        0.75.dp,
+                        ext.textPrimary.copy(alpha = if (ext.isDark) 0.14f else 0.10f),
+                        shape,
+                    ),
+            sharedKey = detail.work.id.takeUnless { video },
+            onAmbientPalette = onAmbientPalette,
         )
     }
 }
@@ -271,6 +480,8 @@ internal fun LandscapeCoverPane(
     showScript: Boolean,
     bedsideDimMode: Boolean,
     playing: Boolean,
+    hasNext: Boolean,
+    hasPrevious: Boolean,
     playback: PlaybackCoordinator,
     onToggleScript: () -> Unit,
     onToggleBedsideDim: () -> Unit,
@@ -280,19 +491,6 @@ internal fun LandscapeCoverPane(
     modifier: Modifier,
     dismissDragModifier: Modifier,
 ) {
-    val reduced = LocalReducedMotion.current
-    val coverScale by
-        animateFloatAsState(
-            targetValue = if (playing || reduced) 1f else 0.94f,
-            animationSpec =
-                if (reduced) snap()
-                else
-                    spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessLow,
-                    ),
-            label = "landscape-cover-scale",
-        )
     Column(modifier.padding(bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         PlayerTopBar(
             video = video,
@@ -322,23 +520,20 @@ internal fun LandscapeCoverPane(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val shape = RoundedCornerShape(20.dp)
-                Artwork(
-                    image = coverImage,
-                    description = detail.work.title,
-                    modifier =
-                        Modifier.width(coverWidth)
-                            .aspectRatio(1.25f)
-                            .graphicsLayer {
-                                scaleX = coverScale
-                                scaleY = coverScale
-                            }
-                            .clip(shape)
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape),
-                    sharedKey = detail.work.id.takeUnless { video },
+                SwipeableCoverArtwork(
+                    detail = detail,
+                    coverImage = coverImage,
+                    video = video,
+                    playing = playing,
+                    hasNext = hasNext,
+                    hasPrevious = hasPrevious,
+                    onSkipNext = playback::next,
+                    onSkipPrevious = playback::previous,
                     onAmbientPalette = onAmbientPalette,
+                    modifier = Modifier.width(coverWidth).aspectRatio(1.25f),
+                    cornerDp = 22.dp,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 CoverTitleMeta(
                     detail.work,
                     MaterialTheme.typography.titleLarge,
@@ -366,7 +561,6 @@ internal fun PlayerCover(
     playback: PlaybackCoordinator,
     onToggleScript: () -> Unit,
     onToggleBedsideDim: (() -> Unit)? = null,
-    onCollapseCover: (() -> Unit)? = null,
     onOpenWorkDetail: () -> Unit,
     onAmbientPalette: (AmbientPalette) -> Unit,
     back: () -> Unit,
@@ -427,9 +621,9 @@ internal fun PlayerCover(
                     Modifier.matchParentSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to bg.copy(alpha = .44f),
-                                0.32f to Color.Transparent,
-                                0.66f to bg.copy(alpha = .58f),
+                                0.0f to ScrimDark.copy(alpha = .48f),
+                                0.34f to Color.Transparent,
+                                0.68f to bg.copy(alpha = .62f),
                                 1.0f to bg,
                             ),
                         ),
@@ -443,7 +637,6 @@ internal fun PlayerCover(
                     onToggleAudioOnly = { playback.setAudioOnly(!audioOnly) },
                     onToggleScript = onToggleScript,
                     onToggleBedsideDim = onToggleBedsideDim,
-                    onCollapseCover = onCollapseCover,
                     onOpenWorkDetail = onOpenWorkDetail,
                     back = back,
                     overlayBackdrop = true,
@@ -494,54 +687,46 @@ internal fun CoverFocusPane(
     coverImage: WhispImage?,
     video: Boolean,
     playing: Boolean,
+    hasNext: Boolean,
+    hasPrevious: Boolean,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenWorkDetail: () -> Unit,
     onAmbientPalette: (AmbientPalette) -> Unit,
     modifier: Modifier,
     dismissDragModifier: Modifier,
+    subtitleTeaser: String? = null,
+    onOpenSubtitles: (() -> Unit)? = null,
 ) {
-    val reduced = LocalReducedMotion.current
-    val coverScale by
-        animateFloatAsState(
-            targetValue = if (playing || reduced) 1f else 0.93f,
-            animationSpec =
-                if (reduced) snap()
-                else
-                    spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessLow,
-                    ),
-            label = "focus-cover-scale",
-        )
+    val ext = whispColors
     val trackTitle = (if (track.order < 9999) "%02d · ".format(track.order) else "") + track.title
     BoxWithConstraints(
-        modifier.testTag("subtitle-pane").then(dismissDragModifier).padding(horizontal = 28.dp),
+        modifier.testTag("subtitle-pane").then(dismissDragModifier).padding(horizontal = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val maxCoverHeight = (maxHeight - 132.dp).coerceAtLeast(120.dp)
-        val coverWidth = minOf(maxWidth, 340.dp, maxCoverHeight * 1.25f)
+        val reservedHeight = if (onOpenSubtitles != null) 186.dp else 136.dp
+        val maxCoverHeight = (maxHeight - reservedHeight).coerceAtLeast(124.dp)
+        val coverWidth = minOf(maxWidth, 348.dp, maxCoverHeight * 1.25f)
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            val shape = RoundedCornerShape(22.dp)
-            Artwork(
-                image = coverImage,
-                description = detail.work.title,
-                modifier =
-                    Modifier.width(coverWidth)
-                        .aspectRatio(1.25f)
-                        .graphicsLayer {
-                            scaleX = coverScale
-                            scaleY = coverScale
-                        }
-                        .clip(shape)
-                        .border(0.5.dp, Cream.copy(alpha = 0.14f), shape),
-                sharedKey = detail.work.id.takeUnless { video },
+            SwipeableCoverArtwork(
+                detail = detail,
+                coverImage = coverImage,
+                video = video,
+                playing = playing,
+                hasNext = hasNext,
+                hasPrevious = hasPrevious,
+                onSkipNext = onSkipNext,
+                onSkipPrevious = onSkipPrevious,
                 onAmbientPalette = onAmbientPalette,
+                modifier = Modifier.width(coverWidth).aspectRatio(1.25f),
+                cornerDp = 24.dp,
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(22.dp))
             CoverTitleMeta(
                 detail.work,
                 MaterialTheme.typography.headlineSmall,
@@ -556,7 +741,7 @@ internal fun CoverFocusPane(
                 Text(
                     trackTitle,
                     style = MaterialTheme.typography.bodySmall.tnum,
-                    color = Rose.copy(alpha = 0.88f),
+                    color = ext.accent.copy(alpha = 0.90f),
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -566,10 +751,49 @@ internal fun CoverFocusPane(
                     if (detail.work.favorite) WhispIcons.Filled.Favorite
                     else WhispIcons.Outlined.FavoriteBorder,
                     if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
-                    if (detail.work.favorite) Rose else Muted,
+                    if (detail.work.favorite) ext.accent else ext.textSecondary,
                     feedback = true,
                     action = onToggleFavorite,
                 )
+            }
+            if (onOpenSubtitles != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.widthIn(max = 340.dp)
+                        .whispGlassSurface(
+                            shape = CircleShape,
+                            tint =
+                                if (ext.isDark)
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                                        alpha = 0.62f,
+                                    )
+                                else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            borderColor = ext.accent.copy(alpha = 0.28f),
+                        )
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "查看完整字幕",
+                            onClick = onOpenSubtitles,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        WhispIcons.Outlined.Subtitles,
+                        contentDescription = null,
+                        tint = ext.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        subtitleTeaser?.takeIf { it.isNotBlank() } ?: "点击查看沉浸字幕",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.textPrimary.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
         }
     }

@@ -852,12 +852,14 @@ private fun FullscreenGestureHud(
         enterMs = 100,
         exitMs = 150,
     ) {
-        val scrimBg = MaterialTheme.colorScheme.background
+        val ext = whispColors
         Column(
             Modifier.widthIn(max = 300.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(scrimBg.copy(alpha = 0.80f))
-                .border(0.5.dp, Rose.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .whispGlassSurface(
+                    shape = RoundedCornerShape(16.dp),
+                    tint = ScrimDark.copy(alpha = 0.78f),
+                    borderColor = ext.accent.copy(alpha = 0.42f),
+                )
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -900,9 +902,12 @@ private fun FullscreenCaptionOverlay(
     if (effectiveCaption.isNotBlank()) {
         Column(
             Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.66f))
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .whispGlassSurface(
+                    shape = RoundedCornerShape(12.dp),
+                    tint = ScrimDark.copy(alpha = 0.68f),
+                    borderColor = Cream.copy(alpha = 0.14f),
+                )
+                .padding(horizontal = 14.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(

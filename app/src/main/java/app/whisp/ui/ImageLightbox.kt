@@ -41,12 +41,28 @@ internal fun WhispImageLightbox(
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedMotion.current
     val haptics = rememberWhispHaptics()
+    // Direct float states avoid per-frame coroutine launches at 120Hz touch sampling; Animatables
+    // are used only during smooth spring settling and double-tap zoom transitions.
+    var liveScale by remember { mutableFloatStateOf(1f) }
+    var liveOffsetX by remember { mutableFloatStateOf(0f) }
+    var liveOffsetY by remember { mutableFloatStateOf(0f) }
+    var liveDismissY by remember { mutableFloatStateOf(0f) }
+    var animatingZoom by remember { mutableStateOf(false) }
+    var settlingDismiss by remember { mutableStateOf(false) }
     val scaleAnim = remember { Animatable(1f) }
     val offsetXAnim = remember { Animatable(0f) }
     val offsetYAnim = remember { Animatable(0f) }
-    val dismissY = remember { Animatable(0f) }
+    val dismissYAnim = remember { Animatable(0f) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showChrome by remember { mutableStateOf(true) }
+
+    fun currentScale() = if (animatingZoom) scaleAnim.value else liveScale
+
+    fun currentOffsetX() = if (animatingZoom) offsetXAnim.value else liveOffsetX
+
+    fun currentOffsetY() = if (animatingZoom) offsetYAnim.value else liveOffsetY
+
+    fun currentDismissY() = if (settlingDismiss) dismissYAnim.value else liveDismissY
 
     fun clampOffset(rawX: Float, rawY: Float, currentScale: Float): Offset {
         if (currentScale <= 1.02f || containerSize.width == 0 || containerSize.height == 0) {
@@ -60,7 +76,7 @@ internal fun WhispImageLightbox(
     val showChromeVisible by remember {
         derivedStateOf {
             val h = containerSize.height.coerceAtLeast(1) * 0.32f
-            val progress = (abs(dismissY.value) / h).coerceIn(0f, 1f)
+            val progress = (abs(currentDismissY()) / h).coerceIn(0f, 1f)
             showChrome && progress < 0.12f
         }
     }
@@ -75,7 +91,7 @@ internal fun WhispImageLightbox(
                 .onSizeChanged { containerSize = it }
                 .drawBehind {
                     val h = (size.height.coerceAtLeast(1f) * 0.32f)
-                    val progress = (abs(dismissY.value) / h).coerceIn(0f, 1f)
+                    val progress = (abs(currentDismissY()) / h).coerceIn(0f, 1f)
                     val bgAlpha = (0.96f * (1f - progress * 0.65f)).coerceIn(0.2f, 0.96f)
                     drawRect(ScrimDark.copy(alpha = bgAlpha))
                 }
@@ -84,6 +100,13 @@ internal fun WhispImageLightbox(
                         onTap = { showChrome = !showChrome },
                         onDoubleTap = { tap ->
                             scope.launch {
+                                val startScale = currentScale()
+                                val startX = currentOffsetX()
+                                val startY = currentOffsetY()
+                                scaleAnim.snapTo(startScale)
+                                offsetXAnim.snapTo(startX)
+                                offsetYAnim.snapTo(startY)
+                                animatingZoom = true
                                 val spec: AnimationSpec<Float> =
                                     if (reduced) snap()
                                     else
@@ -91,24 +114,32 @@ internal fun WhispImageLightbox(
                                             dampingRatio = Spring.DampingRatioNoBouncy,
                                             stiffness = Spring.StiffnessMedium,
                                         )
-                                if (scaleAnim.value > 1.2f) {
-                                    launch { scaleAnim.animateTo(1f, spec) }
-                                    launch { offsetXAnim.animateTo(0f, spec) }
-                                    launch { offsetYAnim.animateTo(0f, spec) }
+                                val targetScale: Float
+                                val desired: Offset
+                                if (startScale > 1.2f) {
+                                    targetScale = 1f
+                                    desired = Offset.Zero
                                 } else {
-                                    val targetScale = 2.4f
+                                    targetScale = 2.4f
                                     val cx = containerSize.width / 2f
                                     val cy = containerSize.height / 2f
-                                    val desired =
+                                    desired =
                                         clampOffset(
                                             (cx - tap.x) * (targetScale - 1f),
                                             (cy - tap.y) * (targetScale - 1f),
                                             targetScale,
                                         )
-                                    launch { scaleAnim.animateTo(targetScale, spec) }
-                                    launch { offsetXAnim.animateTo(desired.x, spec) }
-                                    launch { offsetYAnim.animateTo(desired.y, spec) }
                                 }
+                                val j1 = launch { scaleAnim.animateTo(targetScale, spec) }
+                                val j2 = launch { offsetXAnim.animateTo(desired.x, spec) }
+                                val j3 = launch { offsetYAnim.animateTo(desired.y, spec) }
+                                j1.join()
+                                j2.join()
+                                j3.join()
+                                liveScale = scaleAnim.value
+                                liveOffsetX = offsetXAnim.value
+                                liveOffsetY = offsetYAnim.value
+                                animatingZoom = false
                             }
                         },
                     )
@@ -118,6 +149,16 @@ internal fun WhispImageLightbox(
                     val slopPx = viewConfiguration.touchSlop
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        if (animatingZoom) {
+                            liveScale = scaleAnim.value
+                            liveOffsetX = offsetXAnim.value
+                            liveOffsetY = offsetYAnim.value
+                            animatingZoom = false
+                        }
+                        if (settlingDismiss) {
+                            liveDismissY = dismissYAnim.value
+                            settlingDismiss = false
+                        }
                         val velocityTracker = VelocityTracker()
                         var crossedThreshold = false
                         var dismissing = false
@@ -133,34 +174,32 @@ internal fun WhispImageLightbox(
                             totalDy += panChange.y
                             if (
                                 pressedCount > 1 ||
-                                    scaleAnim.value > 1.02f ||
+                                    liveScale > 1.02f ||
                                     abs(zoomChange - 1f) > 0.01f
                             ) {
                                 dismissing = false
-                                val nextScale = (scaleAnim.value * zoomChange).coerceIn(1f, 4f)
+                                val nextScale = (liveScale * zoomChange).coerceIn(1f, 4f)
                                 val clamped =
                                     clampOffset(
-                                        offsetXAnim.value + panChange.x,
-                                        offsetYAnim.value + panChange.y,
+                                        liveOffsetX + panChange.x,
+                                        liveOffsetY + panChange.y,
                                         nextScale,
                                     )
-                                scope.launch {
-                                    scaleAnim.snapTo(nextScale)
-                                    offsetXAnim.snapTo(clamped.x)
-                                    offsetYAnim.snapTo(clamped.y)
-                                    if (dismissY.value != 0f) dismissY.snapTo(0f)
-                                }
+                                liveScale = nextScale
+                                liveOffsetX = clamped.x
+                                liveOffsetY = clamped.y
+                                liveDismissY = 0f
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             } else if (
                                 dismissing || (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx))
                             ) {
                                 dismissing = true
-                                val nextY = dismissY.value + panChange.y
+                                val nextY = liveDismissY + panChange.y
                                 event.changes.firstOrNull()?.let {
                                     velocityTracker.addPosition(it.uptimeMillis, it.position)
                                     if (it.positionChanged()) it.consume()
                                 }
-                                scope.launch { dismissY.snapTo(nextY) }
+                                liveDismissY = nextY
                                 val nowCrossed = abs(nextY) >= thresholdPx
                                 if (nowCrossed && !crossedThreshold) {
                                     crossedThreshold = true
@@ -172,11 +211,16 @@ internal fun WhispImageLightbox(
                         } while (event.changes.any { it.pressed })
                         if (dismissing) {
                             val velocityY = velocityTracker.calculateVelocity().y
-                            if (abs(dismissY.value) >= thresholdPx || abs(velocityY) > 1200f) {
+                            if (abs(liveDismissY) >= thresholdPx || abs(velocityY) > 1200f) {
+                                liveDismissY = 0f
                                 onDismiss()
                             } else {
+                                val start = liveDismissY
+                                settlingDismiss = true
                                 scope.launch {
-                                    dismissY.animateTo(
+                                    dismissYAnim.snapTo(start)
+                                    liveDismissY = 0f
+                                    dismissYAnim.animateTo(
                                         0f,
                                         if (reduced) snap()
                                         else
@@ -185,6 +229,7 @@ internal fun WhispImageLightbox(
                                                 stiffness = Spring.StiffnessMedium,
                                             ),
                                     )
+                                    settlingDismiss = false
                                 }
                             }
                         }
@@ -197,14 +242,15 @@ internal fun WhispImageLightbox(
                 scale = ContentScale.Fit,
                 modifier =
                     Modifier.fillMaxSize().graphicsLayer {
+                        val dy = currentDismissY()
                         val h = size.height.coerceAtLeast(1f) * 0.32f
-                        val progress = (abs(dismissY.value) / h).coerceIn(0f, 1f)
+                        val progress = (abs(dy) / h).coerceIn(0f, 1f)
                         val dismissScale = (1f - progress * 0.14f).coerceIn(0.84f, 1f)
-                        val effectiveScale = scaleAnim.value * dismissScale
+                        val effectiveScale = currentScale() * dismissScale
                         scaleX = effectiveScale
                         scaleY = effectiveScale
-                        translationX = offsetXAnim.value
-                        translationY = offsetYAnim.value + dismissY.value
+                        translationX = currentOffsetX()
+                        translationY = currentOffsetY() + dy
                     },
             )
             WhispFadeVisibility(visible = showChromeVisible, enterMs = 150, exitMs = 120) {
@@ -212,10 +258,7 @@ internal fun WhispImageLightbox(
                     Modifier.fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
-                                    Color.Transparent,
-                                ),
+                                listOf(ScrimDark.copy(alpha = 0.80f), Color.Transparent),
                             ),
                         )
                         .statusBarsPadding()

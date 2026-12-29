@@ -5,9 +5,8 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -18,9 +17,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -38,9 +39,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * Pure fine-scrubbing gesture state: pulling vertically away from the bar zooms to a fine window.
@@ -104,15 +108,18 @@ internal fun PrecisionSeekBar(
     loopEnd: Long,
     onPreview: (Long?) -> Unit,
     onSeek: (Long) -> Unit,
+    playing: Boolean = false,
     bufferedProvider: () -> Long = { 0L },
     bookmarkPositions: List<Long> = emptyList(),
     onFineBounds: ((LongRange?) -> Unit)? = null,
     previewCaptionProvider: ((Long) -> String?)? = null,
     onScrubbingChange: ((Boolean) -> Unit)? = null,
 ) {
+    val ext = whispColors
     var drag by remember { mutableStateOf<PrecisionScrubber?>(null) }
     var preview by remember { mutableStateOf<Long?>(null) }
     var fine by remember { mutableStateOf(false) }
+    var snappedBookmark by remember { mutableStateOf<Long?>(null) }
     var showFineHint by remember { mutableStateOf(false) }
     var barWidthPx by remember { mutableIntStateOf(0) }
     var pillWidthPx by remember { mutableIntStateOf(0) }
@@ -122,6 +129,7 @@ internal fun PrecisionSeekBar(
     val updateBounds by rememberUpdatedState(onFineBounds)
     val scrubbingChange by rememberUpdatedState(onScrubbingChange)
     val positionLookup by rememberUpdatedState(positionProvider)
+    val currentBookmarks by rememberUpdatedState(bookmarkPositions)
     val haptics = rememberWhispHaptics()
     val density = LocalDensity.current
     val reduced = LocalReducedMotion.current
@@ -145,16 +153,48 @@ internal fun PrecisionSeekBar(
                 stiffness = Spring.StiffnessMedium,
             )
     val trackStrokeDpState =
-        animateFloatAsState(if (isDragging) 6f else 4f, motionSpec, label = "seek-stroke")
+        animateFloatAsState(if (isDragging) 6f else 3.8f, motionSpec, label = "seek-stroke")
     val thumbRadiusDpState =
         animateFloatAsState(if (isDragging) 8.5f else 5.5f, motionSpec, label = "seek-thumb")
     val haloRadiusDpState =
-        animateFloatAsState(if (isDragging) 16f else 0f, motionSpec, label = "seek-halo")
+        animateFloatAsState(if (isDragging) 17f else 0f, motionSpec, label = "seek-halo")
+    val fineTicksAlphaState =
+        animateFloatAsState(
+            if (fine) 1f else 0f,
+            tween(if (reduced) 0 else 180),
+            label = "seek-fine-ticks",
+        )
+
+    // Material 3 Expressive squiggly active track while actively playing (0 frames when paused).
+    val squiggleActive = playing && !isDragging && !fine && !reduced && enabled && duration > 0L
+    val squiggleAmpDpState =
+        animateFloatAsState(
+            targetValue = if (squiggleActive) 2.2f else 0f,
+            animationSpec = tween(if (reduced) 0 else 280),
+            label = "seek-squiggle-amp",
+        )
+    var wavePhase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(squiggleActive) {
+        if (!squiggleActive) return@LaunchedEffect
+        var lastNanos = 0L
+        val twoPi = (2.0 * PI).toFloat()
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((frameNanos - lastNanos) * 1e-9f).coerceAtMost(0.1f)
+                    wavePhase = (wavePhase + dtSec * 3.8f) % twoPi
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+    val wavePath = remember { Path() }
 
     fun clear() {
         drag = null
         preview = null
         fine = false
+        snappedBookmark = null
         showFineHint = false
         update(null)
         updateBounds?.invoke(null)
@@ -186,22 +226,20 @@ internal fun PrecisionSeekBar(
                             pillWidthPx = it.width
                             pillHeightPx = it.height
                         }
-                        .widthIn(max = 260.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(
-                            0.5.dp,
-                            if (fine) Rose.copy(alpha = 0.6f)
-                            else MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(14.dp),
+                        .widthIn(max = 264.dp)
+                        .whispGlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            borderColor =
+                                if (fine || snappedBookmark != null) ext.accent.copy(alpha = 0.62f)
+                                else ext.glassBorder,
                         )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (caption != null) {
                         Text(
                             caption,
-                            color = Cream,
+                            color = ext.textPrimary,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -213,16 +251,20 @@ internal fun PrecisionSeekBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            if (fine) "${clock(currentPreview)} · 精细" else clock(currentPreview),
-                            color = Rose,
+                            when {
+                                snappedBookmark != null -> "★ ${clock(currentPreview)}"
+                                fine -> "${clock(currentPreview)} · 精细"
+                                else -> clock(currentPreview)
+                            },
+                            color = ext.accent,
                             style = MaterialTheme.typography.labelMedium.tnum,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                         )
-                        if (showFineHint && !fine) {
+                        if (showFineHint && !fine && snappedBookmark == null) {
                             Text(
                                 "上下拉微调",
-                                color = Muted.copy(alpha = 0.85f),
+                                color = ext.textSecondary.copy(alpha = 0.85f),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 11.sp,
                             )
@@ -299,6 +341,7 @@ internal fun PrecisionSeekBar(
                         drag = session
                         preview = session.positionMs
                         fine = false
+                        snappedBookmark = null
                         haptics.tick()
                         scrubbingChange?.invoke(true)
                         update(preview)
@@ -306,6 +349,7 @@ internal fun PrecisionSeekBar(
                         down.consume()
 
                         var committed = true
+                        var lastSnapped: Long? = null
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -320,8 +364,25 @@ internal fun PrecisionSeekBar(
                                 }
                                 change.consume()
                                 val wasFine = session.fine
-                                val next = session.move(change.position.x - pad, change.position.y)
-                                preview = next
+                                val rawNext =
+                                    session.move(change.position.x - pad, change.position.y)
+                                val visibleSpan =
+                                    if (session.fine)
+                                        (session.rangeEnd - session.rangeStart).coerceAtLeast(1L)
+                                    else duration
+                                val snapThresholdMs =
+                                    (visibleSpan * 0.015f).toLong().coerceIn(600L, 3_500L)
+                                val magneticTarget =
+                                    currentBookmarks
+                                        .minByOrNull { abs(it - rawNext) }
+                                        ?.takeIf { abs(it - rawNext) <= snapThresholdMs }
+                                if (magneticTarget != null && magneticTarget != lastSnapped) {
+                                    haptics.tick()
+                                }
+                                lastSnapped = magneticTarget
+                                snappedBookmark = magneticTarget
+                                val effectiveNext = magneticTarget ?: rawNext
+                                preview = effectiveNext
                                 fine = session.fine
                                 if (fine != wasFine) {
                                     haptics.tick()
@@ -329,7 +390,7 @@ internal fun PrecisionSeekBar(
                                         if (fine) session.rangeStart..session.rangeEnd else null,
                                     )
                                 }
-                                update(next)
+                                update(effectiveNext)
                             }
                             val finalPos = preview
                             clear()
@@ -349,9 +410,9 @@ internal fun PrecisionSeekBar(
                 pad + ((time - start).toFloat() / span).coerceIn(0f, 1f) * usableWidth
             val y = size.height * 0.54f
             val trackStroke = trackStrokeDpState.value.dp.toPx()
-            val tint = if (enabled) Rose else Muted.copy(alpha = .35f)
+            val tint = if (enabled) ext.accent else ext.textSecondary.copy(alpha = .35f)
 
-            // Base track
+            // Base inactive track
             drawLine(
                 trackBg,
                 Offset(pad, y),
@@ -360,19 +421,20 @@ internal fun PrecisionSeekBar(
                 StrokeCap.Round,
             )
 
-            // Fine-mode 5-second scale ticks
-            if (fine && end > start) {
+            // Fine-mode 5-second scale ticks with smooth alpha fade
+            val fineAlpha = fineTicksAlphaState.value
+            if (fineAlpha > 0.01f && end > start) {
                 val firstTick = ((start / 5_000L) + 1) * 5_000L
                 var tick = firstTick
                 while (tick < end) {
                     val tx = x(tick)
                     val major = tick % 15_000L == 0L
-                    val halfH = if (major) 6.dp.toPx() else 3.5.dp.toPx()
+                    val halfH = (if (major) 6.5.dp else 3.5.dp).toPx() * (0.6f + 0.4f * fineAlpha)
                     drawLine(
-                        Muted.copy(alpha = if (major) 0.45f else 0.25f),
+                        ext.textSecondary.copy(alpha = (if (major) 0.50f else 0.28f) * fineAlpha),
                         Offset(tx, y - halfH),
                         Offset(tx, y + halfH),
-                        1.dp.toPx(),
+                        1.1.dp.toPx(),
                         StrokeCap.Round,
                     )
                     tick += 5_000L
@@ -383,7 +445,7 @@ internal fun PrecisionSeekBar(
             val buffered = bufferedProvider()
             if (!fine && buffered > 0L && duration > 0L) {
                 drawLine(
-                    Muted.copy(alpha = 0.26f),
+                    ext.textSecondary.copy(alpha = 0.26f),
                     Offset(pad, y),
                     Offset(x(buffered.coerceAtMost(duration)), y),
                     trackStroke,
@@ -393,16 +455,17 @@ internal fun PrecisionSeekBar(
 
             // Bookmark markers on the track
             if (bookmarkPositions.isNotEmpty() && duration > 0L) {
-                val markerHalfH = 4.5.dp.toPx()
-                val markerStroke = 1.6.dp.toPx()
+                val markerHalfH = 5.dp.toPx()
+                val markerStroke = 1.8.dp.toPx()
                 bookmarkPositions.forEach { pos ->
                     if (pos in start..end) {
                         val bx = x(pos)
+                        val isSnapped = snappedBookmark == pos
                         drawLine(
-                            Cream.copy(alpha = 0.72f),
-                            Offset(bx, y - markerHalfH),
-                            Offset(bx, y + markerHalfH),
-                            markerStroke,
+                            if (isSnapped) ext.accent else ext.textPrimary.copy(alpha = 0.72f),
+                            Offset(bx, y - if (isSnapped) markerHalfH * 1.4f else markerHalfH),
+                            Offset(bx, y + if (isSnapped) markerHalfH * 1.4f else markerHalfH),
+                            if (isSnapped) 2.4.dp.toPx() else markerStroke,
                             StrokeCap.Round,
                         )
                     }
@@ -413,7 +476,7 @@ internal fun PrecisionSeekBar(
             if (loopStart >= 0) {
                 if (loopEnd > loopStart && loopEnd >= start && loopStart <= end) {
                     drawLine(
-                        Rose.copy(alpha = .34f),
+                        ext.accent.copy(alpha = .32f),
                         Offset(x(loopStart), y),
                         Offset(x(loopEnd), y),
                         10.dp.toPx(),
@@ -424,7 +487,7 @@ internal fun PrecisionSeekBar(
                 val markerHalfHeight = 8.dp.toPx()
                 if (loopStart in start..end) {
                     drawLine(
-                        Rose,
+                        ext.accent,
                         Offset(x(loopStart), y - markerHalfHeight),
                         Offset(x(loopStart), y + markerHalfHeight),
                         markerStroke,
@@ -433,7 +496,7 @@ internal fun PrecisionSeekBar(
                 }
                 if (loopEnd != loopStart && loopEnd in start..end) {
                     drawLine(
-                        Rose,
+                        ext.accent,
                         Offset(x(loopEnd), y - markerHalfHeight),
                         Offset(x(loopEnd), y + markerHalfHeight),
                         markerStroke,
@@ -442,13 +505,43 @@ internal fun PrecisionSeekBar(
                 }
             }
 
-            // Played progress + thumb
+            // Played progress (expressive squiggle while playing, crisp line when paused/scrubbing)
             val value = preview ?: positionProvider()
             val thumbX = x(value)
-            drawLine(tint, Offset(pad, y), Offset(thumbX, y), trackStroke, StrokeCap.Round)
+            val ampPx = squiggleAmpDpState.value.dp.toPx()
+            val activeLen = (thumbX - pad).coerceAtLeast(0f)
+            if (ampPx > 0.15f && activeLen > 12.dp.toPx()) {
+                val wavelengthPx = 22.dp.toPx()
+                val stepPx = 2.5.dp.toPx()
+                val taperPx = 14.dp.toPx()
+                val twoPi = (2.0 * PI).toFloat()
+                wavePath.reset()
+                wavePath.moveTo(pad, y)
+                var dx = stepPx
+                while (dx < activeLen) {
+                    val edgeTaper = minOf(dx / taperPx, (activeLen - dx) / taperPx).coerceIn(0f, 1f)
+                    val wy = y + sin(dx / wavelengthPx * twoPi - wavePhase) * ampPx * edgeTaper
+                    wavePath.lineTo(pad + dx, wy)
+                    dx += stepPx
+                }
+                wavePath.lineTo(thumbX, y)
+                drawPath(
+                    path = wavePath,
+                    color = tint,
+                    style =
+                        Stroke(
+                            width = trackStroke,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
+                )
+            } else {
+                drawLine(tint, Offset(pad, y), Offset(thumbX, y), trackStroke, StrokeCap.Round)
+            }
+
             val haloRadius = haloRadiusDpState.value
             if (haloRadius > 0.5f) {
-                drawCircle(Rose.copy(alpha = 0.22f), haloRadius.dp.toPx(), Offset(thumbX, y))
+                drawCircle(ext.accent.copy(alpha = 0.22f), haloRadius.dp.toPx(), Offset(thumbX, y))
             }
             drawCircle(tint, thumbRadiusDpState.value.dp.toPx(), Offset(thumbX, y))
         }

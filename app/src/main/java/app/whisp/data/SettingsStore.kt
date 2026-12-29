@@ -89,6 +89,14 @@ object ListenFilter {
     val supported = listOf(ALL, UNPLAYED, IN_PROGRESS, FINISHED)
 }
 
+object ThemeMode {
+    const val DARK = "dark"
+    const val LIGHT = "light"
+    const val SYSTEM = "system"
+
+    val supported = listOf(DARK, LIGHT, SYSTEM)
+}
+
 val SupportedSkipSeconds = listOf(5, 10, 15, 30)
 
 val SupportedSleepFadeSeconds = listOf(12, 15, 30)
@@ -155,6 +163,10 @@ data class Settings(
     val preferredSecondarySubtitleLang: String = SubtitleLang.NONE,
     val autoBackupUri: String = "",
     val lastAutoBackupAt: Long = 0L,
+    val themeMode: String = ThemeMode.DARK,
+    val dynamicColor: Boolean = false,
+    val artworkDynamicAccent: Boolean = true,
+    val subtitleAlignLeft: Boolean = true,
 ) {
     val isPrivateExternalMetadata: Boolean
         get() = hideArtwork || appLockEnabled
@@ -217,6 +229,7 @@ data class Settings(
             preferredSecondarySubtitleLang =
                 preferredSecondarySubtitleLang.takeIf { it in SubtitleLang.secondaryOptions }
                     ?: SubtitleLang.NONE,
+            themeMode = themeMode.takeIf { it in ThemeMode.supported } ?: ThemeMode.DARK,
         )
 }
 

@@ -113,6 +113,7 @@ internal fun PlayerSheetsHost(
         PlayerQueueSheet(
             queueTracks = queueTracks,
             activeTrackId = state.trackId,
+            playing = state.playing,
             shuffleEnabled = state.shuffleEnabled,
             onToggleShuffle = playback::toggleShuffle,
             onMoveTrack = playback::moveQueuedTrack,
@@ -354,6 +355,7 @@ internal fun PlayerSheetsHost(
             currentSpeed = state.speed,
             trackOffsetMs = trackOffsetMs,
             workVolumeDb = detail.work.volumeOffsetDb,
+            playback = playback,
             onWorkVolumeDbChange = { nextDb ->
                 scope.launch { graph.library.updateWorkVolumeOffset(detail.work.id, nextDb) }
             },

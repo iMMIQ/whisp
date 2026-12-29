@@ -108,6 +108,7 @@ internal fun AsmrReviewSheet(
             !loadingRemote &&
             (progress.isNotBlank() || rating != null || reviewText.isNotBlank())
 
+    val ext = whispColors
     WhispSheet(onDismissRequest = { if (!saving) onDismiss() }, dismissible = !saving) { close ->
         Column(
             Modifier.fillMaxWidth()
@@ -121,29 +122,33 @@ internal fun AsmrReviewSheet(
                 Text(
                     "在线列表与评价",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 if (rjCode.isNotBlank()) {
-                    Text(rjCode, style = MaterialTheme.typography.labelLarge.tnum, color = Muted)
+                    Text(
+                        rjCode,
+                        style = MaterialTheme.typography.labelLarge.tnum,
+                        color = ext.textSecondary,
+                    )
                 }
             }
             Text(
                 workTitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Muted,
+                color = ext.textSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (loadingRemote) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth(),
-                    color = Rose,
+                    color = ext.accent,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
             }
 
-            Text("收听标记", style = MaterialTheme.typography.labelLarge, color = Muted)
+            Text("收听标记", style = MaterialTheme.typography.labelLarge, color = ext.textSecondary)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -168,7 +173,7 @@ internal fun AsmrReviewSheet(
                 Text(
                     "我的评分",
                     style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
+                    color = ext.textSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 if (rating != null) {
@@ -191,7 +196,7 @@ internal fun AsmrReviewSheet(
                         icon =
                             if (active) WhispIcons.Filled.Star else WhispIcons.Outlined.StarBorder,
                         label = "${star}星",
-                        tint = if (active) Rose else Muted,
+                        tint = if (active) ext.accent else ext.textSecondary,
                         enabled = !saving,
                         haptic = HapticKind.Tick,
                     ) {
@@ -202,7 +207,7 @@ internal fun AsmrReviewSheet(
                     Text(
                         "$score / 5",
                         style = MaterialTheme.typography.labelMedium.tnum,
-                        color = Rose,
+                        color = ext.accent,
                         modifier = Modifier.padding(start = 6.dp),
                     )
                 }
@@ -219,7 +224,11 @@ internal fun AsmrReviewSheet(
             )
 
             if (playlists.isNotEmpty() && rjCode.isNotBlank()) {
-                Text("加入云端歌单", style = MaterialTheme.typography.labelLarge, color = Muted)
+                Text(
+                    "加入云端歌单",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ext.textSecondary,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(playlists, key = { it.id }) { pl ->
                         AssistChip(
@@ -364,16 +373,17 @@ internal fun AsmrPlaylistPickerSheet(
         }
     }
 
+    val ext = whispColors
     WhispSheet(onDismissRequest = onDismiss) { close ->
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("云端歌单", style = MaterialTheme.typography.headlineSmall, color = Cream)
+            Text("云端歌单", style = MaterialTheme.typography.headlineSmall, color = ext.textPrimary)
             when {
                 loading ->
                     Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), Alignment.Center) {
-                        CircularProgressIndicator(color = Rose)
+                        CircularProgressIndicator(color = ext.accent)
                     }
                 error != null ->
                     Column(
@@ -394,7 +404,11 @@ internal fun AsmrPlaylistPickerSheet(
                         }
                     }
                 playlists.isEmpty() ->
-                    Text("当前账号暂无云端歌单", color = Muted, modifier = Modifier.padding(vertical = 20.dp))
+                    Text(
+                        "当前账号暂无云端歌单",
+                        color = ext.textSecondary,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    )
                 else ->
                     LazyColumn(
                         Modifier.fillMaxWidth().heightIn(max = 380.dp),
@@ -405,10 +419,10 @@ internal fun AsmrPlaylistPickerSheet(
                             WhispCardRow(
                                 radius = 14.dp,
                                 color =
-                                    if (isSelected) Rose.copy(alpha = 0.14f)
+                                    if (isSelected) ext.accent.copy(alpha = 0.14f)
                                     else MaterialTheme.colorScheme.surface,
                                 border =
-                                    if (isSelected) Rose.copy(alpha = 0.35f)
+                                    if (isSelected) ext.accent.copy(alpha = 0.35f)
                                     else MaterialTheme.colorScheme.outlineVariant,
                                 padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                                 onClick = {
@@ -419,28 +433,28 @@ internal fun AsmrPlaylistPickerSheet(
                                 Icon(
                                     WhispIcons.AutoMirrored.Outlined.QueueMusic,
                                     null,
-                                    tint = if (isSelected) Rose else Muted,
+                                    tint = if (isSelected) ext.accent else ext.textSecondary,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                     Text(
                                         pl.displayName,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = if (isSelected) Rose else Cream,
+                                        color = if (isSelected) ext.accent else ext.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         "${pl.worksCount} 部作品",
                                         style = MaterialTheme.typography.bodySmall.tnum,
-                                        color = Muted,
+                                        color = ext.textSecondary,
                                     )
                                 }
                                 if (isSelected) {
                                     Icon(
                                         WhispIcons.Outlined.Check,
                                         null,
-                                        tint = Rose,
+                                        tint = ext.accent,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }

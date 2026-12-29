@@ -45,6 +45,7 @@ private fun facetAction(
 
 @Composable
 internal fun OfficialCircle(details: DlsiteDetails?, filter: ((AsmrFacet) -> Unit)? = null) {
+    val ext = whispColors
     details?.circle?.let { circle ->
         val action = facetAction(filter, "circle", circle)
         Row(
@@ -58,7 +59,7 @@ internal fun OfficialCircle(details: DlsiteDetails?, filter: ((AsmrFacet) -> Uni
                 circle,
                 Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.titleSmall,
-                color = if (action != null) Rose else Muted,
+                color = if (action != null) ext.accent else ext.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -66,7 +67,7 @@ internal fun OfficialCircle(details: DlsiteDetails?, filter: ((AsmrFacet) -> Uni
                 Icon(
                     WhispIcons.Outlined.ChevronRight,
                     null,
-                    tint = Rose.copy(alpha = 0.8f),
+                    tint = ext.accent.copy(alpha = 0.8f),
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -80,6 +81,7 @@ internal fun WorkContentTabs(
     select: (WorkDetailTab) -> Unit,
     onRefresh: (() -> Unit)? = null,
 ) {
+    val ext = whispColors
     val workTabLabels = WorkDetailTab.entries.map { it to stringResource(it.labelRes) }
     val workTabOptions = remember(workTabLabels) { workTabLabels }
     WhispTabBar(
@@ -93,7 +95,7 @@ internal fun WorkContentTabs(
                     IconAction(
                         WhispIcons.Outlined.Refresh,
                         if (tab == WorkDetailTab.DESCRIPTION) "刷新作品介绍" else "刷新作品资料",
-                        Muted,
+                        ext.textSecondary,
                         action = refresh,
                     )
                 }
@@ -118,6 +120,7 @@ internal fun LazyListScope.dlsiteContent(
         }
     if (hasStatus) {
         item(key = "dlsite-status:${tab.name}") {
+            val ext = whispColors
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
                 for (section in listOf("product", part)) {
                     if (section in state.loading) {
@@ -127,7 +130,7 @@ internal fun LazyListScope.dlsiteContent(
                         ) {
                             CircularProgressIndicator(
                                 Modifier.size(22.dp),
-                                color = Rose,
+                                color = ext.accent,
                                 strokeWidth = 2.dp,
                             )
                         }
@@ -146,6 +149,7 @@ internal fun LazyListScope.dlsiteContent(
     if (tab == WorkDetailTab.DESCRIPTION) {
         if (details?.description?.isNotEmpty() == true) {
             items(details.description.size, key = { "description:$it" }) { index ->
+                val ext = whispColors
                 val block = details.description[index]
                 when (block.kind) {
                     "image" -> block.url?.let { OfficialImage(it, block.text) }
@@ -159,14 +163,14 @@ internal fun LazyListScope.dlsiteContent(
                                 bottom = 8.dp,
                             ),
                             style = MaterialTheme.typography.titleLarge,
-                            color = Cream,
+                            color = ext.textPrimary,
                         )
                     else ->
                         Text(
                             block.text,
                             Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Cream.copy(alpha = 0.92f),
+                            color = ext.textPrimary.copy(alpha = 0.92f),
                             lineHeight = 27.sp,
                         )
                 }
@@ -178,7 +182,7 @@ internal fun LazyListScope.dlsiteContent(
                         summary,
                         Modifier.padding(20.dp),
                         style = MaterialTheme.typography.bodyLarge,
-                        color = Cream.copy(alpha = 0.92f),
+                        color = whispColors.textPrimary.copy(alpha = 0.92f),
                         lineHeight = 27.sp,
                     )
                 }
@@ -195,7 +199,7 @@ internal fun LazyListScope.dlsiteContent(
                         "暂无介绍",
                         Modifier.padding(20.dp),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Muted,
+                        color = whispColors.textSecondary,
                     )
                 }
             }
@@ -273,6 +277,7 @@ internal fun LazyListScope.dlsiteContent(
         }
         if (details.genres.isNotEmpty()) {
             item(key = "dlsite-genres") {
+                val ext = whispColors
                 FlowRow(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -303,7 +308,7 @@ internal fun LazyListScope.dlsiteContent(
                                 Text(
                                     genre.name,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Muted,
+                                    color = ext.textSecondary,
                                 )
                             }
                         }
@@ -325,6 +330,7 @@ internal fun LazyListScope.dlsiteContent(
 
 @Composable
 private fun StatsSummaryCard(stats: DlsiteStatistics) {
+    val ext = whispColors
     val locale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
     val nf = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val cells = buildList {
@@ -343,11 +349,11 @@ private fun StatsSummaryCard(stats: DlsiteStatistics) {
     ) {
         cells.forEach { (label, value, sub) ->
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = Muted)
+                Text(label, style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
                 Text(
                     value,
                     style = MaterialTheme.typography.titleMedium.tnum,
-                    color = if (label == "评分") Rose else Cream,
+                    color = if (label == "评分") ext.accent else ext.textPrimary,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     modifier = Modifier.padding(top = 4.dp),
@@ -356,7 +362,7 @@ private fun StatsSummaryCard(stats: DlsiteStatistics) {
                     Text(
                         sub,
                         style = MaterialTheme.typography.labelSmall.tnum,
-                        color = Muted,
+                        color = ext.textSecondary,
                         maxLines = 1,
                         modifier = Modifier.padding(top = 1.dp),
                     )
@@ -368,6 +374,7 @@ private fun StatsSummaryCard(stats: DlsiteStatistics) {
 
 @Composable
 private fun MetadataField(label: String, value: String, click: (() -> Unit)? = null) {
+    val ext = whispColors
     Row(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -376,14 +383,14 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
             label,
             Modifier.width(84.dp),
             style = MaterialTheme.typography.bodyMedium,
-            color = Muted,
+            color = ext.textSecondary,
         )
         if (click != null) {
             Row(
                 Modifier.heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Rose.copy(alpha = 0.12f))
-                    .border(0.5.dp, Rose.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                    .background(ext.accent.copy(alpha = 0.12f))
+                    .border(0.5.dp, ext.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
                     .clickable(onClick = click)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -392,7 +399,7 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
                     value,
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Rose,
+                    color = ext.accent,
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -400,7 +407,7 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
                 Icon(
                     WhispIcons.Outlined.ChevronRight,
                     null,
-                    tint = Rose.copy(alpha = 0.8f),
+                    tint = ext.accent.copy(alpha = 0.8f),
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -409,7 +416,7 @@ private fun MetadataField(label: String, value: String, click: (() -> Unit)? = n
                 value,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium.tnum,
-                color = Cream,
+                color = ext.textPrimary,
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
             )
@@ -448,13 +455,14 @@ private fun OfficialImage(url: String, label: String) {
 
 @Composable
 private fun RelatedWorks(label: String, works: List<DlsiteRelatedWork>) {
+    val ext = whispColors
     var expanded by rememberSaveable(label) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         Text(
             label,
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             style = MaterialTheme.typography.titleLarge,
-            color = Cream,
+            color = ext.textPrimary,
         )
         works.take(if (expanded) 100 else 4).forEach { RelatedLink(null, it) }
         if (works.size > 4) {
@@ -470,6 +478,7 @@ private fun RelatedWorks(label: String, works: List<DlsiteRelatedWork>) {
 
 @Composable
 private fun RelatedLink(label: String?, work: DlsiteRelatedWork) {
+    val ext = whispColors
     val uri = LocalUriHandler.current
     val snackbar = LocalSnackbarHost.current
     val scope = rememberCoroutineScope()
@@ -484,12 +493,12 @@ private fun RelatedLink(label: String?, work: DlsiteRelatedWork) {
     ) {
         Column(Modifier.weight(1f)) {
             if (label != null) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = Muted)
+                Text(label, style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
             }
             Text(
                 work.title.ifBlank { work.rj },
                 style = MaterialTheme.typography.bodyMedium,
-                color = Cream,
+                color = ext.textPrimary,
                 fontSize = 15.sp,
                 lineHeight = 22.sp,
             )
@@ -497,7 +506,7 @@ private fun RelatedLink(label: String?, work: DlsiteRelatedWork) {
                 Text(
                     work.languages.joinToString(" / ", transform = ::dlsiteLanguage),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    color = ext.textSecondary,
                 )
             }
         }
@@ -505,7 +514,7 @@ private fun RelatedLink(label: String?, work: DlsiteRelatedWork) {
             WhispIcons.AutoMirrored.Outlined.OpenInNew,
             "查看 DLsite 作品",
             Modifier.size(18.dp),
-            tint = Muted,
+            tint = ext.textSecondary,
         )
     }
 }

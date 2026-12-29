@@ -3,10 +3,18 @@ package app.whisp.ui
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,7 +29,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +54,11 @@ import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
 import app.whisp.playback.SleepTimer
 import app.whisp.playback.TimerStartAnchor
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 internal val playbackSpeeds = listOf(0.75f, 0.85f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f, 2.0f)
@@ -121,6 +138,7 @@ internal data class BookmarkDraft(
 internal fun PlayerQueueSheet(
     queueTracks: List<TrackEntity>,
     activeTrackId: String?,
+    playing: Boolean = true,
     shuffleEnabled: Boolean = false,
     onToggleShuffle: (() -> Unit)? = null,
     onMoveTrack: ((String, Int) -> Unit)? = null,
@@ -130,6 +148,8 @@ internal fun PlayerQueueSheet(
     detail: WorkDetails? = null,
     onSwitchSectionTrack: ((String) -> Unit)? = null,
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     val sections = remember(detail?.tracks) { detail?.tracks?.let(TrackSections::groups).orEmpty() }
     val listState = rememberLazyListState()
     val haptics = rememberWhispHaptics()
@@ -156,19 +176,23 @@ internal fun PlayerQueueSheet(
                 Text(
                     stringResource(R.string.action_queue),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                 )
                 val summary =
                     if (remainingDurationMs > 0L)
                         "${queueTracks.size} 曲 · 剩余 ${clock(remainingDurationMs)}"
                     else "${queueTracks.size} 曲"
-                Text(summary, style = MaterialTheme.typography.bodySmall.tnum, color = Muted)
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall.tnum,
+                    color = ext.textSecondary,
+                )
             }
             if (onToggleShuffle != null && queueTracks.size > 1) {
                 IconAction(
                     WhispIcons.Outlined.Shuffle,
                     if (shuffleEnabled) "关闭随机播放" else "开启随机播放",
-                    tint = if (shuffleEnabled) Rose else Muted,
+                    tint = if (shuffleEnabled) ext.accent else ext.textSecondary,
                     haptic = HapticKind.Tick,
                 ) {
                     if (!shuffleEnabled) reorderMode = false
@@ -179,7 +203,7 @@ internal fun PlayerQueueSheet(
                 IconAction(
                     WhispIcons.Outlined.SwapVert,
                     if (reorderMode) "完成排序" else "调整队列顺序",
-                    tint = if (reorderMode) Rose else Muted,
+                    tint = if (reorderMode) ext.accent else ext.textSecondary,
                     haptic = HapticKind.Tick,
                 ) {
                     reorderMode = !reorderMode
@@ -221,7 +245,7 @@ internal fun PlayerQueueSheet(
             Text(
                 "按住右侧手柄上下拖动排序，或点击移除",
                 style = MaterialTheme.typography.bodySmall,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
             )
         }
@@ -232,8 +256,10 @@ internal fun PlayerQueueSheet(
             items(queueTracks.size, key = { queueTracks[it].id }) { index ->
                 val item = queueTracks[index]
                 val isDragging = draggingTrackId == item.id
+                val isActive = item.id == activeTrackId
                 Row(
                     Modifier.fillMaxWidth()
+                        .then(if (reduced || isDragging) Modifier else Modifier.animateItem())
                         .zIndex(if (isDragging) 1f else 0f)
                         .graphicsLayer {
                             if (isDragging) {
@@ -269,7 +295,11 @@ internal fun PlayerQueueSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f)) {
-                        TrackRow(item, item.id == activeTrackId) {
+                        TrackRow(
+                            track = item,
+                            active = isActive,
+                            playing = isActive && playing,
+                        ) {
                             haptics.tick()
                             onSelect(item.id)
                             dismiss()
@@ -280,7 +310,8 @@ internal fun PlayerQueueSheet(
                             Modifier.size(44.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isDragging) Rose.copy(alpha = 0.16f) else Color.Transparent,
+                                    if (isDragging) ext.accent.copy(alpha = 0.16f)
+                                    else Color.Transparent,
                                 )
                                 .pointerInput(item.id, rowHeightPx) {
                                     detectDragGestures(
@@ -327,7 +358,7 @@ internal fun PlayerQueueSheet(
                             Icon(
                                 WhispIcons.Outlined.DragHandle,
                                 contentDescription = "拖动排序",
-                                tint = if (isDragging) Rose else Muted,
+                                tint = if (isDragging) ext.accent else ext.textSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -335,7 +366,7 @@ internal fun PlayerQueueSheet(
                             IconAction(
                                 WhispIcons.Outlined.Close,
                                 "从队列移除",
-                                Muted,
+                                ext.textSecondary,
                                 haptic = HapticKind.Tick,
                             ) {
                                 onRemoveTrack(item.id)
@@ -366,6 +397,7 @@ internal fun PlayerFragmentsSheet(
     onOpenInlineAb: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
             Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
@@ -374,7 +406,7 @@ internal fun PlayerFragmentsSheet(
             Text(
                 stringResource(R.string.action_fragments),
                 style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.weight(1f),
             )
             if (shownTrack != null) {
@@ -396,16 +428,16 @@ internal fun PlayerFragmentsSheet(
                 ) {
                     if (state.loopStart >= 0 || markA >= 0) {
                         WhispCardRow(
-                            radius = 12.dp,
-                            color = Rose.copy(alpha = 0.12f),
-                            border = Rose.copy(alpha = 0.25f),
+                            radius = 14.dp,
+                            color = ext.accent.copy(alpha = 0.12f),
+                            border = ext.accent.copy(alpha = 0.28f),
                             padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Text(
                                 if (state.loopStart >= 0)
                                     "${clock(state.loopStart)} — ${clock(state.loopEnd)}"
                                 else "起点 ${clock(markA)}",
-                                color = Rose,
+                                color = ext.accent,
                                 style = MaterialTheme.typography.titleMedium.tnum,
                                 modifier = Modifier.weight(1f),
                             )
@@ -490,7 +522,7 @@ internal fun PlayerFragmentsSheet(
                 item(key = "empty-fragments") {
                     Text(
                         "暂无片段",
-                        color = Muted,
+                        color = ext.textSecondary,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
                     )
@@ -510,13 +542,13 @@ internal fun PlayerFragmentsSheet(
                     Column {
                         Text(
                             clock(item.positionMs),
-                            color = Rose,
+                            color = ext.accent,
                             style = MaterialTheme.typography.labelLarge.tnum,
                         )
                         item.endMs?.let { end ->
                             Text(
                                 "→ ${clock(end)}",
-                                color = Muted,
+                                color = ext.textSecondary,
                                 style = MaterialTheme.typography.labelSmall.tnum,
                             )
                         }
@@ -525,7 +557,7 @@ internal fun PlayerFragmentsSheet(
                         item.title,
                         Modifier.weight(1f).padding(horizontal = 14.dp),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Cream,
+                        color = ext.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -533,7 +565,7 @@ internal fun PlayerFragmentsSheet(
                         IconAction(
                             WhispIcons.Outlined.Repeat,
                             "循环播放片段",
-                            Muted,
+                            ext.textSecondary,
                             haptic = HapticKind.Tick,
                         ) {
                             playback.playBookmark(detail, item, repeat = true)
@@ -544,7 +576,7 @@ internal fun PlayerFragmentsSheet(
                         IconAction(
                             WhispIcons.AutoMirrored.Outlined.QueueMusic,
                             "加入歌单",
-                            Muted,
+                            ext.textSecondary,
                             haptic = HapticKind.Tick,
                         ) {
                             dismiss()
@@ -554,7 +586,7 @@ internal fun PlayerFragmentsSheet(
                     IconAction(
                         WhispIcons.Outlined.DeleteOutline,
                         "删除片段",
-                        Muted,
+                        ext.textSecondary,
                         haptic = HapticKind.Tick,
                     ) {
                         onDeleteBookmark(item)
@@ -565,8 +597,191 @@ internal fun PlayerFragmentsSheet(
     }
 }
 
-private val TimerPresets = listOf(10, 15, 30, 45, 60, 90)
-private val TimerExtendOptions = listOf(5, 10)
+private val BedsideTimerPresets = listOf(15, 30, 45, 60)
+private val TimerExtendOptions = listOf(5, 10, 15)
+
+@Composable
+private fun SleepTimerDial(
+    minutes: Int,
+    activeRemainingMs: Long,
+    onMinutesChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
+    val haptics = rememberWhispHaptics()
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val minVal = 5
+    val maxVal = 120
+    val targetFraction = ((minutes - minVal).toFloat() / (maxVal - minVal)).coerceIn(0f, 1f)
+    val animatedFraction by
+        animateFloatAsState(
+            targetValue = targetFraction,
+            animationSpec =
+                if (reduced) snap()
+                else
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+            label = "sleep-dial-arc",
+        )
+    val currentMinutes by rememberUpdatedState(minutes)
+    val currentOnChange by rememberUpdatedState(onMinutesChange)
+
+    fun angleToMinutes(offset: Offset, size: Size): Int {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val deg =
+            (atan2((offset.y - cy).toDouble(), (offset.x - cx).toDouble()) * 180.0 / PI).toFloat()
+        // Arc runs from 150° clockwise through 270° (top) to 390° (30°), sweep = 240°.
+        val normalized = ((deg - 150f) % 360f + 360f) % 360f
+        val fraction =
+            when {
+                normalized <= 240f -> normalized / 240f
+                normalized > 300f -> 0f
+                else -> 1f
+            }
+        val raw = minVal + fraction * (maxVal - minVal)
+        return ((raw / 5f).roundToInt() * 5).coerceIn(minVal, maxVal)
+    }
+
+    Box(modifier.size(196.dp), contentAlignment = Alignment.Center) {
+        Canvas(
+            Modifier.fillMaxSize()
+                .pointerInput(haptics) {
+                    detectTapGestures { pos ->
+                        val next =
+                            angleToMinutes(pos, Size(size.width.toFloat(), size.height.toFloat()))
+                        if (next != currentMinutes) {
+                            haptics.tick()
+                            currentOnChange(next)
+                        }
+                    }
+                }
+                .pointerInput(haptics) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        val next =
+                            angleToMinutes(
+                                change.position,
+                                Size(size.width.toFloat(), size.height.toFloat()),
+                            )
+                        if (next != currentMinutes) {
+                            haptics.tick()
+                            currentOnChange(next)
+                        }
+                    }
+                },
+        ) {
+            val strokePx = 11.dp.toPx()
+            val inset = strokePx / 2f + 10.dp.toPx()
+            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+            val topLeft = Offset(inset, inset)
+            val startAngle = 150f
+            val totalSweep = 240f
+            val activeSweep = totalSweep * animatedFraction
+
+            // Subtle tick marks along the outer perimeter
+            val radius = arcSize.width / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            for (step in 0..23) {
+                val deg = startAngle + (step / 23f) * totalSweep
+                val rad = deg * (PI / 180.0)
+                val major = step % 4 == 0
+                val inner = radius - strokePx * 0.9f
+                val outer = inner - if (major) 6.dp.toPx() else 3.dp.toPx()
+                drawLine(
+                    color = ext.textSecondary.copy(alpha = if (major) 0.42f else 0.22f),
+                    start =
+                        Offset(
+                            center.x + (cos(rad) * inner).toFloat(),
+                            center.y + (sin(rad) * inner).toFloat(),
+                        ),
+                    end =
+                        Offset(
+                            center.x + (cos(rad) * outer).toFloat(),
+                            center.y + (sin(rad) * outer).toFloat(),
+                        ),
+                    strokeWidth = if (major) 1.5.dp.toPx() else 1.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Inactive background arc
+            drawArc(
+                color = trackColor,
+                startAngle = startAngle,
+                sweepAngle = totalSweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            // Active glowing arc
+            drawArc(
+                color = ext.accent.copy(alpha = 0.24f),
+                startAngle = startAngle,
+                sweepAngle = activeSweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx + 6.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = ext.accent,
+                startAngle = startAngle,
+                sweepAngle = activeSweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            // Thumb knob
+            val thumbRad = (startAngle + activeSweep) * (PI / 180.0)
+            val thumbCenter =
+                Offset(
+                    center.x + (cos(thumbRad) * radius).toFloat(),
+                    center.y + (sin(thumbRad) * radius).toFloat(),
+                )
+            drawCircle(color = ext.onAccent, radius = 9.dp.toPx(), center = thumbCenter)
+            drawCircle(color = ext.accent, radius = 6.5.dp.toPx(), center = thumbCenter)
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (activeRemainingMs > 0L) {
+                Text(
+                    "倒计时",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.accent,
+                )
+                Text(
+                    clock(activeRemainingMs),
+                    style = MaterialTheme.typography.headlineMedium.tnum,
+                    color = ext.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "拖动调节 · ${minutes}分",
+                    style = MaterialTheme.typography.labelSmall.tnum,
+                    color = ext.textSecondary,
+                )
+            } else {
+                Text(
+                    minutes.toString(),
+                    style = MaterialTheme.typography.displaySmall.tnum,
+                    color = ext.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "分钟后柔和淡出",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.textSecondary,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun SleepTimerDialog(
@@ -586,6 +801,8 @@ internal fun SleepTimerDialog(
     onJumpToStartAnchor: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var remainingMsNow by
         remember(timerEnd) {
@@ -604,14 +821,21 @@ internal fun SleepTimerDialog(
                 val left = (timerEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 remainingMsNow = left
                 if (left <= 0L) break
-                delay(if (left <= 65_000L) 1_000L else 15_000L)
+                delay(1_000L)
             }
         }
     }
     val remainingMin = SleepTimer.remainingMinutes(timerEnd, timerEnd - remainingMsNow)
     val hasActiveTimer = remainingMin > 0 || remainingMsNow > 0L || stopAfterTrack
+    var dialMinutes by rememberSaveable {
+        mutableIntStateOf(
+            if (remainingMin > 0) ((remainingMin + 2) / 5 * 5).coerceIn(5, 120) else 30,
+        )
+    }
+    var showPreferences by rememberSaveable { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var customMinutesText by remember { mutableStateOf("") }
+
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
             Modifier.fillMaxWidth()
@@ -619,98 +843,108 @@ internal fun SleepTimerDialog(
                 .padding(horizontal = 24.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.action_sleep_timer),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 if (remainingMsNow > 0L) {
-                    val label =
-                        if (remainingMsNow < 60_000L) "剩余 ${clock(remainingMsNow)}"
-                        else "剩余约 $remainingMin 分钟"
                     Text(
-                        label,
+                        if (remainingMsNow < 60_000L) "剩余 ${clock(remainingMsNow)}"
+                        else "剩余约 $remainingMin 分钟",
                         style = MaterialTheme.typography.labelLarge.tnum,
-                        color = Rose,
+                        color = ext.accent,
                     )
                 } else if (stopAfterTrack) {
-                    Text("播完当前曲目后停", style = MaterialTheme.typography.labelLarge, color = Rose)
+                    Text(
+                        "播完当前曲目后停",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.accent,
+                    )
                 }
             }
+
+            // Interactive nocturnal circular dial
+            SleepTimerDial(
+                minutes = dialMinutes,
+                activeRemainingMs = remainingMsNow,
+                onMinutesChange = { dialMinutes = it },
+            )
+
+            Button(
+                onClick = {
+                    onSelectMinutes(dialMinutes)
+                    haptics.confirm()
+                    dismiss()
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(
+                    if (remainingMsNow > 0L) "重设为 $dialMinutes 分钟" else "开始 $dialMinutes 分钟定时",
+                    style = MaterialTheme.typography.titleSmall.tnum,
+                )
+            }
+
             if (remainingMin > 0) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TimerExtendOptions.forEach { mins ->
                         OutlinedButton(
                             onClick = {
                                 onExtendMinutes(mins)
                                 haptics.tick()
                             },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {
                             Text("+$mins 分钟", style = MaterialTheme.typography.labelLarge.tnum)
                         }
                     }
                 }
             }
-            TimerPresets.chunked(3).forEach { rowItems ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowItems.forEach { minutes ->
-                        FilledTonalButton(
-                            onClick = {
-                                onSelectMinutes(minutes)
-                                haptics.confirm()
-                                dismiss()
-                            },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text("$minutes 分钟", style = MaterialTheme.typography.titleSmall.tnum)
-                        }
+
+            // 4 large quick bedside preset pills (preserves "15 分钟" test label)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BedsideTimerPresets.forEach { minutes ->
+                    val selected = dialMinutes == minutes && remainingMsNow == 0L
+                    FilledTonalButton(
+                        onClick = {
+                            onSelectMinutes(minutes)
+                            haptics.confirm()
+                            dismiss()
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        colors =
+                            if (selected)
+                                ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = ext.accentContainer,
+                                    contentColor = ext.accent,
+                                )
+                            else ButtonDefaults.filledTonalButtonColors(),
+                    ) {
+                        Text(
+                            "$minutes 分钟",
+                            style = MaterialTheme.typography.labelLarge.tnum,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val parsedCustom = customMinutesText.trim().toIntOrNull()?.takeIf { it in 1..180 }
-                OutlinedTextField(
-                    value = customMinutesText,
-                    onValueChange = { raw ->
-                        customMinutesText = raw.filter(Char::isDigit).take(3)
-                    },
-                    label = { Text("自定义时长（1–180 分钟）") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                )
-                FilledTonalButton(
-                    enabled = parsedCustom != null,
-                    onClick = {
-                        parsedCustom?.let { mins ->
-                            onSelectMinutes(mins)
-                            haptics.confirm()
-                            dismiss()
-                        }
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("设定")
-                }
-            }
+
             WhispCardRow(
-                radius = 14.dp,
+                radius = 16.dp,
                 color =
-                    if (stopAfterTrack) Rose.copy(alpha = 0.16f)
+                    if (stopAfterTrack) ext.accent.copy(alpha = 0.16f)
                     else MaterialTheme.colorScheme.surfaceContainerLow,
                 border =
-                    if (stopAfterTrack) Rose.copy(alpha = 0.45f)
+                    if (stopAfterTrack) ext.accent.copy(alpha = 0.45f)
                     else MaterialTheme.colorScheme.outlineVariant,
                 padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 onClick = {
@@ -724,42 +958,26 @@ internal fun SleepTimerDialog(
                 Icon(
                     WhispIcons.Outlined.MusicOff,
                     null,
-                    tint = if (stopAfterTrack) Rose else Muted,
+                    tint = if (stopAfterTrack) ext.accent else ext.textSecondary,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
                     "播完当前曲目后停止",
                     style = MaterialTheme.typography.titleSmall,
-                    color = if (stopAfterTrack) Rose else Cream,
+                    color = if (stopAfterTrack) ext.accent else ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 if (stopAfterTrack) {
                     Icon(
                         WhispIcons.Outlined.Check,
                         null,
-                        tint = Rose,
+                        tint = ext.accent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
-            onSelectFadeSeconds?.let { selectFade ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("淡出时长", style = MaterialTheme.typography.labelLarge, color = Muted)
-                    WhispSegmentedRow(
-                        options = SupportedSleepFadeSeconds,
-                        selected = sleepFadeSeconds,
-                        onSelect = selectFade,
-                        label = { "${it}秒" },
-                        modifier = Modifier.weight(1f),
-                        tnum = true,
-                    )
-                }
-            }
+
             if (timerStartAnchor != null && onJumpToStartAnchor != null) {
                 OutlinedButton(
                     onClick = {
@@ -778,27 +996,136 @@ internal fun SleepTimerDialog(
                     )
                 }
             }
-            onToggleShakeExtend?.let { toggleShake ->
-                WhispToggleRow(
-                    label = "摇一摇延长 15 分钟",
-                    subtitle = "仅定时期间开启低功耗检测，黑暗中闭眼轻晃延长",
-                    checked = shakeExtendTimer,
-                    onCheckedChange = toggleShake,
+
+            // Collapsible lower-frequency preferences & custom minutes input
+            val chevronAngle by
+                animateFloatAsState(
+                    if (showPreferences) 180f else 0f,
+                    tween(if (reduced) 0 else 200),
+                    label = "timer-pref-chevron",
                 )
+            WhispCard(
+                radius = 16.dp,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                padding = PaddingValues(0.dp),
+                spacing = 0.dp,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            showPreferences = !showPreferences
+                        }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "自定义时长与睡眠偏好",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ext.textPrimary,
+                        )
+                        val prefSummary = buildList {
+                            add("淡出 ${sleepFadeSeconds}秒")
+                            if (shakeExtendTimer) add("摇晃延长")
+                            if (bedsideDimMode) add("床头微光")
+                        }
+                            .joinToString(" · ")
+                        Text(
+                            prefSummary,
+                            style = MaterialTheme.typography.labelSmall.tnum,
+                            color = ext.textSecondary,
+                        )
+                    }
+                    Icon(
+                        WhispIcons.Outlined.KeyboardArrowDown,
+                        contentDescription = if (showPreferences) "收起偏好" else "展开偏好",
+                        tint = ext.textSecondary,
+                        modifier = Modifier.graphicsLayer { rotationZ = chevronAngle },
+                    )
+                }
+                WhispExpandVisibility(showPreferences) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val parsedCustom =
+                                customMinutesText.trim().toIntOrNull()?.takeIf { it in 1..180 }
+                            OutlinedTextField(
+                                value = customMinutesText,
+                                onValueChange = { raw ->
+                                    customMinutesText = raw.filter(Char::isDigit).take(3)
+                                },
+                                label = { Text("自定义（1–180 分钟）") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            FilledTonalButton(
+                                enabled = parsedCustom != null,
+                                onClick = {
+                                    parsedCustom?.let { mins ->
+                                        onSelectMinutes(mins)
+                                        haptics.confirm()
+                                        dismiss()
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("设定")
+                            }
+                        }
+                        onSelectFadeSeconds?.let { selectFade ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    "淡出时长",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ext.textSecondary,
+                                )
+                                WhispSegmentedRow(
+                                    options = SupportedSleepFadeSeconds,
+                                    selected = sleepFadeSeconds,
+                                    onSelect = selectFade,
+                                    label = { "${it}秒" },
+                                    modifier = Modifier.weight(1f),
+                                    tnum = true,
+                                )
+                            }
+                        }
+                        onToggleShakeExtend?.let { toggleShake ->
+                            WhispToggleRow(
+                                label = "摇一摇延长 15 分钟",
+                                subtitle = "仅定时期间开启低功耗检测，黑暗中轻晃延长",
+                                checked = shakeExtendTimer,
+                                onCheckedChange = toggleShake,
+                            )
+                        }
+                        onToggleBedsideDim?.let { toggleDim ->
+                            WhispToggleRow(
+                                label = "床头微光模式",
+                                subtitle = "压低屏幕亮度并覆盖暖色低蓝光滤镜",
+                                checked = bedsideDimMode,
+                                onCheckedChange = toggleDim,
+                            )
+                        }
+                    }
+                }
             }
-            onToggleBedsideDim?.let { toggleDim ->
-                WhispToggleRow(
-                    label = "床头微光模式",
-                    subtitle = "压低屏幕亮度并覆盖暖色低蓝光滤镜",
-                    checked = bedsideDimMode,
-                    onCheckedChange = toggleDim,
-                )
-            }
-            Text(
-                "定时到期前按听觉曲线平滑淡出音量，避免突然中断",
-                style = MaterialTheme.typography.bodySmall,
-                color = Muted,
-            )
+
             if (hasActiveTimer) {
                 OutlinedButton(
                     onClick = {
@@ -812,7 +1139,7 @@ internal fun SleepTimerDialog(
                     Text("取消定时", color = MaterialTheme.colorScheme.error)
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
         }
     }
 }
@@ -824,6 +1151,7 @@ internal fun SaveBookmarkDialog(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     var title by
         rememberSaveable(draft.trackId, draft.position, draft.end) { mutableStateOf(draft.title) }
     var submitted by remember(draft) { mutableStateOf(false) }
@@ -840,14 +1168,14 @@ internal fun SaveBookmarkDialog(
                 Text(
                     "保存片段",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     if (draft.end != null) "${clock(draft.position)}–${clock(draft.end)}"
                     else clock(draft.position),
                     style = MaterialTheme.typography.labelLarge.tnum,
-                    color = Rose,
+                    color = ext.accent,
                 )
             }
             WhispTextField(title, { title = it }, label = "名称", singleLine = false, maxLines = 3)
@@ -873,20 +1201,23 @@ private fun BentoQuickTile(
     subtitle: String,
     active: Boolean,
     modifier: Modifier = Modifier,
-    accent: Color = Rose,
+    accent: Color = whispColors.accent,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val ext = whispColors
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
     val bg =
         if (active) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow
     val border =
         if (active) accent.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant
     Column(
         modifier
+            .whispPressScale(interaction)
             .clip(shape)
             .background(bg)
             .border(0.5.dp, border, shape)
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -898,7 +1229,7 @@ private fun BentoQuickTile(
             Icon(
                 icon,
                 null,
-                tint = if (active) accent else Muted,
+                tint = if (active) accent else ext.textSecondary,
                 modifier = Modifier.size(20.dp),
             )
             if (active) {
@@ -913,14 +1244,14 @@ private fun BentoQuickTile(
         Text(
             title,
             style = MaterialTheme.typography.titleSmall,
-            color = if (active) accent else Cream,
+            color = if (active) accent else ext.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
             subtitle,
             style = MaterialTheme.typography.labelSmall,
-            color = Muted,
+            color = ext.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -948,6 +1279,7 @@ internal fun PlayerMoreSheet(
     onRestart: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         @Composable
@@ -968,7 +1300,7 @@ internal fun PlayerMoreSheet(
                         title = if (bedsideDimMode) "床头微光" else "床头微光模式",
                         subtitle = if (bedsideDimMode) "点击退出低蓝光" else "低亮暖色常亮",
                         active = bedsideDimMode,
-                        accent = AmberWarm,
+                        accent = ext.warm,
                         modifier = Modifier.weight(1f),
                     ) {
                         haptics.tick()
@@ -980,7 +1312,7 @@ internal fun PlayerMoreSheet(
                         title = "夜间防炸耳",
                         subtitle = if (nightDynamics) "柔化峰值保护双耳" else "点击开启柔化",
                         active = nightDynamics,
-                        accent = Rose,
+                        accent = ext.accent,
                         modifier = Modifier.weight(1f),
                     ) {
                         haptics.tick()
@@ -993,7 +1325,7 @@ internal fun PlayerMoreSheet(
                         title = "音频输出",
                         subtitle = audioOutputLabel,
                         active = false,
-                        accent = Lavender,
+                        accent = ext.secondaryAccent,
                         modifier = Modifier.weight(1f),
                     ) {
                         haptics.tick()
@@ -1005,7 +1337,7 @@ internal fun PlayerMoreSheet(
                         title = stringResource(R.string.label_playback_settings),
                         subtitle = "音效、步长与隐私",
                         active = false,
-                        accent = Lavender,
+                        accent = ext.secondaryAccent,
                         modifier = Modifier.weight(1f),
                     ) {
                         haptics.tick()
@@ -1017,7 +1349,7 @@ internal fun PlayerMoreSheet(
                 Text(
                     stringResource(R.string.label_playback_speed),
                     style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
+                    color = ext.textSecondary,
                 )
                 PlaybackSpeedChips(currentSpeed, onSpeedChange)
             }
@@ -1035,7 +1367,7 @@ internal fun PlayerMoreSheet(
                 actionRow(
                     WhispIcons.Outlined.Subtitles,
                     "字幕微调",
-                    "边看实时字幕边调本曲偏移、字号与编码",
+                    "边看实时字幕边调本曲偏移、字号与排版",
                     onSubtitleTune,
                 )
             }
@@ -1064,6 +1396,7 @@ internal fun PreciseSeekDialog(
     onSeek: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val initial =
         remember(trackId, duration) { initialPosition() }.coerceIn(0, duration.coerceAtLeast(0))
     var target by remember(trackId, duration) { mutableLongStateOf(initial) }
@@ -1086,16 +1419,20 @@ internal fun PreciseSeekDialog(
                 Text(
                     "精确跳转",
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     "${clock(start)} – ${clock(end)}",
                     style = MaterialTheme.typography.labelMedium.tnum,
-                    color = Muted,
+                    color = ext.textSecondary,
                 )
             }
-            Text(clock(target), style = MaterialTheme.typography.headlineLarge.tnum, color = Rose)
+            Text(
+                clock(target),
+                style = MaterialTheme.typography.headlineLarge.tnum,
+                color = ext.accent,
+            )
             SyncedSlider(target.toFloat(), start.toFloat()..end.toFloat()) { target = it.toLong() }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PreciseSeekSteps.forEach { (delta, label) ->

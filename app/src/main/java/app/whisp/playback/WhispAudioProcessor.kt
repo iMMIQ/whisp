@@ -9,10 +9,18 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+data class AudioDspTelemetry(
+    val leftLevel: Float = 0f,
+    val rightLevel: Float = 0f,
+    val gainReductionDb: Float = 0f,
+    val active: Boolean = false,
+)
 
 /**
  * Low-overhead PCM audio processor for ASMR / voice listening: stereo channel swap, mono downmix,
@@ -29,6 +37,20 @@ class WhispAudioProcessor : BaseAudioProcessor() {
     @Volatile var stereoBalance: Float = 0f
     @Volatile var highPassFilter: Boolean = false
     @Volatile var workGainLinear: Float = 1f
+    @Volatile var telemetryEnabled: Boolean = false
+
+    @Volatile private var meterLeft: Float = 0f
+    @Volatile private var meterRight: Float = 0f
+    @Volatile private var meterGainReductionDb: Float = 0f
+    @Volatile private var meterActive: Boolean = false
+
+    fun currentTelemetry(): AudioDspTelemetry =
+        AudioDspTelemetry(
+            leftLevel = meterLeft,
+            rightLevel = meterRight,
+            gainReductionDb = meterGainReductionDb,
+            active = meterActive && hasActiveEffects,
+        )
 
     val hasActiveEffects: Boolean
         get() =
@@ -91,6 +113,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         hasProcessedFrames = false
         smoothedGainLinear = workGainLinear.coerceIn(0.25f, 4f)
         smoothedBalance = stereoBalance.coerceIn(-1f, 1f)
+        meterLeft = 0f
+        meterRight = 0f
+        meterGainReductionDb = 0f
+        meterActive = false
     }
 
     override fun onReset() {
@@ -106,6 +132,10 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         hasProcessedFrames = false
         smoothedGainLinear = 1f
         smoothedBalance = 0f
+        meterLeft = 0f
+        meterRight = 0f
+        meterGainReductionDb = 0f
+        meterActive = false
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -190,11 +220,16 @@ class WhispAudioProcessor : BaseAudioProcessor() {
         if (!swap && !mono && !hasFloatStage) {
             out.put(inputBuffer)
             out.flip()
+            meterActive = false
+            meterLeft = 0f
+            meterRight = 0f
+            meterGainReductionDb = 0f
             return
         }
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
             out.put(inputBuffer)
             out.flip()
+            meterActive = false
             return
         }
         processPcm(
@@ -214,6 +249,56 @@ class WhispAudioProcessor : BaseAudioProcessor() {
             hasFloatStage = hasFloatStage,
         )
         out.flip()
+        if (telemetryEnabled) {
+            sampleTelemetry(out, isFloat, channels, nightStrength)
+        } else {
+            meterActive = false
+        }
+    }
+
+    private fun sampleTelemetry(
+        output: ByteBuffer,
+        isFloat: Boolean,
+        channels: Int,
+        nightStrength: Int,
+    ) {
+        val bytesPerSample = if (isFloat) 4 else 2
+        val frameBytes = channels * bytesPerSample
+        val frames = output.remaining() / frameBytes
+        if (frames <= 0) return
+        val basePos = output.position()
+        val stride = (frames / 24).coerceAtLeast(1)
+        var peakL = 0f
+        var peakR = 0f
+        var f = 0
+        while (f < frames) {
+            val offset = basePos + f * frameBytes
+            val l = abs(readSample(output, offset, isFloat))
+            val r =
+                if (channels >= 2) abs(readSample(output, offset + bytesPerSample, isFloat)) else l
+            if (l > peakL) peakL = l
+            if (r > peakR) peakR = r
+            f += stride
+        }
+        // Smooth ballistics for pleasing UI meters.
+        meterLeft = (meterLeft * 0.45f + peakL.coerceIn(0f, 1f) * 0.55f).coerceIn(0f, 1f)
+        meterRight = (meterRight * 0.45f + peakR.coerceIn(0f, 1f) * 0.55f).coerceIn(0f, 1f)
+        meterGainReductionDb =
+            if (nightStrength > 0) {
+                val env = sanitizeFloat(dspState[0])
+                val threshold =
+                    when (nightStrength) {
+                        1 -> 0.22f
+                        3 -> 0.11f
+                        else -> 0.16f
+                    }
+                if (env > threshold && env > 0.0001f) {
+                    val compressed = threshold * sqrt(sqrt(env / threshold))
+                    val ratio = (compressed / env).coerceIn(0.05f, 1f)
+                    (-20.0 * log10(ratio.toDouble())).toFloat().coerceIn(0f, 18f)
+                } else 0f
+            } else 0f
+        meterActive = true
     }
 
     private fun processPcm(

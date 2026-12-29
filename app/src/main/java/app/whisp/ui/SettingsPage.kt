@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -42,6 +45,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val SettingsThemeOptions =
+    listOf(
+        ThemeMode.DARK to "深色",
+        ThemeMode.LIGHT to "浅色",
+        ThemeMode.SYSTEM to "跟随系统",
+    )
 
 private val SettingsLayoutOptions =
     listOf(
@@ -190,15 +200,25 @@ internal fun SettingsPage(
         it.offline + it.streaming + it.images + it.customArtwork + it.library
     }
 
+    val ext = whispColors
     val bottomChrome = LocalBottomChromePadding.current
     val layoutSummary =
-        remember(settings.libraryLayout, settings.touchFeedback, settings.reduceMotion) {
+        remember(
+            settings.themeMode,
+            settings.dynamicColor,
+            settings.libraryLayout,
+            settings.touchFeedback,
+            settings.reduceMotion,
+        ) {
+            val themeName =
+                SettingsThemeOptions.firstOrNull { it.first == settings.themeMode }?.second ?: "深色"
             val layoutName =
                 SettingsLayoutOptions.firstOrNull { it.first == settings.libraryLayout }?.second
                     ?: "标准网格"
             buildList {
+                    add(themeName)
+                    if (settings.dynamicColor && Build.VERSION.SDK_INT >= 31) add("动态取色")
                     add(layoutName)
-                    add(if (settings.touchFeedback) "触觉开" else "触觉关")
                     if (settings.reduceMotion) add("减少动效")
                 }
                 .joinToString(" · ")
@@ -270,7 +290,7 @@ internal fun SettingsPage(
             Text(
                 stringResource(R.string.title_settings),
                 style = MaterialTheme.typography.headlineLarge,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier =
                     Modifier.weight(1f).semantics {
                         heading()
@@ -278,7 +298,7 @@ internal fun SettingsPage(
             )
         }
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().whispChromeScroll(),
             state = listState,
             contentPadding =
                 PaddingValues(
@@ -297,7 +317,7 @@ internal fun SettingsPage(
                     Text(
                         "常用开关",
                         style = MaterialTheme.typography.labelLarge,
-                        color = Rose,
+                        color = ext.accent,
                         modifier = Modifier.padding(bottom = 2.dp).semantics { heading() },
                     )
                     WhispToggleRow(
@@ -318,14 +338,55 @@ internal fun SettingsPage(
             }
             item(key = "section-comfort") {
                 SettingsExpandableCard(
-                    icon = WhispIcons.Outlined.GridView,
-                    accent = Rose,
+                    icon = WhispIcons.Outlined.Palette,
+                    accent = ext.accent,
                     title = "外观与交互",
                     summary = layoutSummary,
                     expanded = expandedSection == "comfort",
                     onToggle = { toggleSection("comfort") },
                 ) {
-                    Text("作品库布局", style = MaterialTheme.typography.labelLarge, color = Muted)
+                    Text(
+                        "主题模式",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.textSecondary,
+                    )
+                    WhispSegmentedRow(
+                        options = SettingsThemeOptions,
+                        selected =
+                            SettingsThemeOptions.firstOrNull { it.first == settings.themeMode }
+                                ?: SettingsThemeOptions.first(),
+                        onSelect = { (mode, _) ->
+                            updateSettings { it.copy(themeMode = mode) }
+                        },
+                        label = { it.second },
+                    )
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        WhispToggleRow(
+                            label = "Material You 动态取色",
+                            subtitle = "跟随系统壁纸主题色自动生成全局配色",
+                            checked = settings.dynamicColor,
+                            tag = "settings-dynamic-color",
+                            onCheckedChange = { v -> updateSettings { it.copy(dynamicColor = v) } },
+                        )
+                    }
+                    WhispToggleRow(
+                        label = "播放器封面动态强调色",
+                        subtitle = "播放按钮、波形进度条与高亮自动呼应当前作品封面",
+                        checked = settings.artworkDynamicAccent,
+                        tag = "settings-artwork-accent",
+                        onCheckedChange = { v ->
+                            updateSettings { it.copy(artworkDynamicAccent = v) }
+                        },
+                    )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Text(
+                        "作品库布局",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.textSecondary,
+                    )
                     WhispSegmentedRow(
                         options = SettingsLayoutOptions,
                         selected =
@@ -355,7 +416,7 @@ internal fun SettingsPage(
             item(key = "section-audio") {
                 SettingsExpandableCard(
                     icon = WhispIcons.Outlined.Headphones,
-                    accent = Lavender,
+                    accent = ext.secondaryAccent,
                     title = "音声与听感",
                     summary = audioSummary,
                     expanded = expandedSection == "audio",
@@ -434,12 +495,12 @@ internal fun SettingsPage(
                                 Text(
                                     "精确助眠定时权限",
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = Cream,
+                                    color = ext.textPrimary,
                                 )
                                 Text(
                                     "授予闹钟与提醒权限后，夜间定时停止可保持硬件省电卸载",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Muted,
+                                    color = ext.textSecondary,
                                 )
                             }
                             OutlinedButton(
@@ -464,13 +525,17 @@ internal fun SettingsPage(
             item(key = "section-playback") {
                 SettingsExpandableCard(
                     icon = WhispIcons.Outlined.Subtitles,
-                    accent = Rose,
+                    accent = ext.accent,
                     title = "播放与字幕",
                     summary = playbackSummary,
                     expanded = expandedSection == "playback",
                     onToggle = { toggleSection("playback") },
                 ) {
-                    Text("快进与后退步长", style = MaterialTheme.typography.labelLarge, color = Muted)
+                    Text(
+                        "快进与后退步长",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.textSecondary,
+                    )
                     SkipSecondsSelector(settings.skipSeconds) { sec ->
                         updateSettings { it.copy(skipSeconds = sec) }
                     }
@@ -478,16 +543,24 @@ internal fun SettingsPage(
                     Text(
                         stringResource(R.string.label_playback_speed),
                         style = MaterialTheme.typography.labelLarge,
-                        color = Muted,
+                        color = ext.textSecondary,
                     )
                     PlaybackSpeedChips(settings.playbackSpeed, graph.playback::setPlaybackSpeed)
                     SubtitleSizeSlider(settings.subtitleSize) { size ->
                         updateSettings { it.copy(subtitleSize = size) }
                     }
+                    WhispToggleRow(
+                        label = "沉浸左对齐字幕",
+                        subtitle = "类似歌词视图左对齐排版，突出当前朗读语句",
+                        checked = settings.subtitleAlignLeft,
+                        onCheckedChange = { v ->
+                            updateSettings { it.copy(subtitleAlignLeft = v) }
+                        },
+                    )
                     Text(
                         stringResource(R.string.label_text_encoding),
                         style = MaterialTheme.typography.labelLarge,
-                        color = Muted,
+                        color = ext.textSecondary,
                     )
                     EncodingChips(
                         selected = settings.textEncoding,
@@ -496,7 +569,11 @@ internal fun SettingsPage(
                             updateSettings { it.copy(textEncoding = encoding) }
                         },
                     )
-                    Text("多版本默认优先", style = MaterialTheme.typography.labelLarge, color = Muted)
+                    Text(
+                        "多版本默认优先",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.textSecondary,
+                    )
                     WhispSegmentedRow(
                         options = SettingsEditionOptions,
                         selected =
@@ -529,7 +606,7 @@ internal fun SettingsPage(
             item(key = "section-privacy") {
                 SettingsExpandableCard(
                     icon = WhispIcons.Outlined.Lock,
-                    accent = AmberWarm,
+                    accent = ext.warm,
                     title = "隐私与安全",
                     summary = privacySummary,
                     expanded = expandedSection == "privacy",
@@ -562,7 +639,7 @@ internal fun SettingsPage(
             item(key = "section-network-backup") {
                 SettingsExpandableCard(
                     icon = WhispIcons.Outlined.CloudQueue,
-                    accent = Sage,
+                    accent = ext.positive,
                     title = "网络与数据迁移",
                     summary = backupSummary,
                     expanded = expandedSection == "backup",
@@ -586,12 +663,12 @@ internal fun SettingsPage(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Rose,
+                                color = ext.accent,
                             )
                             Text(
                                 "正在处理备份数据…",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Rose,
+                                color = ext.accent,
                             )
                         }
                     }
@@ -627,7 +704,7 @@ internal fun SettingsPage(
                     Text(
                         "备份包含设置、歌单、个人标签、书签、播放进度与单曲字幕偏移，不含任何 NAS 密码或账号 Cookie",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
+                        color = ext.textSecondary,
                     )
                     HorizontalDivider(
                         thickness = 0.5.dp,
@@ -653,7 +730,7 @@ internal fun SettingsPage(
                             "每日自动备份：已开启" + (lastSyncLabel?.let { " · 上次 $it" } ?: "")
                         } else "每日自动备份：未开启",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (autoEnabled) Rose else Muted,
+                        color = if (autoEnabled) ext.accent else ext.textSecondary,
                     )
                     Row(
                         Modifier.fillMaxWidth(),
@@ -713,31 +790,35 @@ internal fun SettingsPage(
                     Box(
                         Modifier.size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Sage.copy(alpha = 0.14f)),
+                            .background(ext.positive.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             WhispIcons.Outlined.Storage,
                             null,
-                            tint = Sage,
+                            tint = ext.positive,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                        Text("存储与缓存", style = MaterialTheme.typography.titleMedium, color = Cream)
+                        Text(
+                            "存储与缓存",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ext.textPrimary,
+                        )
                         Text(
                             totalBytes?.let {
                                 "已占用 ${formatBytesCompact(it)} · 缓存上限 ${settings.streamingCacheMiB} MiB"
                             } ?: "查看离线下载与在线播放缓存",
                             style = MaterialTheme.typography.bodySmall.tnum,
-                            color = Muted,
+                            color = ext.textSecondary,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                     Icon(
                         WhispIcons.Outlined.ChevronRight,
                         null,
-                        tint = Muted,
+                        tint = ext.textSecondary,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -755,7 +836,7 @@ internal fun SettingsPage(
                     }
                 SettingsExpandableCard(
                     icon = WhispIcons.Outlined.Info,
-                    accent = Muted,
+                    accent = ext.textSecondary,
                     title = "关于 Whisp",
                     summary = "版本 $versionLabel · LGPL-3.0-or-later",
                     expanded = expandedSection == "about",
@@ -764,12 +845,12 @@ internal fun SettingsPage(
                     Text(
                         "本地数据仅保存在当前设备，凭据经 Android Keystore 加密，已禁用系统云备份。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
+                        color = ext.textSecondary,
                     )
                     Text(
                         "原生网络组件使用 libnfs 8.0.0（LGPL-2.1-or-later / BSD）与 libsmb2 7.0.0（LGPL-2.1-or-later），完整许可声明见安装包 assets/licenses/。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
+                        color = ext.textSecondary,
                     )
                 }
             }
@@ -785,8 +866,9 @@ private fun SubtitleLangSelector(
     selected: String,
     onSelect: (String) -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
-    Text(title, style = MaterialTheme.typography.labelLarge, color = Muted)
+    Text(title, style = MaterialTheme.typography.labelLarge, color = ext.textSecondary)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(options, key = { it }) { code ->
             FilterChip(
@@ -811,6 +893,14 @@ private fun SettingsExpandableCard(
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
+    val chevronRotation by
+        animateFloatAsState(
+            targetValue = if (expanded) 180f else 0f,
+            animationSpec = tween(if (reduced) 0 else 200),
+            label = "settings-chevron",
+        )
     WhispCard(
         radius = 20.dp,
         padding = PaddingValues(0.dp),
@@ -834,24 +924,23 @@ private fun SettingsExpandableCard(
                 Text(
                     title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
                     summary,
                     style = MaterialTheme.typography.bodySmall.tnum,
-                    color = Muted,
+                    color = ext.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
             Icon(
-                if (expanded) WhispIcons.Outlined.KeyboardArrowUp
-                else WhispIcons.Outlined.KeyboardArrowDown,
+                WhispIcons.Outlined.KeyboardArrowDown,
                 contentDescription = if (expanded) "收起$title" else "展开$title",
-                tint = if (expanded) accent else Muted,
-                modifier = Modifier.size(20.dp),
+                tint = if (expanded) accent else ext.textSecondary,
+                modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = chevronRotation },
             )
         }
         WhispExpandVisibility(visible = expanded) {

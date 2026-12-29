@@ -57,7 +57,7 @@ internal fun AddSourceSheet(
         Text(
             "添加来源",
             style = MaterialTheme.typography.headlineSmall,
-            color = Cream,
+            color = whispColors.textPrimary,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
         )
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
@@ -148,9 +148,14 @@ internal fun SourceActionsSheet(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(source.name, style = MaterialTheme.typography.headlineSmall, color = Cream)
+                val ext = whispColors
+                Text(
+                    source.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = ext.textPrimary,
+                )
                 if (source.kindType != SourceKind.DLSITE) {
-                    Text(source.root, color = Muted, fontSize = 13.sp)
+                    Text(source.root, color = ext.textSecondary, fontSize = 13.sp)
                 }
                 source.error?.let {
                     Text(
@@ -248,10 +253,15 @@ internal fun RemoteSourceDialog(graph: AppGraph, kind: SourceKind, dismiss: () -
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.headlineSmall, color = Cream)
+            val ext = whispColors
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = ext.textPrimary)
             if (discoveredServices.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("发现的局域网设备", style = MaterialTheme.typography.labelLarge, color = Muted)
+                    Text(
+                        "发现的局域网设备",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ext.textSecondary,
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(discoveredServices, key = { "${it.name}|${it.host}:${it.port}" }) {
                             svc ->

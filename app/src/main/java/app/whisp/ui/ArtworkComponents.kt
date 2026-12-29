@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -207,6 +208,7 @@ internal fun Artwork(
     val epoch = LocalImageCacheEpoch.current
     val reduced = LocalReducedMotion.current
     val platformContext = LocalPlatformContext.current
+    val colors = whispColors
     val requestData = remember(image, epoch) { image?.withEpoch(epoch) }
     val wantsAmbient = onAmbientColor != null || onAmbientPalette != null
     // Remember across recompositions for this requestData so populating ambientColorCache does not
@@ -294,7 +296,7 @@ internal fun Artwork(
                 Icon(
                     WhispIcons.Outlined.Headphones,
                     description,
-                    tint = Muted.copy(alpha = .42f),
+                    tint = colors.textSecondary.copy(alpha = .42f),
                     modifier =
                         Modifier.fillMaxSize(0.28f)
                             .sizeIn(
@@ -395,7 +397,14 @@ private fun WorkBadges(
     spacing: Dp,
     offlineAlpha: Float,
     modifier: Modifier = Modifier,
+    overArtwork: Boolean = false,
 ) {
+    val colors = whispColors
+    val subTint = if (overArtwork) Lavender.copy(alpha = 0.94f) else colors.secondaryAccent
+    val offTint =
+        if (overArtwork) Sage.copy(alpha = offlineAlpha)
+        else colors.positive.copy(alpha = offlineAlpha)
+    val favTint = if (overArtwork) Rose else colors.accent
     Row(
         modifier,
         horizontalArrangement = Arrangement.spacedBy(spacing),
@@ -405,7 +414,7 @@ private fun WorkBadges(
             Icon(
                 WhispIcons.Outlined.Subtitles,
                 null,
-                tint = Lavender.copy(alpha = 0.92f),
+                tint = subTint,
                 modifier = Modifier.size(iconSize),
             )
         }
@@ -413,12 +422,17 @@ private fun WorkBadges(
             Icon(
                 WhispIcons.Outlined.DownloadDone,
                 null,
-                tint = Sage.copy(alpha = offlineAlpha),
+                tint = offTint,
                 modifier = Modifier.size(iconSize),
             )
         }
         if (favorite) {
-            Icon(WhispIcons.Filled.Favorite, null, tint = Rose, modifier = Modifier.size(iconSize))
+            Icon(
+                WhispIcons.Filled.Favorite,
+                null,
+                tint = favTint,
+                modifier = Modifier.size(iconSize),
+            )
         }
     }
 }
@@ -431,27 +445,25 @@ private fun WorkProgressBar(
     modifier: Modifier = Modifier,
 ) {
     if (progressFraction == null || progressFraction <= 0f) return
+    val accent = whispColors.accent
     Box(
-        modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(MaterialTheme.colorScheme.background.copy(alpha = trackAlpha)),
+        modifier.fillMaxWidth().height(height).background(ScrimDark.copy(alpha = trackAlpha)),
     ) {
         Box(
             Modifier.fillMaxHeight()
                 .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
-                .background(Rose),
+                .background(accent),
         )
     }
 }
 
 @Composable
-private fun PlaceholderBar(fraction: Float, height: Dp, color: Color) {
+private fun ShimmerBar(fraction: Float, height: Dp, brush: Brush) {
     Box(
         Modifier.fillMaxWidth(fraction)
             .height(height)
-            .clip(RoundedCornerShape(4.dp))
-            .background(color),
+            .clip(RoundedCornerShape(6.dp))
+            .background(brush),
     )
 }
 
@@ -460,26 +472,100 @@ internal fun WorkCard(
     work: WorkEntity,
     image: WhispImage?,
     click: () -> Unit,
+    modifier: Modifier = Modifier,
     progressFraction: Float? = null,
     offline: Boolean = false,
     hasSubtitles: Boolean = false,
     compact: Boolean = false,
+    isPlaying: Boolean = false,
+    isActiveWork: Boolean = false,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
 ) {
+    val colors = whispColors
+    val borderColor =
+        when {
+            selected -> colors.accent
+            isActiveWork -> colors.accent.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        }
     WhispCard(
-        radius = if (compact) 12.dp else 16.dp,
+        modifier = modifier,
+        radius = if (compact) 14.dp else 18.dp,
+        border = borderColor,
         padding = PaddingValues(0.dp),
         spacing = 0.dp,
         onClick = click,
         onLongClick = onLongClick,
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 1.18f else 1.25f)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(if (compact) 1.22f else 1.28f)) {
             Artwork(
                 image = image,
                 description = work.title,
                 modifier = Modifier.matchParentSize(),
                 sharedKey = work.id,
             )
+            // Soft bottom vignette for crisp badge & progress legibility over bright artwork.
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(if (compact) 20.dp else 28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, ScrimDark.copy(alpha = 0.42f)),
+                        ),
+                    ),
+            )
+            if (selectionMode) {
+                Box(
+                    Modifier.align(Alignment.TopStart)
+                        .padding(if (compact) 5.dp else 8.dp)
+                        .size(if (compact) 20.dp else 24.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) colors.accent else ScrimDark.copy(alpha = 0.62f),
+                        )
+                        .border(
+                            1.2.dp,
+                            if (selected) colors.accent else Cream.copy(alpha = 0.72f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            WhispIcons.Outlined.Check,
+                            "已选中",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(if (compact) 13.dp else 15.dp),
+                        )
+                    }
+                }
+            }
+            if (isActiveWork) {
+                Box(
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(
+                            start = if (compact) 5.dp else 8.dp,
+                            bottom = if (compact) 6.dp else 8.dp,
+                        )
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ScrimDark.copy(alpha = 0.72f))
+                        .border(
+                            0.5.dp,
+                            colors.accent.copy(alpha = 0.5f),
+                            RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 3.dp),
+                ) {
+                    AnimatedPlayingBars(
+                        color = Rose,
+                        active = isPlaying,
+                        modifier = Modifier.size(if (compact) 11.dp else 13.dp),
+                    )
+                }
+            }
             if (work.favorite || offline || hasSubtitles) {
                 WorkBadges(
                     favorite = work.favorite,
@@ -488,11 +574,12 @@ internal fun WorkCard(
                     iconSize = if (compact) 10.dp else 12.dp,
                     spacing = if (compact) 3.dp else 4.dp,
                     offlineAlpha = 0.94f,
+                    overArtwork = true,
                     modifier =
                         Modifier.align(Alignment.TopEnd)
                             .padding(if (compact) 5.dp else 8.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = .66f))
+                            .background(ScrimDark.copy(alpha = .64f))
                             .padding(
                                 horizontal = if (compact) 5.dp else 6.dp,
                                 vertical = if (compact) 3.dp else 4.dp,
@@ -502,7 +589,7 @@ internal fun WorkCard(
             WorkProgressBar(
                 progressFraction = progressFraction,
                 height = if (compact) 2.5.dp else 3.dp,
-                trackAlpha = 0.55f,
+                trackAlpha = 0.50f,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
         }
@@ -510,7 +597,7 @@ internal fun WorkCard(
             Modifier.fillMaxWidth()
                 .padding(
                     horizontal = if (compact) 8.dp else 12.dp,
-                    vertical = if (compact) 6.dp else 10.dp,
+                    vertical = if (compact) 7.dp else 10.dp,
                 ),
         ) {
             val displayTitle =
@@ -524,7 +611,7 @@ internal fun WorkCard(
                             lineHeight = 16.sp,
                         )
                     } else MaterialTheme.typography.titleSmall,
-                color = Cream,
+                color = if (isActiveWork) colors.accent else colors.textPrimary,
                 minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -540,7 +627,7 @@ internal fun WorkCard(
                                 lineHeight = 14.sp,
                             )
                         } else MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = if (compact) 2.dp else 4.dp),
@@ -552,32 +639,70 @@ internal fun WorkCard(
 
 @Composable
 internal fun WorkCardPlaceholder(compact: Boolean = false) {
-    val breathing by rememberBreathingAlpha()
-    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = breathing)
+    val shimmer = rememberShimmerBrush()
     WhispCard(
-        radius = if (compact) 12.dp else 16.dp,
+        radius = if (compact) 14.dp else 18.dp,
         padding = PaddingValues(0.dp),
         spacing = 0.dp,
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(if (compact) 1.18f else 1.25f).background(shimmer),
+            Modifier.fillMaxWidth().aspectRatio(if (compact) 1.22f else 1.28f).background(shimmer),
         )
         Column(
             Modifier.fillMaxWidth()
                 .padding(
                     horizontal = if (compact) 8.dp else 12.dp,
-                    vertical = if (compact) 6.dp else 10.dp,
+                    vertical = if (compact) 7.dp else 10.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
         ) {
-            PlaceholderBar(0.86f, if (compact) 12.dp else 14.dp, shimmer)
-            PlaceholderBar(0.58f, if (compact) 11.dp else 13.dp, shimmer)
-            PlaceholderBar(
-                0.42f,
-                if (compact) 10.dp else 11.dp,
-                shimmer.copy(alpha = breathing * 0.72f),
-            )
+            ShimmerBar(0.88f, if (compact) 12.dp else 14.dp, shimmer)
+            ShimmerBar(0.60f, if (compact) 11.dp else 13.dp, shimmer)
+            ShimmerBar(0.42f, if (compact) 10.dp else 11.dp, shimmer)
         }
+    }
+}
+
+@Composable
+internal fun WorkGridSkeleton(modifier: Modifier = Modifier, compact: Boolean = false) {
+    val bottomChrome = LocalBottomChromePadding.current
+    LazyVerticalGrid(
+        columns = if (compact) CompactWorkGridCells else StandardWorkGridCells,
+        modifier = modifier.fillMaxSize(),
+        userScrollEnabled = false,
+        contentPadding =
+            if (compact)
+                PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 10.dp,
+                    bottom = 10.dp + bottomChrome,
+                )
+            else
+                PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 12.dp,
+                    bottom = 12.dp + bottomChrome,
+                ),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+    ) {
+        items(if (compact) 12 else 8) { WorkCardPlaceholder(compact = compact) }
+    }
+}
+
+@Composable
+internal fun WorkListSkeleton(modifier: Modifier = Modifier) {
+    val bottomChrome = LocalBottomChromePadding.current
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        userScrollEnabled = false,
+        contentPadding =
+            PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp + bottomChrome),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(8) { CompactWorkRowPlaceholder() }
     }
 }
 
@@ -586,33 +711,72 @@ internal fun CompactWorkRow(
     work: WorkEntity,
     image: WhispImage?,
     click: () -> Unit,
+    modifier: Modifier = Modifier,
     progressFraction: Float? = null,
     offline: Boolean = false,
     hasSubtitles: Boolean = false,
+    isPlaying: Boolean = false,
+    isActiveWork: Boolean = false,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
 ) {
+    val colors = whispColors
+    val borderColor =
+        when {
+            selected -> colors.accent
+            isActiveWork -> colors.accent.copy(alpha = 0.55f)
+            else -> MaterialTheme.colorScheme.outlineVariant
+        }
     WhispCard(
-        radius = 14.dp,
+        modifier = modifier,
+        radius = 16.dp,
+        border = borderColor,
         padding = PaddingValues(0.dp),
         spacing = 0.dp,
         onClick = click,
         onLongClick = onLongClick,
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selectionMode) {
+                Box(
+                    Modifier.padding(end = 10.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) colors.accent else Color.Transparent)
+                        .border(
+                            1.5.dp,
+                            if (selected) colors.accent
+                            else colors.textSecondary.copy(alpha = 0.6f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            WhispIcons.Outlined.Check,
+                            "已选中",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
             if (image != null) {
                 Artwork(
                     image = image,
                     description = work.title,
                     modifier =
-                        Modifier.size(width = 56.dp, height = 45.dp).clip(RoundedCornerShape(9.dp)),
+                        Modifier.size(width = 58.dp, height = 45.dp)
+                            .clip(RoundedCornerShape(10.dp)),
                     sharedKey = work.id,
                 )
             } else {
                 Box(
-                    Modifier.size(38.dp)
+                    Modifier.size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
@@ -622,7 +786,7 @@ internal fun CompactWorkRow(
                     Icon(
                         WhispIcons.Outlined.Headphones,
                         work.title,
-                        tint = Muted.copy(alpha = 0.7f),
+                        tint = colors.textSecondary.copy(alpha = 0.7f),
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -633,7 +797,7 @@ internal fun CompactWorkRow(
                 Text(
                     displayTitle,
                     style = MaterialTheme.typography.titleSmall,
-                    color = Cream,
+                    color = if (isActiveWork) colors.accent else colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -649,12 +813,19 @@ internal fun CompactWorkRow(
                     Text(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall.tnum,
-                        color = Muted,
+                        color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
+            }
+            if (isActiveWork) {
+                AnimatedPlayingBars(
+                    color = colors.accent,
+                    active = isPlaying,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
             }
             if (offline || work.favorite || hasSubtitles) {
                 WorkBadges(
@@ -667,26 +838,25 @@ internal fun CompactWorkRow(
                 )
             }
         }
-        WorkProgressBar(progressFraction, height = 2.5.dp, trackAlpha = 0.45f)
+        WorkProgressBar(progressFraction, height = 2.5.dp, trackAlpha = 0.40f)
     }
 }
 
 @Composable
 internal fun CompactWorkRowPlaceholder() {
-    val breathing by rememberBreathingAlpha()
-    val shimmer = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = breathing)
-    WhispCardRow(radius = 14.dp, padding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+    val shimmer = rememberShimmerBrush()
+    WhispCardRow(radius = 16.dp, padding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)) {
         Box(
-            Modifier.size(width = 48.dp, height = 40.dp)
-                .clip(RoundedCornerShape(9.dp))
+            Modifier.size(width = 58.dp, height = 45.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(shimmer),
         )
         Column(
             Modifier.weight(1f).padding(start = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            PlaceholderBar(0.75f, 14.dp, shimmer)
-            PlaceholderBar(0.42f, 11.dp, shimmer.copy(alpha = breathing * 0.72f))
+            ShimmerBar(0.75f, 14.dp, shimmer)
+            ShimmerBar(0.42f, 11.dp, shimmer)
         }
     }
 }
@@ -713,14 +883,14 @@ private fun WorkGridShell(
                     start = 12.dp,
                     end = 12.dp,
                     top = 10.dp,
-                    bottom = 10.dp + bottomChrome,
+                    bottom = 14.dp + bottomChrome,
                 )
             else
                 PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
                     top = 12.dp,
-                    bottom = 12.dp + bottomChrome,
+                    bottom = 16.dp + bottomChrome,
                 ),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
@@ -746,7 +916,7 @@ private fun WorkListShell(
             modifier.fillMaxSize().then(if (tag != null) Modifier.testTag(tag) else Modifier),
         state = state,
         contentPadding =
-            PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp + bottomChrome),
+            PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp + bottomChrome),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         header?.invoke(this)
@@ -771,12 +941,14 @@ internal fun <T> WorkGrid(
     header: (LazyGridScope.() -> Unit)? = null,
     footer: (LazyGridScope.() -> Unit)? = null,
 ) {
+    val reduced = LocalReducedMotion.current
     WorkGridShell(modifier, state, tag, compact, header, footer) {
         items(items = items, key = { item -> key(item) }) { item ->
             WorkCard(
                 work = workOf(item),
                 image = imageOf(item),
                 click = { onClick(item) },
+                modifier = if (reduced) Modifier else Modifier.animateItem(),
                 progressFraction = progressOf?.invoke(item),
                 offline = offlineOf?.invoke(item) == true,
                 compact = compact,
@@ -800,12 +972,14 @@ internal fun <T> WorkList(
     header: (LazyListScope.() -> Unit)? = null,
     footer: (LazyListScope.() -> Unit)? = null,
 ) {
+    val reduced = LocalReducedMotion.current
     WorkListShell(modifier, state, tag, header, footer) {
         items(items = items, key = { item -> key(item) }) { item ->
             CompactWorkRow(
                 work = workOf(item),
                 image = imageOf(item),
                 click = { onClick(item) },
+                modifier = if (reduced) Modifier else Modifier.animateItem(),
                 progressFraction = progressOf?.invoke(item),
                 offline = offlineOf?.invoke(item) == true,
             )
@@ -814,23 +988,30 @@ internal fun <T> WorkList(
 }
 
 @Composable
-internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
+internal fun TrackRow(
+    track: TrackEntity,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    playing: Boolean = active,
+    click: () -> Unit,
+) {
+    val colors = whispColors
     WhispCardRow(
         modifier =
-            Modifier.padding(horizontal = 16.dp, vertical = 2.dp).semantics {
+            modifier.padding(horizontal = 16.dp, vertical = 2.dp).semantics {
                 selected = active
-                if (active) stateDescription = "正在播放"
+                if (active) stateDescription = if (playing) "正在播放" else "当前曲目"
             },
         radius = 14.dp,
-        color = if (active) Rose.copy(alpha = 0.11f) else Color.Transparent,
-        border = if (active) Rose.copy(alpha = 0.24f) else Color.Transparent,
+        color = if (active) colors.accent.copy(alpha = 0.11f) else Color.Transparent,
+        border = if (active) colors.accent.copy(alpha = 0.28f) else Color.Transparent,
         padding = PaddingValues(horizontal = 14.dp, vertical = 13.dp),
         onClick = click,
     ) {
         if (track.order < 9999) {
             Text(
                 "%02d".format(java.util.Locale.ROOT, track.order),
-                color = if (active) Rose else Muted,
+                color = if (active) colors.accent else colors.textSecondary,
                 style = MaterialTheme.typography.labelLarge.tnum,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.widthIn(min = 30.dp).padding(end = 6.dp),
@@ -838,7 +1019,7 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
         }
         Text(
             track.title,
-            color = if (active) Rose else Cream,
+            color = if (active) colors.accent else colors.textPrimary,
             style = MaterialTheme.typography.bodyMedium,
             fontSize = 15.sp,
             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
@@ -848,8 +1029,8 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
         )
         if (active) {
             AnimatedPlayingBars(
-                color = Rose,
-                active = true,
+                color = colors.accent,
+                active = playing,
                 modifier = Modifier.padding(end = 8.dp),
             )
         }
@@ -857,7 +1038,7 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
             Icon(
                 WhispIcons.Outlined.Videocam,
                 "视频",
-                tint = if (active) Rose.copy(alpha = 0.85f) else Muted,
+                tint = if (active) colors.accent.copy(alpha = 0.85f) else colors.textSecondary,
                 modifier = Modifier.padding(end = 6.dp).size(16.dp),
             )
         }
@@ -865,14 +1046,16 @@ internal fun TrackRow(track: TrackEntity, active: Boolean, click: () -> Unit) {
             Icon(
                 WhispIcons.Outlined.Subtitles,
                 "含字幕",
-                tint = if (active) Rose.copy(alpha = 0.85f) else Lavender.copy(alpha = 0.82f),
+                tint =
+                    if (active) colors.accent.copy(alpha = 0.85f)
+                    else colors.secondaryAccent.copy(alpha = 0.85f),
                 modifier = Modifier.padding(end = 8.dp).size(16.dp),
             )
         }
         if (track.durationMs > 0) {
             Text(
                 clock(track.durationMs),
-                color = if (active) Rose.copy(alpha = 0.9f) else Muted,
+                color = if (active) colors.accent.copy(alpha = 0.9f) else colors.textSecondary,
                 style = MaterialTheme.typography.bodySmall.tnum,
                 fontSize = 13.sp,
             )
@@ -892,10 +1075,15 @@ internal fun PagedWorkGrid(
     progressOf: ((WorkEntity) -> Float?)? = null,
     offlineOf: ((WorkEntity) -> Boolean)? = null,
     hasSubtitlesOf: ((WorkEntity) -> Boolean)? = null,
+    activeWorkId: String? = null,
+    isPlaying: Boolean = false,
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
     onLongClick: ((WorkEntity) -> Unit)? = null,
     header: (LazyGridScope.() -> Unit)? = null,
     footer: (LazyGridScope.() -> Unit)? = null,
 ) {
+    val reduced = LocalReducedMotion.current
     WorkGridShell(modifier, state, tag, compact, header, footer) {
         items(
             count = items.itemCount,
@@ -906,14 +1094,20 @@ internal fun PagedWorkGrid(
             if (item == null) {
                 WorkCardPlaceholder(compact = compact)
             } else {
+                val active = item.id == activeWorkId
                 WorkCard(
                     work = item,
                     image = imageOf(item),
                     click = { onClick(item) },
+                    modifier = if (reduced) Modifier else Modifier.animateItem(),
                     progressFraction = progressOf?.invoke(item),
                     offline = offlineOf?.invoke(item) == true,
                     hasSubtitles = hasSubtitlesOf?.invoke(item) == true,
                     compact = compact,
+                    isActiveWork = active,
+                    isPlaying = active && isPlaying,
+                    selectionMode = selectionMode,
+                    selected = item.id in selectedIds,
                     onLongClick = onLongClick?.let { cb -> { cb(item) } },
                 )
             }
@@ -932,10 +1126,15 @@ internal fun PagedWorkList(
     progressOf: ((WorkEntity) -> Float?)? = null,
     offlineOf: ((WorkEntity) -> Boolean)? = null,
     hasSubtitlesOf: ((WorkEntity) -> Boolean)? = null,
+    activeWorkId: String? = null,
+    isPlaying: Boolean = false,
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
     onLongClick: ((WorkEntity) -> Unit)? = null,
     header: (LazyListScope.() -> Unit)? = null,
     footer: (LazyListScope.() -> Unit)? = null,
 ) {
+    val reduced = LocalReducedMotion.current
     WorkListShell(modifier, state, tag, header, footer) {
         items(
             count = items.itemCount,
@@ -946,13 +1145,19 @@ internal fun PagedWorkList(
             if (item == null) {
                 CompactWorkRowPlaceholder()
             } else {
+                val active = item.id == activeWorkId
                 CompactWorkRow(
                     work = item,
                     image = imageOf(item),
                     click = { onClick(item) },
+                    modifier = if (reduced) Modifier else Modifier.animateItem(),
                     progressFraction = progressOf?.invoke(item),
                     offline = offlineOf?.invoke(item) == true,
                     hasSubtitles = hasSubtitlesOf?.invoke(item) == true,
+                    isActiveWork = active,
+                    isPlaying = active && isPlaying,
+                    selectionMode = selectionMode,
+                    selected = item.id in selectedIds,
                     onLongClick = onLongClick?.let { cb -> { cb(item) } },
                 )
             }

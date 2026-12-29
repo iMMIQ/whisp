@@ -2,6 +2,7 @@
 package app.whisp.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -70,6 +71,7 @@ internal data class PlayerSheetActions(
     val onOpenFragments: () -> Unit,
     val onOpenTimer: () -> Unit,
     val onOpenSubtitleTune: () -> Unit,
+    val onOpenSubtitleSearch: () -> Unit,
     val onOpenPreferences: () -> Unit,
     val onOpenMore: () -> Unit,
     val onRefreshOnlineWork: (() -> Unit)?,
@@ -158,7 +160,9 @@ internal fun SkipActionButton(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
+    val baseTint = if (LocalCoverControls.current) Cream else ext.textPrimary
     Box(
         Modifier.size(size)
             .clip(CircleShape)
@@ -183,7 +187,7 @@ internal fun SkipActionButton(
         SkipSecondsIcon(
             seconds = seconds,
             forward = forward,
-            tint = if (enabled) Cream else Cream.copy(alpha = 0.35f),
+            tint = if (enabled) baseTint else baseTint.copy(alpha = 0.35f),
             contentDescription = null,
         )
     }
@@ -232,6 +236,7 @@ internal fun PlayerTimeline(
                     onScrubPreview(it)
                 },
                 onSeek = playback::seek,
+                playing = state.playing && state.trackId == track.id,
                 bufferedProvider = bufferedProvider,
                 bookmarkPositions = bookmarkPositions,
                 onFineBounds = { fineBounds = it },
@@ -250,11 +255,12 @@ private fun TimelineLabels(
     fineBounds: LongRange?,
     duration: Long,
 ) {
+    val ext = whispColors
     val displaySeconds by
         remember(positionProvider, draggingState) {
             derivedStateOf { (draggingState.value ?: positionProvider()).coerceAtLeast(0L) / 1000L }
         }
-    val color = if (fineBounds != null) Rose.copy(alpha = 0.8f) else Muted
+    val color = if (fineBounds != null) ext.accent.copy(alpha = 0.85f) else ext.textSecondary
     val style = MaterialTheme.typography.bodySmall.tnum
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -291,9 +297,11 @@ internal fun ActiveModifiersRow(
     onToggleInlineAb: () -> Unit,
     onToggleShuffle: () -> Unit,
 ) {
+    val ext = whispColors
     val remainingMin = rememberRemainingTimerMinutes(state.timerEnd)
     val pills =
         remember(
+            ext,
             state.speed,
             state.shuffleEnabled,
             settings.bedsideDimMode,
@@ -314,13 +322,13 @@ internal fun ActiveModifiersRow(
         ) {
             buildList {
                 if (settings.bedsideDimMode) {
-                    add(StatusPillSpec("mod-bedside", "床头微光", AmberWarm, onToggleBedsideDim))
+                    add(StatusPillSpec("mod-bedside", "床头微光", ext.warm, onToggleBedsideDim))
                     if (state.timerEnd > 0L && remainingMin > 0) {
                         add(
                             StatusPillSpec(
                                 "mod-extend-15",
                                 "+15分",
-                                AmberWarm,
+                                ext.warm,
                                 onExtendTimerQuick,
                             ),
                         )
@@ -331,12 +339,12 @@ internal fun ActiveModifiersRow(
                         StatusPillSpec(
                             "mod-speed",
                             formatSpeedLabel(state.speed),
-                            Rose,
+                            ext.accent,
                             onOpenPreferences,
                         ),
                     )
                 if (state.shuffleEnabled)
-                    add(StatusPillSpec("mod-shuffle", "随机", Lavender, onToggleShuffle))
+                    add(StatusPillSpec("mod-shuffle", "随机", ext.secondaryAccent, onToggleShuffle))
                 if (
                     settings.hasDspEffects ||
                         settings.volumeGain < 0.99f ||
@@ -356,7 +364,7 @@ internal fun ActiveModifiersRow(
                             add("音量${(settings.volumeGain * 100f).roundToInt()}%")
                     }
                         .joinToString("·")
-                    add(StatusPillSpec("mod-audio", label, Rose, onOpenPreferences))
+                    add(StatusPillSpec("mod-audio", label, ext.accent, onOpenPreferences))
                 }
                 if (trackOffsetMs != 0L) {
                     val sign = if (trackOffsetMs > 0) "+" else ""
@@ -364,7 +372,7 @@ internal fun ActiveModifiersRow(
                         StatusPillSpec(
                             "mod-offset",
                             "字幕 $sign${trackOffsetMs}ms",
-                            Lavender,
+                            ext.secondaryAccent,
                             onOpenSubtitleTune,
                         ),
                     )
@@ -374,7 +382,7 @@ internal fun ActiveModifiersRow(
                         if (state.loopStart >= 0L)
                             "A–B ${clock(state.loopStart)}–${clock(state.loopEnd)}"
                         else "A ${clock(markA)}"
-                    add(StatusPillSpec("mod-loop", text, Rose, onToggleInlineAb))
+                    add(StatusPillSpec("mod-loop", text, ext.accent, onToggleInlineAb))
                 }
                 when {
                     state.timerEnd > 0L && remainingMin > 0 ->
@@ -382,18 +390,25 @@ internal fun ActiveModifiersRow(
                             StatusPillSpec(
                                 "mod-timer",
                                 "定时 ${remainingMin}分",
-                                Lavender,
+                                ext.secondaryAccent,
                                 onOpenTimer,
                             ),
                         )
                     state.timerStopAfterTrack ->
-                        add(StatusPillSpec("mod-stop-track", "播完本曲停", Lavender, onOpenTimer))
+                        add(
+                            StatusPillSpec(
+                                "mod-stop-track",
+                                "播完本曲停",
+                                ext.secondaryAccent,
+                                onOpenTimer,
+                            ),
+                        )
                 }
             }
         }
     if (pills.isEmpty()) return
     LazyRow(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -409,9 +424,10 @@ internal fun PlayerErrorBanner(
     onRetry: () -> Unit,
     onRefreshSource: (() -> Unit)?,
 ) {
+    val ext = whispColors
     WhispCardRow(
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-        radius = 14.dp,
+        radius = 16.dp,
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
         border = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
         padding = PaddingValues(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -426,7 +442,7 @@ internal fun PlayerErrorBanner(
         Text(
             errorInfo.message,
             style = MaterialTheme.typography.bodySmall,
-            color = Cream,
+            color = ext.textPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -445,16 +461,15 @@ internal fun PlayerErrorBanner(
                 onClick = onRetry,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                Text("重试", color = Rose)
+                Text("重试", color = ext.accent)
             }
         }
     }
 }
 
 @Composable
-private fun StatusPill(text: String, accent: Color = Rose, onClick: () -> Unit) {
+private fun StatusPill(text: String, accent: Color, onClick: () -> Unit) {
     val shape = RoundedCornerShape(999.dp)
-    // Enlarged 48dp minimum touch area while preserving compact visual capsule.
     Box(
         Modifier.heightIn(min = 48.dp)
             .clip(shape)
@@ -483,18 +498,19 @@ internal fun InlineAbLoopBar(
     onSaveLoop: () -> Unit,
     onClose: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
     if (state.loopStart < 0L && markA < 0L && lastCleared != null) {
         WhispCardRow(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            radius = 14.dp,
+            radius = 16.dp,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             padding = PaddingValues(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         ) {
             Text(
                 "已退出循环 ${clock(lastCleared.startMs)}–${clock(lastCleared.endMs)}",
                 style = MaterialTheme.typography.labelMedium.tnum,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -510,7 +526,7 @@ internal fun InlineAbLoopBar(
             IconAction(
                 WhispIcons.Outlined.Close,
                 "关闭提示",
-                Muted,
+                ext.textSecondary,
                 action = playback::dismissClearedLoop,
             )
         }
@@ -518,9 +534,9 @@ internal fun InlineAbLoopBar(
     }
     WhispCard(
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-        radius = 14.dp,
+        radius = 16.dp,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = Rose.copy(alpha = 0.28f),
+        border = ext.accent.copy(alpha = 0.30f),
         padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         spacing = 6.dp,
     ) {
@@ -537,7 +553,7 @@ internal fun InlineAbLoopBar(
                     else -> "A–B 循环"
                 },
                 style = MaterialTheme.typography.labelLarge.tnum,
-                color = Rose,
+                color = ext.accent,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -546,12 +562,17 @@ internal fun InlineAbLoopBar(
                 IconAction(
                     WhispIcons.Outlined.BookmarkAdd,
                     "存为循环片段",
-                    Rose,
+                    ext.accent,
                     haptic = HapticKind.Tick,
                     action = onSaveLoop,
                 )
             }
-            IconAction(WhispIcons.Outlined.Close, "关闭 A–B 条", Muted, haptic = HapticKind.Tick) {
+            IconAction(
+                WhispIcons.Outlined.Close,
+                "关闭 A–B 条",
+                ext.textSecondary,
+                haptic = HapticKind.Tick,
+            ) {
                 playback.clearLoop()
                 onClose()
             }
@@ -593,7 +614,7 @@ internal fun InlineAbLoopBar(
                     enabled = enabled,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(if (markA >= 0L) "重设 A" else "设起点 A", fontSize = 13.sp)
                 }
@@ -602,7 +623,7 @@ internal fun InlineAbLoopBar(
                     enabled = enabled && markA >= 0L,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text("设终点 B", fontSize = 13.sp)
                 }
@@ -613,15 +634,51 @@ internal fun InlineAbLoopBar(
 
 @Composable
 private fun SmallStepButton(label: String, onClick: () -> Unit) {
+    val ext = whispColors
     Box(
         Modifier.heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Rose.copy(alpha = 0.12f))
+            .background(ext.accent.copy(alpha = 0.14f))
             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall.tnum, color = Cream)
+        Text(label, style = MaterialTheme.typography.labelSmall.tnum, color = ext.textPrimary)
+    }
+}
+
+@Composable
+private fun UtilityActionSlot(
+    badgeText: String? = null,
+    showDot: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val ext = whispColors
+    Box(contentAlignment = Alignment.Center) {
+        content()
+        if (badgeText != null) {
+            Text(
+                badgeText,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ext.onAccent,
+                modifier =
+                    Modifier.align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = 4.dp)
+                        .clip(CircleShape)
+                        .background(ext.accent)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        } else if (showDot) {
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .offset(x = (-8).dp, y = 10.dp)
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(ext.accent),
+            )
+        }
     }
 }
 
@@ -653,7 +710,10 @@ internal fun PlayerControls(
     actions: PlayerSheetActions,
     modifier: Modifier,
     dismissDragModifier: Modifier,
+    hasAnySubtitles: Boolean = false,
+    onSwitchToSubtitles: (() -> Unit)? = null,
 ) {
+    val ext = whispColors
     val repeatIcon =
         if (state.repeatMode == Player.REPEAT_MODE_ONE) WhispIcons.Outlined.RepeatOne
         else WhispIcons.Outlined.Repeat
@@ -666,6 +726,7 @@ internal fun PlayerControls(
     val reduced = LocalReducedMotion.current
     val amoled = LocalAmoledBlack.current
     val haptics = rememberWhispHaptics()
+    val remainingTimerMin = rememberRemainingTimerMinutes(state.timerEnd)
     // Store scrub preview in a MutableState box passed down without reading .value here,
     // preventing 60-120Hz recomposition of the entire PlayerControls tree during seeks.
     val scrubPreviewState = remember(track.id) { mutableStateOf<Long?>(null) }
@@ -690,7 +751,7 @@ internal fun PlayerControls(
                 Text(
                     (if (track.order < 9999) "%02d · ".format(track.order) else "") + track.title,
                     style = MaterialTheme.typography.titleMedium.tnum,
-                    color = Cream.copy(alpha = 0.92f),
+                    color = ext.textPrimary.copy(alpha = 0.92f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -699,7 +760,7 @@ internal fun PlayerControls(
                     if (detail.work.favorite) WhispIcons.Filled.Favorite
                     else WhispIcons.Outlined.FavoriteBorder,
                     if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
-                    if (detail.work.favorite) Rose else Muted,
+                    if (detail.work.favorite) ext.accent else ext.textSecondary,
                     feedback = true,
                     action = actions.onToggleFavorite,
                 )
@@ -715,19 +776,38 @@ internal fun PlayerControls(
                     fontSizeSp = settings.subtitleSize,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-            coverFocusMode ->
+            coverFocusMode -> {
+                val liveTeaser =
+                    if (hasAnySubtitles && subtitles.cues.isNotEmpty()) {
+                        val pos by playback.positionMs.collectAsStateWithLifecycle()
+                        val idx =
+                            SubtitleTimeline.current(
+                                subtitles.cues,
+                                (pos - subtitles.trackOffsetMs).coerceAtLeast(0L),
+                            )
+                        subtitles.cues.getOrNull(idx)?.text
+                    } else if (hasAnySubtitles && subtitles.embeddedSubtitle.isNotBlank()) {
+                        subtitles.embeddedSubtitle
+                    } else null
                 CoverFocusPane(
                     detail = detail,
                     track = track,
                     coverImage = coverImage,
                     video = video,
                     playing = state.playing,
+                    hasNext = opening == null && state.hasNext,
+                    hasPrevious = opening == null && (state.hasPrevious || shownTrack != null),
+                    onSkipNext = playback::next,
+                    onSkipPrevious = playback::previous,
                     dismissDragModifier = dismissDragModifier,
                     onToggleFavorite = actions.onToggleFavorite,
                     onOpenWorkDetail = actions.onOpenWorkDetail,
                     onAmbientPalette = actions.onAmbientPalette,
+                    subtitleTeaser = liveTeaser,
+                    onOpenSubtitles = if (hasAnySubtitles) onSwitchToSubtitles else null,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
+            }
             else ->
                 PlayerSubtitles(
                     track = track,
@@ -739,42 +819,57 @@ internal fun PlayerControls(
                     playback = playback,
                     onDirectSeek = actions.onDirectSeekCue,
                     onLongPress = actions.onLongPressSubtitle,
+                    alignLeft = settings.subtitleAlignLeft,
+                    onOpenSearch = actions.onOpenSubtitleSearch,
+                    onOpenTune = actions.onOpenSubtitleTune,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
         }
-        if (state.failed) {
-            PlayerErrorBanner(
-                errorInfo = state.errorInfo ?: PlaybackErrorInfo("播放失败，请检查文件授权或网络连接"),
-                refreshingSource = refreshingSource,
-                onRetry = playback::retryPlayback,
-                onRefreshSource = actions.onRefreshOnlineWork,
-            )
-        }
-        if (inlineAbBar || lastClearedLoop != null) {
-            InlineAbLoopBar(
-                state = state,
-                markA = markA,
-                lastCleared = lastClearedLoop,
-                enabled = shownTrack != null,
-                playback = playback,
-                onSaveLoop = actions.onSaveLoopAsBookmark,
-                onClose = actions.onCloseInlineAb,
-            )
-        } else {
-            ActiveModifiersRow(
-                state = state,
-                settings = settings,
-                trackOffsetMs = subtitles.trackOffsetMs,
-                markA = markA,
-                workVolumeDb = detail.work.volumeOffsetDb,
-                onToggleBedsideDim = actions.onToggleBedsideDim,
-                onExtendTimerQuick = actions.onExtendTimerQuick,
-                onOpenPreferences = actions.onOpenPreferences,
-                onOpenSubtitleTune = actions.onOpenSubtitleTune,
-                onOpenTimer = actions.onOpenTimer,
-                onToggleInlineAb = actions.onToggleInlineAb,
-                onToggleShuffle = playback::toggleShuffle,
-            )
+        Column(
+            Modifier.fillMaxWidth()
+                .animateContentSize(
+                    if (reduced) snap()
+                    else
+                        spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                ),
+        ) {
+            if (state.failed) {
+                PlayerErrorBanner(
+                    errorInfo = state.errorInfo ?: PlaybackErrorInfo("播放失败，请检查文件授权或网络连接"),
+                    refreshingSource = refreshingSource,
+                    onRetry = playback::retryPlayback,
+                    onRefreshSource = actions.onRefreshOnlineWork,
+                )
+            }
+            if (inlineAbBar || lastClearedLoop != null) {
+                InlineAbLoopBar(
+                    state = state,
+                    markA = markA,
+                    lastCleared = lastClearedLoop,
+                    enabled = shownTrack != null,
+                    playback = playback,
+                    onSaveLoop = actions.onSaveLoopAsBookmark,
+                    onClose = actions.onCloseInlineAb,
+                )
+            } else {
+                ActiveModifiersRow(
+                    state = state,
+                    settings = settings,
+                    trackOffsetMs = subtitles.trackOffsetMs,
+                    markA = markA,
+                    workVolumeDb = detail.work.volumeOffsetDb,
+                    onToggleBedsideDim = actions.onToggleBedsideDim,
+                    onExtendTimerQuick = actions.onExtendTimerQuick,
+                    onOpenPreferences = actions.onOpenPreferences,
+                    onOpenSubtitleTune = actions.onOpenSubtitleTune,
+                    onOpenTimer = actions.onOpenTimer,
+                    onToggleInlineAb = actions.onToggleInlineAb,
+                    onToggleShuffle = playback::toggleShuffle,
+                )
+            }
         }
         PlayerTimeline(
             track = track,
@@ -827,19 +922,22 @@ internal fun PlayerControls(
                     )
                 val glowAlphaState =
                     animateFloatAsState(
-                        if (state.playing) (if (amoled) 0.12f else 0.22f) else 0f,
+                        if (state.playing) (if (amoled) 0.14f else 0.28f) else 0f,
                         tween(if (reduced) 0 else 280),
                         label = "play-glow",
                     )
                 Box(
-                    Modifier.size(74.dp).drawBehind {
+                    Modifier.size(78.dp).drawBehind {
                         val alpha = glowAlphaState.value
                         if (alpha > 0.01f) {
                             drawCircle(
                                 brush =
                                     Brush.radialGradient(
                                         colors =
-                                            listOf(Rose.copy(alpha = alpha), Color.Transparent),
+                                            listOf(
+                                                ext.accent.copy(alpha = alpha),
+                                                Color.Transparent,
+                                            ),
                                     ),
                             )
                         }
@@ -847,7 +945,7 @@ internal fun PlayerControls(
                 )
                 val playCornerRadius by
                     animateDpAsState(
-                        targetValue = if (state.playWhenReady) 20.dp else 31.dp,
+                        targetValue = if (state.playWhenReady) 20.dp else 32.dp,
                         animationSpec =
                             if (reduced) snap()
                             else
@@ -873,10 +971,14 @@ internal fun PlayerControls(
                     colors =
                         if (amoled)
                             IconButtonDefaults.filledIconButtonColors(
-                                containerColor = RoseContainer,
-                                contentColor = Rose,
+                                containerColor = ext.accentContainer,
+                                contentColor = ext.accent,
                             )
-                        else IconButtonDefaults.filledIconButtonColors(),
+                        else
+                            IconButtonDefaults.filledIconButtonColors(
+                                containerColor = ext.accent,
+                                contentColor = ext.onAccent,
+                            ),
                 ) {
                     AnimatedContent(
                         targetState = state.playWhenReady,
@@ -895,9 +997,9 @@ internal fun PlayerControls(
                 }
                 if (state.buffering || opening != null) {
                     CircularProgressIndicator(
-                        Modifier.size(70.dp),
-                        color = Rose,
-                        trackColor = Rose.copy(alpha = 0.18f),
+                        Modifier.size(72.dp),
+                        color = ext.accent,
+                        trackColor = ext.accent.copy(alpha = 0.18f),
                         strokeWidth = 2.5.dp,
                     )
                 }
@@ -926,55 +1028,77 @@ internal fun PlayerControls(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(
-                WhispIcons.AutoMirrored.Outlined.QueueMusic,
-                stringResource(R.string.action_queue),
-                if (state.shuffleEnabled) Rose else Muted,
-                enabled = opening == null && hasQueue,
-                haptic = HapticKind.Tick,
-                stateDescription = if (state.shuffleEnabled) "随机播放已开启" else null,
-                action = actions.onOpenQueue,
-            )
-            IconAction(
-                repeatIcon,
-                repeatLabel,
-                if (state.repeatMode != Player.REPEAT_MODE_OFF) Rose else Muted,
-                enabled = shownTrack != null,
-                haptic = HapticKind.Tick,
-                action = playback::cycleRepeatMode,
-            )
-            IconAction(
-                WhispIcons.Outlined.Bookmarks,
-                stringResource(R.string.action_fragments),
-                if (state.loopStart >= 0 || markA >= 0) Rose else Muted,
-                haptic = HapticKind.Tick,
-                stateDescription =
+            UtilityActionSlot(showDot = state.shuffleEnabled) {
+                IconAction(
+                    WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                    stringResource(R.string.action_queue),
+                    if (state.shuffleEnabled) ext.accent else ext.textSecondary,
+                    enabled = opening == null && hasQueue,
+                    haptic = HapticKind.Tick,
+                    stateDescription = if (state.shuffleEnabled) "随机播放已开启" else null,
+                    action = actions.onOpenQueue,
+                )
+            }
+            UtilityActionSlot(showDot = state.repeatMode != Player.REPEAT_MODE_OFF) {
+                IconAction(
+                    repeatIcon,
+                    repeatLabel,
+                    if (state.repeatMode != Player.REPEAT_MODE_OFF) ext.accent
+                    else ext.textSecondary,
+                    enabled = shownTrack != null,
+                    haptic = HapticKind.Tick,
+                    action = playback::cycleRepeatMode,
+                )
+            }
+            UtilityActionSlot(showDot = state.loopStart >= 0 || markA >= 0) {
+                IconAction(
+                    WhispIcons.Outlined.Bookmarks,
+                    stringResource(R.string.action_fragments),
+                    if (state.loopStart >= 0 || markA >= 0) ext.accent else ext.textSecondary,
+                    haptic = HapticKind.Tick,
+                    stateDescription =
+                        when {
+                            state.loopStart >= 0 -> "片段循环已开启"
+                            markA >= 0 -> "已标记起点"
+                            else -> null
+                        },
+                    action = actions.onOpenFragments,
+                )
+            }
+            UtilityActionSlot(
+                badgeText =
                     when {
-                        state.loopStart >= 0 -> "片段循环已开启"
-                        markA >= 0 -> "已标记起点"
+                        state.timerEnd > 0L && remainingTimerMin > 0 -> "${remainingTimerMin}m"
+                        state.timerStopAfterTrack -> "曲末"
                         else -> null
                     },
-                action = actions.onOpenFragments,
-            )
-            IconAction(
-                WhispIcons.Outlined.Bedtime,
-                stringResource(R.string.action_sleep_timer),
-                if (state.timerEnd > 0 || state.timerStopAfterTrack) Rose else Muted,
-                haptic = HapticKind.Tick,
-                stateDescription =
-                    if (state.timerEnd > 0 || state.timerStopAfterTrack) "定时停止已开启" else null,
-                action = actions.onOpenTimer,
-            )
-            IconAction(
-                WhispIcons.Outlined.MoreHoriz,
-                stringResource(R.string.action_more_playback),
-                if (abs(state.speed - 1f) > 0.01f || settings.hasDspEffects) Rose else Muted,
-                haptic = HapticKind.Tick,
-                stateDescription =
-                    if (abs(state.speed - 1f) > 0.01f || settings.hasDspEffects) "已启用倍速或音效调节"
-                    else null,
-                action = actions.onOpenMore,
-            )
+            ) {
+                IconAction(
+                    WhispIcons.Outlined.Bedtime,
+                    stringResource(R.string.action_sleep_timer),
+                    if (state.timerEnd > 0 || state.timerStopAfterTrack) ext.accent
+                    else ext.textSecondary,
+                    haptic = HapticKind.Tick,
+                    stateDescription =
+                        if (state.timerEnd > 0 || state.timerStopAfterTrack) "定时停止已开启" else null,
+                    action = actions.onOpenTimer,
+                )
+            }
+            val speedActive = abs(state.speed - 1f) > 0.01f
+            UtilityActionSlot(
+                badgeText = if (speedActive) formatSpeedLabel(state.speed) else null,
+                showDot = !speedActive && settings.hasDspEffects,
+            ) {
+                IconAction(
+                    WhispIcons.Outlined.MoreHoriz,
+                    stringResource(R.string.action_more_playback),
+                    if (speedActive || settings.hasDspEffects) ext.accent else ext.textSecondary,
+                    haptic = HapticKind.Tick,
+                    stateDescription =
+                        if (speedActive || settings.hasDspEffects) "已启用倍速或音效调节" else null,
+                    action = actions.onOpenMore,
+                )
+            }
         }
     }
 }

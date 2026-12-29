@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +22,8 @@ import app.whisp.data.*
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
+private val SubtitleAlignOptions = listOf(true to "左对齐", false to "居中")
+
 @Composable
 internal fun SubtitleActionSheet(
     cue: Cue,
@@ -36,11 +36,12 @@ internal fun SubtitleActionSheet(
     onCopyCue: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             WhispCard(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                radius = 16.dp,
+                radius = 18.dp,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 padding = PaddingValues(16.dp),
                 spacing = 6.dp,
@@ -48,11 +49,11 @@ internal fun SubtitleActionSheet(
                 Text(
                     clock(cue.startMs),
                     style = MaterialTheme.typography.labelMedium.tnum,
-                    color = Rose,
+                    color = ext.accent,
                 )
                 Text(
                     cue.text,
-                    color = Cream,
+                    color = ext.textPrimary,
                     fontSize = subtitleSize.sp,
                     lineHeight = (subtitleSize + 10).sp,
                     modifier =
@@ -94,14 +95,20 @@ internal fun LiveSubtitleTuneOverlay(
     onOpenPicker: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
-    val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     Column(
         modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f))
-            .border(0.5.dp, Rose.copy(alpha = 0.25f), shape)
+            .whispGlassSurface(
+                shape = shape,
+                tint =
+                    if (ext.isDark)
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                borderColor = ext.accent.copy(alpha = 0.28f),
+            )
             .padding(horizontal = 20.dp, vertical = 14.dp)
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -110,10 +117,15 @@ internal fun LiveSubtitleTuneOverlay(
             Text(
                 "字幕实时微调",
                 style = MaterialTheme.typography.titleMedium,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.weight(1f),
             )
-            IconAction(WhispIcons.Outlined.Search, "搜索台词", Muted, haptic = HapticKind.Tick) {
+            IconAction(
+                WhispIcons.Outlined.Search,
+                "搜索台词",
+                ext.textSecondary,
+                haptic = HapticKind.Tick,
+            ) {
                 onClose()
                 onOpenSearch()
             }
@@ -121,7 +133,7 @@ internal fun LiveSubtitleTuneOverlay(
                 IconAction(
                     WhispIcons.Outlined.Translate,
                     "切换字幕与双语",
-                    Muted,
+                    ext.textSecondary,
                     haptic = HapticKind.Tick,
                 ) {
                     onClose()
@@ -137,7 +149,7 @@ internal fun LiveSubtitleTuneOverlay(
             Text(
                 "字号",
                 style = MaterialTheme.typography.labelLarge,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.width(44.dp),
             )
             Box(Modifier.weight(1f)) {
@@ -153,8 +165,29 @@ internal fun LiveSubtitleTuneOverlay(
             Text(
                 "${previewSubSize}sp",
                 style = MaterialTheme.typography.labelMedium.tnum,
-                color = Rose,
+                color = ext.accent,
                 modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "排版",
+                style = MaterialTheme.typography.labelLarge,
+                color = ext.textSecondary,
+                modifier = Modifier.width(44.dp),
+            )
+            WhispSegmentedRow(
+                options = SubtitleAlignOptions,
+                selected = SubtitleAlignOptions.first { it.first == settings.subtitleAlignLeft },
+                onSelect = { (alignLeft, _) ->
+                    onUpdateSettings { it.copy(subtitleAlignLeft = alignLeft) }
+                },
+                label = { it.second },
+                modifier = Modifier.weight(1f),
             )
         }
         EncodingChips(
@@ -178,6 +211,7 @@ internal fun SubtitlePickerSheet(
     onImportExternal: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val haptics = rememberWhispHaptics()
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
@@ -187,7 +221,7 @@ internal fun SubtitlePickerSheet(
             Text(
                 "字幕轨与双语",
                 style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.weight(1f),
             )
             if (hasOverride) {
@@ -217,7 +251,7 @@ internal fun SubtitlePickerSheet(
             Text(
                 "当前作品暂无内置字幕，可点击上方从本机导入",
                 style = MaterialTheme.typography.bodySmall,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
             )
             Spacer(Modifier.navigationBarsPadding().height(8.dp))
@@ -225,7 +259,7 @@ internal fun SubtitlePickerSheet(
             Text(
                 "点选设为主字幕；点右侧「双语」可叠加第二语言对照",
                 style = MaterialTheme.typography.bodySmall,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
             )
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp).navigationBarsPadding()) {
@@ -247,7 +281,7 @@ internal fun SubtitlePickerSheet(
                             Text(
                                 item.fileName,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (isPrimary) Rose else Cream,
+                                color = if (isPrimary) ext.accent else ext.textPrimary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -256,7 +290,7 @@ internal fun SubtitlePickerSheet(
                                 Text(
                                     folder,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Muted,
+                                    color = ext.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -266,7 +300,7 @@ internal fun SubtitlePickerSheet(
                             Text(
                                 "主字幕",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Rose,
+                                color = ext.accent,
                                 modifier = Modifier.padding(end = 8.dp),
                             )
                         } else if (activePrimaryId != null) {
@@ -302,6 +336,7 @@ internal fun SubtitleSearchSheet(
     onJumpTrack: ((TrackEntity, Cue) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     var query by remember { mutableStateOf("") }
     var searchAllTracks by remember { mutableStateOf(false) }
     var workMatches by remember { mutableStateOf<List<WorkSubtitleMatch>>(emptyList()) }
@@ -350,7 +385,7 @@ internal fun SubtitleSearchSheet(
             Text(
                 "搜索台词",
                 style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             )
             if (onSearchWork != null && onJumpTrack != null) {
@@ -374,7 +409,7 @@ internal fun SubtitleSearchSheet(
                 Text(
                     text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Muted,
+                    color = ext.textSecondary,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp),
                 )
             }
@@ -385,7 +420,7 @@ internal fun SubtitleSearchSheet(
                         Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), Alignment.Center) {
                             CircularProgressIndicator(
                                 Modifier.size(24.dp),
-                                color = Rose,
+                                color = ext.accent,
                                 strokeWidth = 2.dp,
                             )
                         }
@@ -443,6 +478,7 @@ private fun SubtitleHitRow(
     secondaryText: String? = null,
     onClick: () -> Unit,
 ) {
+    val ext = whispColors
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
@@ -453,7 +489,7 @@ private fun SubtitleHitRow(
         Text(
             clock(timeMs),
             style = MaterialTheme.typography.labelMedium.tnum,
-            color = Rose,
+            color = ext.accent,
             modifier = Modifier.width(58.dp).padding(top = 2.dp),
         )
         Column(Modifier.weight(1f)) {
@@ -461,7 +497,7 @@ private fun SubtitleHitRow(
                 Text(
                     it,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Muted,
+                    color = ext.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -469,7 +505,7 @@ private fun SubtitleHitRow(
             Text(
                 primaryText,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Cream,
+                color = ext.textPrimary,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = if (eyebrow != null) Modifier.padding(top = 2.dp) else Modifier,
@@ -478,7 +514,7 @@ private fun SubtitleHitRow(
                 Text(
                     sub,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    color = ext.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),

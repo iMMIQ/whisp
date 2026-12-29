@@ -45,6 +45,7 @@ internal fun DlsiteLibraryPage(
     back: () -> Unit,
     openOwned: (String) -> Unit,
 ) {
+    val ext = whispColors
     val purchasesFlow = remember(sourceId) { graph.library.dlsitePurchasesState(sourceId) }
     val loadedWorks by purchasesFlow.collectAsStateWithLifecycle()
     val works = loadedWorks.orEmpty()
@@ -55,7 +56,7 @@ internal fun DlsiteLibraryPage(
     val synchronizing = sourceId in busy || source?.lastScan == 0L && source.error == null
     var query by rememberSaveable(sourceId) { mutableStateOf("") }
     var sortByTitle by rememberSaveable(sourceId) { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
+    var actionsSheet by rememberSaveable(sourceId) { mutableStateOf(false) }
     var layoutSheet by rememberSaveable(sourceId) { mutableStateOf(false) }
     var confirmingLogout by rememberSaveable(sourceId) { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
@@ -105,77 +106,38 @@ internal fun DlsiteLibraryPage(
                 stringResource(R.string.action_back_sources),
                 action = back,
             )
-            Text(
-                "已购作品",
-                Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
-                style = MaterialTheme.typography.headlineLarge,
-                color = Cream,
-            )
+            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                Text(
+                    "已购作品",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = ext.textPrimary,
+                    modifier = Modifier.semantics { heading() },
+                )
+                if (works.isNotEmpty()) {
+                    Text(
+                        "${works.size} 部 · ${if (sortByTitle) "按作品名" else "按购买时间"}",
+                        style = MaterialTheme.typography.labelSmall.tnum,
+                        color = ext.textSecondary,
+                    )
+                }
+            }
             IconAction(
                 libraryLayoutIcon(settings.libraryLayout),
                 stringResource(R.string.action_switch_layout),
-                tint = if (settings.libraryLayout != LibraryLayout.GRID) Rose else Cream,
+                tint =
+                    if (settings.libraryLayout != LibraryLayout.GRID) ext.accent
+                    else ext.textPrimary,
                 haptic = HapticKind.Tick,
             ) {
                 layoutSheet = true
             }
-            Box {
-                IconAction(WhispIcons.Outlined.MoreVert, "管理 DLsite 账号") { menu = true }
-                DropdownMenu(
-                    expanded = menu,
-                    onDismissRequest = { menu = false },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("同步") },
-                        onClick = {
-                            menu = false
-                            graph.sync.scheduleScan(sourceId)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (sortByTitle) "按购买时间" else "按作品名") },
-                        onClick = {
-                            menu = false
-                            sortByTitle = !sortByTitle
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("重新登录") },
-                        onClick = {
-                            menu = false
-                            launchLogin()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("导出诊断") },
-                        onClick = {
-                            menu = false
-                            scope.launch {
-                                runCatching {
-                                    val share =
-                                        withContext(Dispatchers.IO) {
-                                            graph.dlsiteDiagnostics.shareIntent()
-                                        }
-                                    graph.context.startActivity(
-                                        Intent.createChooser(share, "导出诊断")
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }
-                                    .onFailure {
-                                        graph.messages.tryEmit(it.message ?: "导出失败")
-                                    }
-                            }
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("退出账号", color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            menu = false
-                            confirmingLogout = true
-                        },
-                    )
-                }
+            IconAction(
+                WhispIcons.Outlined.MoreVert,
+                "管理 DLsite 账号",
+                ext.textPrimary,
+                haptic = HapticKind.Tick,
+            ) {
+                actionsSheet = true
             }
         }
         WhispSearchBar(
@@ -188,7 +150,7 @@ internal fun DlsiteLibraryPage(
         if (synchronizing && works.isEmpty()) {
             LinearProgressIndicator(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
-                color = Rose,
+                color = ext.accent,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
         }
@@ -215,9 +177,11 @@ internal fun DlsiteLibraryPage(
         ) {
             when {
                 loadedWorks == null ->
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Rose)
-                    }
+                    if (settings.libraryLayout == LibraryLayout.LIST) WorkListSkeleton()
+                    else
+                        WorkGridSkeleton(
+                            compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
+                        )
                 visible.isEmpty() && !synchronizing ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         WhispEmptyState(
@@ -247,6 +211,68 @@ internal fun DlsiteLibraryPage(
                         compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
                     )
             }
+        }
+    }
+    if (actionsSheet) {
+        WhispSheet(onDismissRequest = { actionsSheet = false }) { dismiss ->
+            Text(
+                "管理 DLsite 账号",
+                style = MaterialTheme.typography.headlineSmall,
+                color = ext.textPrimary,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.Refresh,
+                title = "同步",
+                subtitle = "重新拉取已购音声与最新封面",
+            ) {
+                dismiss()
+                graph.sync.scheduleScan(sourceId)
+            }
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.SwapVert,
+                title = if (sortByTitle) "按购买时间" else "按作品名",
+                subtitle = "切换已购作品排序方式",
+            ) {
+                dismiss()
+                sortByTitle = !sortByTitle
+            }
+            WhispSheetRow(
+                icon = WhispIcons.AutoMirrored.Outlined.Login,
+                title = "重新登录",
+                subtitle = "刷新 viviON ID 会话凭证",
+            ) {
+                dismiss()
+                launchLogin()
+            }
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.Description,
+                title = "导出诊断",
+                subtitle = "分享脱敏后的同步诊断日志",
+            ) {
+                dismiss()
+                scope.launch {
+                    runCatching {
+                        val share =
+                            withContext(Dispatchers.IO) { graph.dlsiteDiagnostics.shareIntent() }
+                        graph.context.startActivity(
+                            Intent.createChooser(share, "导出诊断")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                        .onFailure { graph.messages.tryEmit(it.message ?: "导出失败") }
+                }
+            }
+            WhispSheetRow(
+                icon = WhispIcons.Outlined.DeleteOutline,
+                title = "退出账号",
+                subtitle = "退出并清理已购索引（已离线文件会保留）",
+                tint = MaterialTheme.colorScheme.error,
+            ) {
+                dismiss()
+                confirmingLogout = true
+            }
+            Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
     }
     if (layoutSheet) {

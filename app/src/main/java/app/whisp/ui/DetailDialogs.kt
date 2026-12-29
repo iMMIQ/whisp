@@ -108,23 +108,29 @@ internal fun rememberSubtitleImporter(
 
 @Composable
 internal fun ResourceRow(title: String, icon: ImageVector, click: () -> Unit) {
+    val ext = whispColors
     WhispCardRow(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
         radius = 14.dp,
         padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         onClick = click,
     ) {
-        Icon(icon, null, tint = Rose.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+        Icon(icon, null, tint = ext.accent.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
         Text(
             title,
             style = MaterialTheme.typography.bodyMedium,
-            color = Cream,
+            color = ext.textPrimary,
             fontSize = 15.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
         )
-        Icon(WhispIcons.Outlined.ChevronRight, null, tint = Muted, modifier = Modifier.size(18.dp))
+        Icon(
+            WhispIcons.Outlined.ChevronRight,
+            null,
+            tint = ext.textSecondary,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
@@ -134,6 +140,7 @@ internal fun AttachmentDialog(
     graph: AppGraph,
     dismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var encoding by remember(attachment.id) { mutableStateOf(settings.textEncoding) }
     val decoded =
@@ -151,7 +158,7 @@ internal fun AttachmentDialog(
         Text(
             attachment.title,
             style = MaterialTheme.typography.titleLarge,
-            color = Cream,
+            color = ext.textPrimary,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
         )
         if (decoded.chunks != null) {
@@ -163,7 +170,7 @@ internal fun AttachmentDialog(
         }
         if (decoded.loading) {
             Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Rose)
+                CircularProgressIndicator(color = ext.accent)
             }
         }
         decoded.chunks?.let { parts ->
@@ -176,7 +183,7 @@ internal fun AttachmentDialog(
                         Text(
                             chunk,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Cream,
+                            color = ext.textPrimary,
                             lineHeight = 28.sp,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -245,14 +252,19 @@ internal fun InfoDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val ext = whispColors
                 Text(
                     stringResource(R.string.action_work_info),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 detail.work.rj?.let {
-                    Text(it, color = Muted, style = MaterialTheme.typography.labelLarge.tnum)
+                    Text(
+                        it,
+                        color = ext.textSecondary,
+                        style = MaterialTheme.typography.labelLarge.tnum,
+                    )
                 }
             }
             WhispTextField(title, { title = it }, label = "作品名", singleLine = false)

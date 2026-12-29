@@ -28,11 +28,14 @@ import app.whisp.data.*
 @Composable
 internal fun AsmrWorkListRow(
     item: AsmrGridItem,
+    modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onReviewClick: () -> Unit,
 ) {
+    val ext = whispColors
     val work = item.work
     WhispCardRow(
+        modifier = modifier,
         radius = 16.dp,
         padding = PaddingValues(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         onClick = onOpen,
@@ -47,7 +50,7 @@ internal fun AsmrWorkListRow(
             Text(
                 work.title,
                 style = MaterialTheme.typography.titleSmall,
-                color = Cream,
+                color = ext.textPrimary,
                 fontSize = 15.sp,
                 lineHeight = 21.sp,
                 maxLines = 2,
@@ -58,7 +61,7 @@ internal fun AsmrWorkListRow(
                     work.artist,
                     Modifier.padding(top = 6.dp),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    color = ext.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -81,14 +84,14 @@ internal fun AsmrWorkListRow(
                     Text(
                         work.rj,
                         style = MaterialTheme.typography.labelSmall.tnum,
-                        color = Muted.copy(alpha = 0.75f),
+                        color = ext.textSecondary.copy(alpha = 0.75f),
                     )
                 }
                 if (reviewBadge.isNotBlank()) {
                     Text(
                         reviewBadge,
                         style = MaterialTheme.typography.labelSmall.tnum,
-                        color = Rose,
+                        color = ext.accent,
                     )
                 }
             }
@@ -96,7 +99,9 @@ internal fun AsmrWorkListRow(
         IconAction(
             icon = WhispIcons.Outlined.Bookmarks,
             label = "更新列表标记",
-            tint = if (work.review?.hasAny == true) Rose else Muted.copy(alpha = 0.8f),
+            tint =
+                if (work.review?.hasAny == true) ext.accent
+                else ext.textSecondary.copy(alpha = 0.8f),
             haptic = HapticKind.Tick,
             action = onReviewClick,
         )
@@ -125,6 +130,7 @@ internal fun AsmrSuggestionsOverlay(
                     onClick = onDismiss,
                 ),
         ) {
+            val ext = whispColors
             val cardShape = RoundedCornerShape(16.dp)
             Column(
                 Modifier.fillMaxWidth()
@@ -142,16 +148,21 @@ internal fun AsmrSuggestionsOverlay(
                     .padding(vertical = 4.dp),
             ) {
                 suggestedHistory.forEach { value ->
-                    SuggestionRow(WhispIcons.Outlined.History, Muted, value, Cream) {
+                    SuggestionRow(
+                        WhispIcons.Outlined.History,
+                        ext.textSecondary,
+                        value,
+                        ext.textPrimary,
+                    ) {
                         onSelectHistory(value)
                     }
                 }
                 suggestedFacets.forEach { facet ->
                     SuggestionRow(
                         WhispIcons.Outlined.FilterList,
-                        Rose,
+                        ext.accent,
                         "${facet.label} · ${facet.name}",
-                        Rose,
+                        ext.accent,
                     ) {
                         onSelectFacet(facet)
                     }
@@ -200,7 +211,11 @@ internal fun CatalogAppend(appending: Boolean, error: String?, retry: () -> Unit
     Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
         when {
             appending ->
-                CircularProgressIndicator(Modifier.size(24.dp), color = Rose, strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    Modifier.size(24.dp),
+                    color = whispColors.accent,
+                    strokeWidth = 2.dp,
+                )
             error != null -> TextButton(onClick = retry) { Text("重试") }
         }
     }
@@ -213,6 +228,7 @@ internal fun AsmrFilters(
     close: () -> Unit,
     apply: (AsmrQuery) -> Unit,
 ) {
+    val ext = whispColors
     var selected by remember { mutableStateOf(query.facets) }
     var subtitles by rememberSaveable { mutableStateOf(query.subtitlesOnly) }
     var kind by rememberSaveable { mutableStateOf("va") }
@@ -235,7 +251,7 @@ internal fun AsmrFilters(
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("筛选", style = MaterialTheme.typography.headlineSmall, color = Cream)
+            Text("筛选", style = MaterialTheme.typography.headlineSmall, color = ext.textPrimary)
             WhispTabBar(
                 options = listOf("va" to "声优", "circle" to "社团", "tagw" to "标签"),
                 selected = kind,
@@ -258,7 +274,7 @@ internal fun AsmrFilters(
                     IconAction(
                         WhispIcons.Outlined.Add,
                         "添加筛选",
-                        Rose,
+                        ext.accent,
                         enabled = name.isNotBlank() && '$' !in name,
                         haptic = HapticKind.Tick,
                     ) {
@@ -285,7 +301,7 @@ internal fun AsmrFilters(
                         Text(
                             facet.name,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Cream,
+                            color = ext.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -293,7 +309,7 @@ internal fun AsmrFilters(
                         Icon(
                             WhispIcons.Outlined.Add,
                             null,
-                            tint = Muted,
+                            tint = ext.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                     }

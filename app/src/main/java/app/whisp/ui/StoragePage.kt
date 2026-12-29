@@ -49,6 +49,7 @@ internal fun StoragePage(
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
 
+    val ext = whispColors
     Column(
         Modifier.fillMaxSize().statusBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -59,11 +60,16 @@ internal fun StoragePage(
                 .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconAction(WhispIcons.AutoMirrored.Outlined.ArrowBack, backLabel, Cream, action = back)
+            IconAction(
+                WhispIcons.AutoMirrored.Outlined.ArrowBack,
+                backLabel,
+                ext.textPrimary,
+                action = back,
+            )
             Text(
                 stringResource(R.string.title_storage),
                 style = MaterialTheme.typography.headlineLarge,
-                color = Cream,
+                color = ext.textPrimary,
                 modifier = Modifier.padding(start = 6.dp).semantics { heading() },
             )
         }
@@ -86,12 +92,12 @@ internal fun StoragePage(
                         Text(
                             "缓存",
                             style = MaterialTheme.typography.titleLarge,
-                            color = Cream,
+                            color = ext.textPrimary,
                             modifier = Modifier.weight(1f).semantics { heading() },
                         )
                         Text(
                             usage?.let { formatBytesCompact(it.cache) } ?: "—",
-                            color = Rose,
+                            color = ext.accent,
                             style = MaterialTheme.typography.titleLarge.tnum,
                         )
                     }
@@ -122,7 +128,7 @@ internal fun StoragePage(
                     Text(
                         "在线播放上限（MiB）",
                         style = MaterialTheme.typography.titleMedium,
-                        color = Cream,
+                        color = ext.textPrimary,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     WhispSegmentedRow(
@@ -167,18 +173,19 @@ private fun StorageOverviewCard(usage: StorageUsage?) {
                 .filter { it.first > 0L }
         } else emptyList()
 
+    val ext = whispColors
     WhispCard(spacing = 12.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             Text(
                 "已占用空间",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 total?.let(::formatBytesCompact) ?: "—",
                 style = MaterialTheme.typography.headlineSmall.tnum,
-                color = Cream,
+                color = ext.textPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -202,7 +209,11 @@ private fun StorageOverviewCard(usage: StorageUsage?) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(color))
                     Spacer(Modifier.width(6.dp))
-                    Text(name, style = MaterialTheme.typography.labelSmall, color = Muted)
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textSecondary,
+                    )
                 }
             }
         }
@@ -211,6 +222,7 @@ private fun StorageOverviewCard(usage: StorageUsage?) {
 
 @Composable
 private fun StorageRow(label: String, bytes: Long?, dotColor: Color? = null) {
+    val ext = whispColors
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (dotColor != null) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
@@ -219,13 +231,13 @@ private fun StorageRow(label: String, bytes: Long?, dotColor: Color? = null) {
         Text(
             label,
             style = MaterialTheme.typography.bodyLarge,
-            color = Cream,
+            color = ext.textPrimary,
             modifier = Modifier.weight(1f),
         )
         Text(
             bytes?.let(::formatBytesCompact) ?: "—",
             style = MaterialTheme.typography.bodyMedium.tnum,
-            color = Muted,
+            color = ext.textSecondary,
         )
     }
 }

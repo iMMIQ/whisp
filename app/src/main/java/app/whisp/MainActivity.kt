@@ -36,13 +36,11 @@ import app.whisp.system.ExternalIntentParser
 import app.whisp.system.ExternalLaunchAction
 import app.whisp.system.WhispShortcuts
 import app.whisp.system.WhispWidgetProvider
-import app.whisp.ui.Cream
-import app.whisp.ui.Muted
-import app.whisp.ui.Rose
 import app.whisp.ui.WhispIcons
 import app.whisp.ui.WhispRoot
 import app.whisp.ui.WhispTheme
 import app.whisp.ui.WindowExperiencePolicy
+import app.whisp.ui.whispColors
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -329,14 +327,23 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(sameProcess && lockStateResolved && !appLocked)
                 }
             if (lockStateResolved && !appLocked) hasUnlockedOnce = true
-            val amoled by
+            val themePrefs by
                 remember(graph) {
-                        graph.settings.settings.map { it.amoledBlack }.distinctUntilChanged()
+                        graph.settings.settings
+                            .map { Triple(it.amoledBlack, it.themeMode, it.dynamicColor) }
+                            .distinctUntilChanged()
                     }
-                    .collectAsStateWithLifecycle(initialValue = false)
+                    .collectAsStateWithLifecycle(
+                        initialValue = Triple(false, app.whisp.data.ThemeMode.DARK, false),
+                    )
+            val (amoled, themeMode, dynamicColor) = themePrefs
             Box(Modifier.fillMaxSize()) {
                 if (!lockStateResolved) {
-                    WhispTheme(amoledBlack = amoled) {
+                    WhispTheme(
+                        amoledBlack = amoled,
+                        themeMode = themeMode,
+                        dynamicColor = dynamicColor,
+                    ) {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                     }
                 }
@@ -362,7 +369,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (appLocked) {
-                    WhispTheme(amoledBlack = amoled) {
+                    WhispTheme(
+                        amoledBlack = amoled,
+                        themeMode = themeMode,
+                        dynamicColor = dynamicColor,
+                    ) {
                         AppLockScreen(
                             error = appLockError,
                             onUnlock = ::triggerAppUnlock,
@@ -528,17 +539,23 @@ internal fun AppLockScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            val colors = whispColors
             Icon(
                 WhispIcons.Outlined.Fingerprint,
                 contentDescription = "应用已锁定",
-                tint = Rose,
+                tint = colors.accent,
                 modifier = Modifier.size(56.dp),
             )
-            Text("Whisp 已锁定", style = MaterialTheme.typography.headlineSmall, color = Cream)
+            Text(
+                "Whisp 已锁定",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.textPrimary,
+            )
             Text(
                 error ?: "验证生物识别或设备锁屏密码以访问作品库",
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (error != null) MaterialTheme.colorScheme.error else Muted,
+                color =
+                    if (error != null) MaterialTheme.colorScheme.error else colors.textSecondary,
             )
             FilledTonalButton(
                 onClick = onUnlock,

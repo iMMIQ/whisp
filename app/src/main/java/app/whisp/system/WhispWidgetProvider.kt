@@ -8,8 +8,17 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.graphics.createBitmap
 import app.whisp.MainActivity
 import app.whisp.R
 import app.whisp.WhispApp
@@ -24,8 +33,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Lightweight dark-themed home screen widget for one-tap bedside resume and sleep-timer control.
- * Honors [Settings.hideArtwork] and [Settings.appLockEnabled] privacy toggles.
+ * Modern nocturnal home screen widget with cover art thumbnail, progress bar, one-tap bedside
+ * resume, and sleep-timer control. Honors [Settings.hideArtwork] and [Settings.appLockEnabled].
  */
 class WhispWidgetProvider : AppWidgetProvider() {
     companion object {
@@ -51,6 +60,58 @@ class WhispWidgetProvider : AppWidgetProvider() {
                 PI_FLAGS,
             )
 
+        private data class WidgetMediaSnapshot(
+            val title: String,
+            val artist: String,
+            val artwork: Bitmap?,
+            val progressPermille: Int?,
+        )
+
+        private fun decodeRoundedArtwork(bytes: ByteArray, sizePx: Int, radiusPx: Float): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            val minSide = minOf(bounds.outWidth, bounds.outHeight)
+            while (minSide / (sample * 2) >= sizePx) sample *= 2
+            val src =
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return null
+            return try {
+                val out = createBitmap(sizePx, sizePx)
+                val canvas = Canvas(out)
+                val scale = maxOf(sizePx.toFloat() / src.width, sizePx.toFloat() / src.height)
+                val dx = (sizePx - src.width * scale) * 0.5f
+                val dy = (sizePx - src.height * scale) * 0.5f
+                val matrix =
+                    Matrix().apply {
+                        setScale(scale, scale)
+                        postTranslate(dx, dy)
+                    }
+                val shader =
+                    BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                        setLocalMatrix(matrix)
+                    }
+                val paint =
+                    Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        this.shader = shader
+                    }
+                canvas.drawRoundRect(
+                    RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()),
+                    radiusPx,
+                    radiusPx,
+                    paint,
+                )
+                out
+            } finally {
+                src.recycle()
+            }
+        }
+
         internal fun updateWidgetsAsync(
             context: Context,
             manager: AppWidgetManager,
@@ -70,44 +131,79 @@ class WhispWidgetProvider : AppWidgetProvider() {
                             withTimeoutOrNull(4_000L) { awaitAction.join() }
                         }
                         val settings = graph.settings.settingsUpdates.first()
-                        val state = graph.playbackOrNull()?.state?.value ?: PlaybackState()
+                        val playback = graph.playbackOrNull()
+                        val state = playback?.state?.value ?: PlaybackState()
                         val privateMode = settings.isPrivateExternalMetadata
                         val remaining = SleepTimer.remainingMinutes(state.timerEnd)
                         val isExternalTrack = state.trackId?.startsWith("external|") == true
-                        val resolved =
+                        val artPx =
+                            (52f * context.resources.displayMetrics.density)
+                                .toInt()
+                                .coerceIn(96, 192)
+                        val artRadius = artPx * 0.24f
+                        val resolved: WidgetMediaSnapshot? =
                             if (privateMode) null
                             else if (isExternalTrack) {
                                 val extTitle =
-                                    graph
-                                        .playbackOrNull()
+                                    playback
                                         ?.queueTracks
                                         ?.value
                                         ?.firstOrNull { it.id == state.trackId }
                                         ?.title
                                         ?.takeIf { it.isNotBlank() } ?: "外部媒体"
-                                extTitle to "外部文件"
+                                val dur = state.durationMs
+                                val pos = playback?.currentPosition() ?: state.positionMs
+                                val permille =
+                                    if (dur > 0L) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
+                                    else null
+                                WidgetMediaSnapshot(extTitle, "外部文件", null, permille)
                             } else
                                 withContext(Dispatchers.IO) {
                                     val dao = graph.database.library()
-                                    val workId =
-                                        state.trackId?.let { dao.track(it)?.workId }
-                                            ?: dao.latestProgress()?.workId
-                                    workId
-                                        ?.let { dao.work(it) }
-                                        ?.let {
-                                            shortTitle(it.title).ifBlank { it.title } to it.artist
-                                        }
+                                    val activeTrack = state.trackId?.let { dao.track(it) }
+                                    val latestProgress =
+                                        if (activeTrack == null) dao.latestProgress() else null
+                                    val workId = activeTrack?.workId ?: latestProgress?.workId
+                                    val work =
+                                        workId?.let { dao.work(it) } ?: return@withContext null
+                                    val artBytes =
+                                        work.coverId?.let { graph.images.thumbnailBytes(it) }
+                                    val artBitmap = artBytes?.let {
+                                        runCatching { decodeRoundedArtwork(it, artPx, artRadius) }
+                                            .getOrNull()
+                                    }
+                                    val dur =
+                                        state.durationMs.takeIf { state.trackId != null && it > 0L }
+                                            ?: activeTrack?.durationMs?.takeIf { it > 0L }
+                                            ?: latestProgress?.trackId?.let {
+                                                dao.track(it)?.durationMs
+                                            }
+                                            ?: 0L
+                                    val pos =
+                                        if (state.trackId != null)
+                                            playback?.currentPosition() ?: state.positionMs
+                                        else latestProgress?.positionMs ?: 0L
+                                    val permille =
+                                        if (dur > 0L && pos > 0L)
+                                            ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
+                                        else null
+                                    WidgetMediaSnapshot(
+                                        title = shortTitle(work.title).ifBlank { work.title },
+                                        artist = work.artist,
+                                        artwork = artBitmap,
+                                        progressPermille = permille,
+                                    )
                                 }
                         val title =
                             if (privateMode) if (state.playWhenReady) "正在收听" else "Whisp"
-                            else resolved?.first ?: "Whisp"
+                            else resolved?.title ?: "Whisp"
                         val subtitle =
                             when {
                                 remaining > 0 ->
                                     if (privateMode) "助眠定时剩余约 $remaining 分钟"
                                     else "助眠剩余约 $remaining 分钟"
                                 state.timerStopAfterTrack -> "播完当前曲目后停止"
-                                !privateMode && !resolved?.second.isNullOrBlank() -> resolved.second
+                                !privateMode && !resolved?.artist.isNullOrBlank() -> resolved.artist
                                 state.playWhenReady -> if (privateMode) "点击控制播放" else "正在播放"
                                 else -> context.getString(R.string.widget_default_subtitle)
                             }
@@ -130,6 +226,15 @@ class WhispWidgetProvider : AppWidgetProvider() {
                             appWidgetIds.forEach { widgetId ->
                                 val views =
                                     RemoteViews(context.packageName, R.layout.widget_whisp_player)
+                                val artwork = if (privateMode) null else resolved?.artwork
+                                if (artwork != null) {
+                                    views.setImageViewBitmap(R.id.widget_artwork, artwork)
+                                } else {
+                                    views.setImageViewResource(
+                                        R.id.widget_artwork,
+                                        R.drawable.ic_whisp_fg,
+                                    )
+                                }
                                 views.setTextViewText(R.id.widget_title, title)
                                 val useLiveCountdown = state.timerEnd > 0L && remaining > 0
                                 if (useLiveCountdown) {
@@ -155,6 +260,18 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                     )
                                     views.setViewVisibility(R.id.widget_subtitle, View.VISIBLE)
                                     views.setTextViewText(R.id.widget_subtitle, subtitle)
+                                }
+                                val progress = if (privateMode) null else resolved?.progressPermille
+                                if (progress != null) {
+                                    views.setViewVisibility(R.id.widget_progress, View.VISIBLE)
+                                    views.setProgressBar(
+                                        R.id.widget_progress,
+                                        1000,
+                                        progress,
+                                        false,
+                                    )
+                                } else {
+                                    views.setViewVisibility(R.id.widget_progress, View.GONE)
                                 }
                                 views.setTextViewText(
                                     R.id.widget_play_btn,

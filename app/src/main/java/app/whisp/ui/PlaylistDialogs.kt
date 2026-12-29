@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -11,10 +13,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
@@ -36,6 +46,7 @@ internal fun AddToPlaylistSheet(
     request: PlaylistAddRequest,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
     val playlists by graph.library.playlists.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val haptics = rememberWhispHaptics()
@@ -70,7 +81,7 @@ internal fun AddToPlaylistSheet(
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("加入歌单", style = MaterialTheme.typography.headlineSmall, color = Cream)
+            Text("加入歌单", style = MaterialTheme.typography.headlineSmall, color = ext.textPrimary)
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -105,7 +116,7 @@ internal fun AddToPlaylistSheet(
                 Text(
                     "输入名称创建第一个跨作品助眠歌单",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    color = ext.textSecondary,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
             } else {
@@ -127,17 +138,139 @@ internal fun AddToPlaylistSheet(
                                 Text(
                                     pl.name,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = Cream,
+                                    color = ext.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     "${pl.itemCount} 条",
                                     style = MaterialTheme.typography.bodySmall.tnum,
-                                    color = Muted,
+                                    color = ext.textSecondary,
                                 )
                             }
-                            Icon(WhispIcons.Outlined.Add, null, tint = Rose)
+                            Icon(WhispIcons.Outlined.Add, null, tint = ext.accent)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+internal fun BatchAddWorksToPlaylistSheet(
+    graph: AppGraph,
+    workIds: List<String>,
+    onDone: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ext = whispColors
+    val playlists by graph.library.playlists.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val haptics = rememberWhispHaptics()
+    var newName by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    fun addAllTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
+        scope.launchGuarded(
+            onBusy = { busy = it },
+            onError = { graph.messages.tryEmit(it.message ?: "批量加入歌单失败") },
+        ) {
+            val tracksByWork =
+                withContext(Dispatchers.IO) {
+                    chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }
+                        .groupBy { it.workId }
+                }
+            var totalTracks = 0
+            workIds.forEach { workId ->
+                val trackIds = tracksByWork[workId].orEmpty().map { it.id }
+                if (trackIds.isNotEmpty()) {
+                    graph.library.addTracksToPlaylist(playlistId, workId, trackIds)
+                    totalTracks += trackIds.size
+                }
+            }
+            haptics.confirm()
+            graph.messages.tryEmit("已将 $totalTracks 首曲目加入「$playlistName」")
+            dismiss()
+            onDone()
+        }
+    }
+
+    WhispSheet(onDismissRequest = { if (!busy) onDismiss() }, dismissible = !busy) { dismiss ->
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "将 ${workIds.size} 部作品加入歌单",
+                style = MaterialTheme.typography.headlineSmall,
+                color = ext.textPrimary,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WhispTextField(
+                    value = newName,
+                    onValueChange = { newName = it.take(80) },
+                    label = "新建歌单",
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    enabled = !busy && newName.isNotBlank(),
+                    onClick = {
+                        val title = newName.trim()
+                        scope.launchGuarded(
+                            onBusy = { busy = it },
+                            onError = { graph.messages.tryEmit(it.message ?: "创建歌单失败") },
+                        ) {
+                            val id = graph.library.createPlaylist(title)
+                            newName = ""
+                            addAllTo(id, title, dismiss)
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("新建")
+                }
+            }
+            if (playlists.isNotEmpty()) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    itemsIndexed(playlists, key = { _, item -> item.id }) { _, pl ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = !busy) { addAllTo(pl.id, pl.name, dismiss) }
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Artwork(
+                                image = pl.coverId?.let { WhispImage.Asset(it) },
+                                description = null,
+                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
+                            )
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(
+                                    pl.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ext.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${pl.itemCount} 条",
+                                    style = MaterialTheme.typography.bodySmall.tnum,
+                                    color = ext.textSecondary,
+                                )
+                            }
+                            Icon(WhispIcons.Outlined.Add, null, tint = ext.accent)
                         }
                     }
                 }
@@ -160,6 +293,8 @@ internal fun PlaylistDetailSheet(
     onPlay: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     val rawItems by
         remember(playlist.id) { graph.library.observePlaylistItems(playlist.id) }
             .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -223,6 +358,11 @@ internal fun PlaylistDetailSheet(
         )
     }
 
+    val rowHeightPx = with(LocalDensity.current) { 64.dp.toPx() }
+    var draggingItemId by remember { mutableStateOf<String?>(null) }
+    var dragAccumulatedY by remember { mutableFloatStateOf(0f) }
+    val latestResolved by rememberUpdatedState(resolved)
+
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
             Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
@@ -232,21 +372,21 @@ internal fun PlaylistDetailSheet(
                 Text(
                     playlist.name,
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     "${resolved.size} 条曲目/片段",
                     style = MaterialTheme.typography.bodySmall.tnum,
-                    color = Muted,
+                    color = ext.textSecondary,
                 )
             }
             if (resolved.size > 1) {
                 IconAction(
                     WhispIcons.Outlined.SwapVert,
                     if (reorderMode) "完成排序" else "调整顺序",
-                    tint = if (reorderMode) Rose else Muted,
+                    tint = if (reorderMode) ext.accent else ext.textSecondary,
                     haptic = HapticKind.Tick,
                 ) {
                     reorderMode = !reorderMode
@@ -255,7 +395,7 @@ internal fun PlaylistDetailSheet(
             IconAction(
                 WhispIcons.Outlined.Description,
                 "重命名歌单",
-                Muted,
+                ext.textSecondary,
                 haptic = HapticKind.Tick,
             ) {
                 renameText = playlist.name
@@ -305,18 +445,30 @@ internal fun PlaylistDetailSheet(
                 }
             }
         }
+        if (reorderMode && resolved.size > 1) {
+            Text(
+                "按住右侧手柄上下拖动即可调整顺序",
+                style = MaterialTheme.typography.bodySmall,
+                color = ext.textSecondary,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+        }
         if (resolvedState == null && rawItems.isNotEmpty()) {
             Box(
                 Modifier.fillMaxWidth().padding(vertical = 28.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(Modifier.size(22.dp), color = Rose, strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    Modifier.size(22.dp),
+                    color = ext.accent,
+                    strokeWidth = 2.dp,
+                )
             }
         } else if (resolved.isEmpty()) {
             Text(
                 "歌单为空，可在作品曲目或书签中选择「加入歌单」",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Muted,
+                color = ext.textSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
             )
         } else {
@@ -326,16 +478,73 @@ internal fun PlaylistDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 itemsIndexed(resolved, key = { _, entry -> entry.item.id }) { idx, entry ->
+                    val isDragging = draggingItemId == entry.item.id
                     WhispCardRow(
+                        modifier =
+                            Modifier.then(
+                                    if (reduced || isDragging) Modifier else Modifier.animateItem(),
+                                )
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationY = dragAccumulatedY
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                    }
+                                }
+                                .semantics {
+                                    if (reorderMode) {
+                                        val actions = buildList {
+                                            if (idx > 0) {
+                                                add(
+                                                    CustomAccessibilityAction("上移") {
+                                                        scope.launch {
+                                                            graph.library.movePlaylistItem(
+                                                                playlist.id,
+                                                                entry.item.id,
+                                                                -1,
+                                                            )
+                                                        }
+                                                        true
+                                                    },
+                                                )
+                                            }
+                                            if (idx < resolved.lastIndex) {
+                                                add(
+                                                    CustomAccessibilityAction("下移") {
+                                                        scope.launch {
+                                                            graph.library.movePlaylistItem(
+                                                                playlist.id,
+                                                                entry.item.id,
+                                                                1,
+                                                            )
+                                                        }
+                                                        true
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        if (actions.isNotEmpty()) customActions = actions
+                                    }
+                                },
                         radius = 14.dp,
+                        border =
+                            if (isDragging) ext.accent.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant,
                         padding =
-                            PaddingValues(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                        onClick = {
-                            haptics.tick()
-                            graph.playback.playPlaylist(playlist.id, startItemId = entry.item.id)
-                            dismiss()
-                            onPlay()
-                        },
+                            PaddingValues(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+                        onClick =
+                            if (!reorderMode) {
+                                {
+                                    haptics.tick()
+                                    graph.playback.playPlaylist(
+                                        playlist.id,
+                                        startItemId = entry.item.id,
+                                    )
+                                    dismiss()
+                                    onPlay()
+                                }
+                            } else null,
                     ) {
                         Artwork(
                             image = entry.work?.coverId?.let { WhispImage.Asset(it) },
@@ -348,7 +557,7 @@ internal fun PlaylistDetailSheet(
                                     ?: entry.track?.title
                                     ?: "曲目",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Cream,
+                                color = ext.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -366,7 +575,7 @@ internal fun PlaylistDetailSheet(
                                 Text(
                                     subtitleParts.joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall.tnum,
-                                    color = Muted,
+                                    color = ext.textSecondary,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -374,33 +583,80 @@ internal fun PlaylistDetailSheet(
                             }
                         }
                         if (reorderMode) {
-                            IconAction(
-                                WhispIcons.Outlined.KeyboardArrowUp,
-                                "上移",
-                                Muted,
-                                enabled = idx > 0,
-                                haptic = HapticKind.Tick,
+                            Box(
+                                Modifier.size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isDragging) ext.accent.copy(alpha = 0.16f)
+                                        else Color.Transparent,
+                                    )
+                                    .pointerInput(entry.item.id, rowHeightPx) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                draggingItemId = entry.item.id
+                                                dragAccumulatedY = 0f
+                                                haptics.tick()
+                                            },
+                                            onDragEnd = {
+                                                draggingItemId = null
+                                                dragAccumulatedY = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggingItemId = null
+                                                dragAccumulatedY = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragAccumulatedY += dragAmount.y
+                                                val curIdx = latestResolved.indexOfFirst {
+                                                    it.item.id == entry.item.id
+                                                }
+                                                if (curIdx >= 0) {
+                                                    if (
+                                                        dragAccumulatedY >= rowHeightPx &&
+                                                            curIdx < latestResolved.lastIndex
+                                                    ) {
+                                                        scope.launch {
+                                                            graph.library.movePlaylistItem(
+                                                                playlist.id,
+                                                                entry.item.id,
+                                                                1,
+                                                            )
+                                                        }
+                                                        dragAccumulatedY -= rowHeightPx
+                                                        haptics.tick()
+                                                    } else if (
+                                                        dragAccumulatedY <= -rowHeightPx &&
+                                                            curIdx > 0
+                                                    ) {
+                                                        scope.launch {
+                                                            graph.library.movePlaylistItem(
+                                                                playlist.id,
+                                                                entry.item.id,
+                                                                -1,
+                                                            )
+                                                        }
+                                                        dragAccumulatedY += rowHeightPx
+                                                        haptics.tick()
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                scope.launch {
-                                    graph.library.movePlaylistItem(playlist.id, entry.item.id, -1)
-                                }
-                            }
-                            IconAction(
-                                WhispIcons.Outlined.KeyboardArrowDown,
-                                "下移",
-                                Muted,
-                                enabled = idx < resolved.lastIndex,
-                                haptic = HapticKind.Tick,
-                            ) {
-                                scope.launch {
-                                    graph.library.movePlaylistItem(playlist.id, entry.item.id, 1)
-                                }
+                                Icon(
+                                    WhispIcons.Outlined.DragHandle,
+                                    contentDescription = "拖动排序",
+                                    tint = if (isDragging) ext.accent else ext.textSecondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         } else {
                             IconAction(
                                 WhispIcons.Outlined.Close,
                                 "移出歌单",
-                                Muted,
+                                ext.textSecondary,
                                 haptic = HapticKind.Tick,
                             ) {
                                 scope.launch {

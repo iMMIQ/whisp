@@ -158,6 +158,8 @@ internal fun AsmrOnePage(
         editing = false
     }
 
+    val ext = whispColors
+    val reduced = LocalReducedMotion.current
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
@@ -181,7 +183,7 @@ internal fun AsmrOnePage(
                 Text(
                     initialFacet?.name ?: query.playlistName.ifBlank { "ASMR.ONE" },
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = ext.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
@@ -195,45 +197,19 @@ internal fun AsmrOnePage(
                 Text(
                     "$hostLabel · $authSummary",
                     style = MaterialTheme.typography.labelSmall.tnum,
-                    color = if (isLoggedIn) Rose.copy(alpha = 0.9f) else Muted,
+                    color = if (isLoggedIn) ext.accent.copy(alpha = 0.9f) else ext.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             IconAction(
-                if (useListView) WhispIcons.Outlined.GridView
-                else WhispIcons.AutoMirrored.Outlined.ViewList,
-                if (useListView) "切换为网格视图" else "切换为列表视图",
-                Muted,
-                haptic = HapticKind.Tick,
-            ) {
-                listViewOverride = !useListView
-            }
-            IconAction(
                 WhispIcons.Outlined.Dns,
                 "切换节点与账号",
-                if (isLoggedIn) Rose else Muted,
+                if (isLoggedIn) ext.accent else ext.textSecondary,
                 haptic = HapticKind.Tick,
             ) {
                 focus.clearFocus()
                 showServerSheet = true
-            }
-            IconAction(
-                WhispIcons.Outlined.Tune,
-                "筛选作品",
-                if (query.facets.isNotEmpty() || query.subtitlesOnly) Rose else Muted,
-                haptic = HapticKind.Tick,
-            ) {
-                focus.clearFocus()
-                filters = true
-            }
-            IconAction(
-                WhispIcons.Outlined.Refresh,
-                "刷新在线作品",
-                Muted,
-                haptic = HapticKind.Tick,
-            ) {
-                if (!requiresAuthForActiveTab) catalog.refresh(clearItems = false)
             }
         }
         WhispSearchBar(
@@ -309,6 +285,37 @@ internal fun AsmrOnePage(
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val activeFilterCount = query.facets.size + if (query.subtitlesOnly) 1 else 0
+                    StatusStripChip(
+                        icon = WhispIcons.Outlined.Tune,
+                        label = if (activeFilterCount > 0) "筛选 · $activeFilterCount" else "筛选",
+                        active = activeFilterCount > 0,
+                        accent = ext.accent,
+                        description = "筛选作品",
+                    ) {
+                        haptics.tick()
+                        focus.clearFocus()
+                        filters = true
+                    }
+                    Spacer(Modifier.weight(1f))
+                    StatusStripChip(
+                        icon =
+                            if (useListView) WhispIcons.AutoMirrored.Outlined.ViewList
+                            else WhispIcons.Outlined.GridView,
+                        label = if (useListView) "列表" else "网格",
+                        active = listViewOverride != null,
+                        accent = ext.secondaryAccent,
+                        description = if (useListView) "切换为网格视图" else "切换为列表视图",
+                    ) {
+                        haptics.tick()
+                        listViewOverride = !useListView
+                    }
+                }
                 WhispExpandVisibility(visible = query.isReviews || query.isPlaylist) {
                     LazyRow(
                         Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -391,6 +398,7 @@ internal fun AsmrOnePage(
                             items(gridItems, key = { it.entity.id }) { item ->
                                 AsmrWorkListRow(
                                     item = item,
+                                    modifier = if (reduced) Modifier else Modifier.animateItem(),
                                     onOpen = { open(item.work) },
                                     onReviewClick = {
                                         if (!isLoggedIn) showServerSheet = true
@@ -435,56 +443,61 @@ internal fun AsmrOnePage(
                             }
                         }
                     } else if (state.items.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            when {
-                                state.refreshing -> CircularProgressIndicator(color = Rose)
-                                state.refreshError != null ->
-                                    WhispEmptyState(
-                                        icon =
-                                            if (state.authRequired)
-                                                WhispIcons.Outlined.AccountCircle
-                                            else WhispIcons.Outlined.CloudOff,
-                                        title = if (state.authRequired) "需要重新登录" else "无法加载目录",
-                                        subtitle = state.refreshError,
-                                    ) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            if (state.authRequired) {
-                                                Button(onClick = { showServerSheet = true }) {
-                                                    Text("重新登录")
-                                                }
-                                            } else {
-                                                FilledTonalButton(
-                                                    onClick = {
-                                                        catalog.refresh(clearItems = true)
-                                                    },
-                                                ) {
-                                                    Text("重试")
-                                                }
-                                                OutlinedButton(
-                                                    onClick = { showServerSheet = true },
-                                                ) {
-                                                    Text("切换节点")
+                        if (state.refreshing) {
+                            if (useListView) WorkListSkeleton() else WorkGridSkeleton()
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                when {
+                                    state.refreshError != null ->
+                                        WhispEmptyState(
+                                            icon =
+                                                if (state.authRequired)
+                                                    WhispIcons.Outlined.AccountCircle
+                                                else WhispIcons.Outlined.CloudOff,
+                                            title = if (state.authRequired) "需要重新登录" else "无法加载目录",
+                                            subtitle = state.refreshError,
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                if (state.authRequired) {
+                                                    Button(onClick = { showServerSheet = true }) {
+                                                        Text("重新登录")
+                                                    }
+                                                } else {
+                                                    FilledTonalButton(
+                                                        onClick = {
+                                                            catalog.refresh(clearItems = true)
+                                                        },
+                                                    ) {
+                                                        Text("重试")
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { showServerSheet = true },
+                                                    ) {
+                                                        Text("切换节点")
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                else ->
-                                    WhispEmptyState(
-                                        icon =
-                                            when {
-                                                query.searching -> WhispIcons.Outlined.Search
-                                                query.isReviews || query.isPlaylist ->
-                                                    WhispIcons.Outlined.Bookmarks
-                                                else -> WhispIcons.Outlined.Headphones
-                                            },
-                                        title =
-                                            when {
-                                                query.searching -> "没有匹配的作品"
-                                                query.isReviews -> "该分类下暂无标记作品"
-                                                query.isPlaylist -> "该云端歌单暂无作品"
-                                                else -> "暂无作品"
-                                            },
-                                    )
+                                    else ->
+                                        WhispEmptyState(
+                                            icon =
+                                                when {
+                                                    query.searching -> WhispIcons.Outlined.Search
+                                                    query.isReviews || query.isPlaylist ->
+                                                        WhispIcons.Outlined.Bookmarks
+                                                    else -> WhispIcons.Outlined.Headphones
+                                                },
+                                            title =
+                                                when {
+                                                    query.searching -> "没有匹配的作品"
+                                                    query.isReviews -> "该分类下暂无标记作品"
+                                                    query.isPlaylist -> "该云端歌单暂无作品"
+                                                    else -> "暂无作品"
+                                                },
+                                        )
+                                }
                             }
                         }
                     }

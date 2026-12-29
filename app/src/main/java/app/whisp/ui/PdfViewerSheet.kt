@@ -243,6 +243,7 @@ internal fun PdfViewerDialog(
         properties =
             DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val ext = whispColors
         Column(
             Modifier.fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
@@ -253,12 +254,12 @@ internal fun PdfViewerDialog(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconAction(WhispIcons.Outlined.Close, "关闭文档", Cream, action = dismiss)
+                IconAction(WhispIcons.Outlined.Close, "关闭文档", ext.textPrimary, action = dismiss)
                 Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                     Text(
                         attachment.title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = Cream,
+                        color = ext.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -279,7 +280,7 @@ internal fun PdfViewerDialog(
                     if (nightInvert) WhispIcons.Outlined.DarkMode
                     else WhispIcons.Outlined.LightMode,
                     if (nightInvert) "切换为纸质原色" else "切换为夜间护眼反色",
-                    tint = if (nightInvert) Rose else Cream,
+                    tint = if (nightInvert) ext.accent else ext.textPrimary,
                     haptic = HapticKind.Tick,
                 ) {
                     nightInvert = !nightInvert
@@ -326,11 +327,11 @@ internal fun PdfViewerDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            CircularProgressIndicator(color = Rose)
+                            CircularProgressIndicator(color = ext.accent)
                             Text(
                                 "正在加载文档",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Muted,
+                                color = ext.textSecondary,
                             )
                         }
                     error != null ->
@@ -343,7 +344,11 @@ internal fun PdfViewerDialog(
                     session != null -> {
                         val active = session!!
                         if (active.pageCount == 0) {
-                            Text("文档为空", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "文档为空",
+                                color = ext.textSecondary,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         } else {
                             LazyColumn(
                                 state = listState,
@@ -402,7 +407,7 @@ private fun PdfPageCounter(listState: LazyListState, pageCount: Int) {
     Text(
         "第 ${currentPage.coerceIn(1, pageCount)} / $pageCount 页",
         style = MaterialTheme.typography.bodySmall.tnum,
-        color = Muted,
+        color = whispColors.textSecondary,
     )
 }
 
@@ -443,7 +448,11 @@ private fun PdfPageCard(
                 Modifier.fillMaxWidth().aspectRatio(cachedAspect),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(Modifier.size(24.dp), color = Rose, strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    Modifier.size(24.dp),
+                    color = whispColors.accent,
+                    strokeWidth = 2.dp,
+                )
             }
         }
     }

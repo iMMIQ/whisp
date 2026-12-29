@@ -180,6 +180,8 @@ class PlaybackService : MediaLibraryService() {
             setVideoEnabled = runtime::setVideoEnabled,
             setTextEnabled = runtime::setTextEnabled,
             onUiInactive = runtime::onUiBecameInactive,
+            dspTelemetryProvider = audioProcessor::currentTelemetry,
+            dspTelemetryToggle = { enabled -> audioProcessor.telemetryEnabled = enabled },
         )
         refreshSystemSurfaces()
     }

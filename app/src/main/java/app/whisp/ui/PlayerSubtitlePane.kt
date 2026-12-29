@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -24,15 +26,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,14 +53,16 @@ import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
 import kotlin.math.abs
 
-/** Subtitle auto-scroll policy: animate only single-step transitions while visible. */
+/**
+ * Subtitle auto-scroll policy: smoothly glide across nearby visible cues and snap distant seeks.
+ */
 internal object SubtitleFollow {
     fun animate(previous: Int, current: Int, visible: Boolean, reducedMotion: Boolean): Boolean =
         !reducedMotion &&
             visible &&
             previous >= 0 &&
             previous != current &&
-            abs(current - previous) <= 1
+            abs(current - previous) <= 4
 }
 
 @Composable
@@ -63,11 +74,10 @@ internal fun EmbeddedScriptPane(
     fontSizeSp: Int,
     modifier: Modifier,
 ) {
+    val ext = whispColors
     val scriptIds = remember(scripts) { scripts.map { it.id } }
     var selectedId by
-        rememberSaveable(scriptIds) {
-            mutableStateOf(preferredId ?: scripts.first().id)
-        }
+        rememberSaveable(scriptIds) { mutableStateOf(preferredId ?: scripts.first().id) }
     LaunchedEffect(preferredId) {
         if (preferredId != null && scripts.any { it.id == preferredId }) {
             selectedId = preferredId
@@ -105,7 +115,7 @@ internal fun EmbeddedScriptPane(
                 decoded.loading ->
                     CircularProgressIndicator(
                         Modifier.size(24.dp),
-                        color = Rose,
+                        color = ext.accent,
                         strokeWidth = 2.dp,
                     )
                 decoded.error != null ->
@@ -126,7 +136,7 @@ internal fun EmbeddedScriptPane(
                                     chunk,
                                     fontSize = (fontSizeSp - 2).coerceIn(14, 26).sp,
                                     lineHeight = (fontSizeSp + 8).coerceIn(22, 38).sp,
-                                    color = Cream.copy(alpha = 0.92f),
+                                    color = ext.textPrimary.copy(alpha = 0.92f),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
@@ -150,7 +160,11 @@ internal fun PlayerSubtitles(
     onDirectSeek: (Cue) -> Unit,
     onLongPress: (Cue) -> Unit,
     modifier: Modifier,
+    alignLeft: Boolean = true,
+    onOpenSearch: (() -> Unit)? = null,
+    onOpenTune: (() -> Unit)? = null,
 ) {
+    val ext = whispColors
     if (
         subtitles.cues.isEmpty() &&
             track.subtitleId == null &&
@@ -163,10 +177,11 @@ internal fun PlayerSubtitles(
         ) {
             Text(
                 subtitles.embeddedSubtitle,
-                color = Cream,
+                color = ext.textPrimary,
                 fontSize = subtitleSize.sp,
                 lineHeight = (subtitleSize + 10).sp,
-                textAlign = TextAlign.Center,
+                textAlign = if (alignLeft) TextAlign.Start else TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         return
@@ -210,8 +225,9 @@ internal fun PlayerSubtitles(
         LaunchedEffect(subtitles.followSignal) {
             if (subtitles.followSignal > 0) following = true
         }
+        val canDepthBlur = Build.VERSION.SDK_INT >= 31 && !reduced && following && !dragging
         BoxWithConstraints(modifier.testTag("subtitle-pane"), contentAlignment = Alignment.Center) {
-            val inset = maxHeight * .24f
+            val inset = maxHeight * .22f
             val effectiveFollowing = following || previewing
             LaunchedEffect(
                 anchor,
@@ -234,7 +250,10 @@ internal fun PlayerSubtitles(
                 if (animate && item != null) {
                     list.animateScrollBy(
                         item.offset.toFloat(),
-                        tween(180, easing = FastOutSlowInEasing),
+                        spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
                     )
                 } else {
                     list.scrollToItem(anchor)
@@ -245,23 +264,32 @@ internal fun PlayerSubtitles(
                     subtitles.loading ->
                         CircularProgressIndicator(
                             Modifier.size(24.dp),
-                            color = Rose,
+                            color = ext.accent,
                             strokeWidth = 2.dp,
                         )
                     subtitles.error != null ->
                         FilledTonalButton(onClick = { playback.subtitles.retry(track.id) }) {
                             Text("重试字幕", fontSize = 15.sp)
                         }
-                    else -> Text("暂无字幕", color = Muted.copy(alpha = 0.7f), fontSize = 16.sp)
+                    else ->
+                        Text(
+                            "暂无字幕",
+                            color = ext.textSecondary.copy(alpha = 0.7f),
+                            fontSize = 16.sp,
+                        )
                 }
             } else {
-                val cueShape = remember { RoundedCornerShape(14.dp) }
+                val cueShape = remember { RoundedCornerShape(16.dp) }
+                val textAlign = if (alignLeft) TextAlign.Start else TextAlign.Center
+                val colAlign = if (alignLeft) Alignment.Start else Alignment.CenterHorizontally
+                val scaleOrigin =
+                    if (alignLeft) TransformOrigin(0f, 0.5f) else TransformOrigin(0.5f, 0.5f)
                 LazyColumn(
                     Modifier.fillMaxSize()
                         .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                         .drawWithContent {
                             drawContent()
-                            val edgePx = 40.dp.toPx().coerceAtMost(size.height * 0.22f)
+                            val edgePx = 42.dp.toPx().coerceAtMost(size.height * 0.22f)
                             val frac =
                                 (edgePx / size.height.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
                             drawRect(
@@ -278,8 +306,8 @@ internal fun PlayerSubtitles(
                     state = list,
                     contentPadding =
                         PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
+                            start = if (alignLeft) 18.dp else 16.dp,
+                            end = 18.dp,
                             top = inset,
                             bottom = maxHeight * .65f,
                         ),
@@ -290,44 +318,78 @@ internal fun PlayerSubtitles(
                         val distance = if (active >= 0) abs(index - active) else 0
                         val targetColor =
                             when {
-                                isActive -> Cream
+                                isActive -> ext.textPrimary
                                 active >= 0 && index < active ->
                                     when {
-                                        distance == 1 -> Muted.copy(alpha = 0.48f)
-                                        distance == 2 -> Muted.copy(alpha = 0.36f)
-                                        else -> Muted.copy(alpha = 0.26f)
+                                        distance == 1 -> ext.textSecondary.copy(alpha = 0.52f)
+                                        distance == 2 -> ext.textSecondary.copy(alpha = 0.36f)
+                                        else -> ext.textSecondary.copy(alpha = 0.26f)
                                     }
                                 else ->
                                     when {
-                                        distance <= 1 -> Muted.copy(alpha = 0.72f)
-                                        distance == 2 -> Muted.copy(alpha = 0.54f)
-                                        else -> Muted.copy(alpha = 0.38f)
+                                        distance <= 1 -> ext.textSecondary.copy(alpha = 0.76f)
+                                        distance == 2 -> ext.textSecondary.copy(alpha = 0.54f)
+                                        else -> ext.textSecondary.copy(alpha = 0.38f)
                                     }
                             }
                         val color by
                             animateColorAsState(
                                 targetColor,
-                                tween(if (reduced) 0 else 160),
+                                tween(if (reduced) 0 else 180),
                                 label = "subtitle-highlight",
                             )
                         val highlightAlphaState =
                             animateFloatAsState(
-                                if (isActive) 0.12f else 0f,
-                                tween(if (reduced) 0 else 180),
+                                if (isActive) (if (ext.isDark) 0.13f else 0.10f) else 0f,
+                                tween(if (reduced) 0 else 200),
                                 label = "subtitle-bg",
                             )
                         val focusScaleState =
                             animateFloatAsState(
-                                if (isActive && !reduced) 1.035f else 1f,
-                                tween(if (reduced) 0 else 180, easing = FastOutSlowInEasing),
+                                if (isActive && !reduced) 1.04f else 1f,
+                                if (reduced) snap()
+                                else
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
                                 label = "subtitle-scale",
                             )
+                        val blurDp =
+                            if (canDepthBlur && !isActive && active >= 0) {
+                                when {
+                                    distance >= 3 -> 1.6.dp
+                                    distance == 2 -> 0.85.dp
+                                    else -> 0.dp
+                                }
+                            } else 0.dp
                         Column(
                             Modifier.fillMaxWidth()
                                 .clip(cueShape)
                                 .drawBehind {
                                     val alpha = highlightAlphaState.value
-                                    if (alpha > 0.001f) drawRect(Rose.copy(alpha = alpha))
+                                    if (alpha > 0.001f) {
+                                        drawRect(ext.accent.copy(alpha = alpha))
+                                        if (alignLeft) {
+                                            val barW = 3.dp.toPx()
+                                            val padV = 8.dp.toPx()
+                                            drawRoundRect(
+                                                color =
+                                                    ext.accent.copy(
+                                                        alpha = (alpha * 5.8f).coerceAtMost(0.95f),
+                                                    ),
+                                                topLeft = Offset(4.dp.toPx(), padV),
+                                                size =
+                                                    Size(
+                                                        barW,
+                                                        (size.height - padV * 2f).coerceAtLeast(
+                                                            barW,
+                                                        ),
+                                                    ),
+                                                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                                            )
+                                        }
+                                    }
                                 }
                                 .combinedClickable(
                                     hapticFeedbackEnabled = LocalTouchFeedback.current,
@@ -336,37 +398,69 @@ internal fun PlayerSubtitles(
                                     onLongClickLabel = "字幕操作",
                                     onLongClick = { onLongPress(cue.toCue()) },
                                 )
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                .padding(
+                                    start = if (alignLeft) 16.dp else 14.dp,
+                                    end = 14.dp,
+                                    top = 8.dp,
+                                    bottom = 8.dp,
+                                )
+                                .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
                                 .graphicsLayer {
                                     val s = focusScaleState.value
+                                    transformOrigin = scaleOrigin
                                     scaleX = s
                                     scaleY = s
                                 },
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                            horizontalAlignment = colAlign,
                         ) {
                             Text(
                                 cue.text,
                                 color = color,
                                 fontSize = subtitleSize.sp,
                                 lineHeight = (subtitleSize + 10).sp,
-                                fontWeight =
-                                    if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = TextAlign.Center,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = textAlign,
                                 modifier = Modifier.fillMaxWidth().testTag("subtitle-$index"),
                             )
                             if (!cue.secondaryText.isNullOrBlank()) {
                                 Text(
                                     cue.secondaryText,
                                     color =
-                                        if (isActive) Lavender.copy(alpha = 0.88f)
-                                        else color.copy(alpha = 0.62f),
+                                        if (isActive) ext.secondaryAccent.copy(alpha = 0.90f)
+                                        else color.copy(alpha = 0.65f),
                                     fontSize = (subtitleSize - 4).coerceAtLeast(13).sp,
                                     lineHeight = (subtitleSize + 3).sp,
-                                    textAlign = TextAlign.Center,
+                                    textAlign = textAlign,
                                     modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
                                 )
                             }
                         }
+                    }
+                }
+            }
+            // Quick floating subtitle tools (search & live tune) at bottom-start.
+            if (
+                effectiveDisplay.isNotEmpty() &&
+                    !previewing &&
+                    (onOpenSearch != null || onOpenTune != null)
+            ) {
+                Row(
+                    Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    onOpenTune?.let { openTune ->
+                        SubtitleQuickPill(
+                            icon = WhispIcons.Outlined.Tune,
+                            label = "微调",
+                            onClick = openTune,
+                        )
+                    }
+                    onOpenSearch?.let { openSearch ->
+                        SubtitleQuickPill(
+                            icon = WhispIcons.Outlined.Search,
+                            label = "搜词",
+                            onClick = openSearch,
+                        )
                     }
                 }
             }
@@ -384,28 +478,70 @@ internal fun PlayerSubtitles(
                 Box(
                     Modifier.heightIn(min = 48.dp)
                         .clip(pillShape)
+                        .semantics { contentDescription = "跟随字幕" }
                         .clickable(onClickLabel = "跟随当前播放字幕") { following = true }
                         .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
-                        Modifier.clip(pillShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.5.dp, Rose.copy(alpha = 0.35f), pillShape)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        Modifier.whispGlassSurface(
+                                shape = pillShape,
+                                borderColor = ext.accent.copy(alpha = 0.40f),
+                            )
+                            .padding(horizontal = 13.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
                             WhispIcons.Outlined.MyLocation,
                             null,
-                            tint = Rose,
+                            tint = ext.accent,
                             modifier = Modifier.size(16.dp),
                         )
-                        Text("回到当前", style = MaterialTheme.typography.labelMedium, color = Cream)
+                        Text(
+                            "回到当前",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.textPrimary,
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleQuickPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val ext = whispColors
+    val haptics = rememberWhispHaptics()
+    Box(
+        Modifier.heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable {
+                haptics.tick()
+                onClick()
+            }
+            .padding(vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.whispGlassSurface(
+                    shape = CircleShape,
+                    tint =
+                        if (ext.isDark)
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                )
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, null, tint = ext.textSecondary, modifier = Modifier.size(15.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
         }
     }
 }

@@ -145,6 +145,7 @@ internal fun AsmrServerSheet(
 
     val isLoggedIn = liveSource?.secret?.isNotBlank() == true
 
+    val ext = whispColors
     WhispSheet(onDismissRequest = { if (!busy) onDismiss() }, dismissible = !busy) { close ->
         Column(
             Modifier.fillMaxWidth()
@@ -157,7 +158,7 @@ internal fun AsmrServerSheet(
             Text(
                 if (liveSource != null) "ASMR.ONE 节点与账号" else "添加 Kikoeru / 镜像站",
                 style = MaterialTheme.typography.headlineSmall,
-                color = Cream,
+                color = ext.textPrimary,
             )
 
             // 1. 节点切换与测速
@@ -165,7 +166,7 @@ internal fun AsmrServerSheet(
                 Text(
                     "服务器节点",
                     style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
+                    color = ext.textSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 if (fastestReachable != null) {
@@ -189,7 +190,7 @@ internal fun AsmrServerSheet(
                         CircularProgressIndicator(
                             Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = Rose,
+                            color = ext.accent,
                         )
                         Spacer(Modifier.width(6.dp))
                         Text("测速中", fontSize = 13.sp)
@@ -227,8 +228,8 @@ internal fun AsmrServerSheet(
                                     when {
                                         probe != null && !probe.reachable ->
                                             MaterialTheme.colorScheme.error
-                                        selected -> Rose
-                                        else -> Cream
+                                        selected -> ext.accent
+                                        else -> ext.textPrimary
                                     },
                             )
                         },
@@ -239,28 +240,32 @@ internal fun AsmrServerSheet(
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
             // 2. 账号登录与会话管理
-            Text("ASMR.ONE 账号", style = MaterialTheme.typography.labelLarge, color = Muted)
+            Text(
+                "ASMR.ONE 账号",
+                style = MaterialTheme.typography.labelLarge,
+                color = ext.textSecondary,
+            )
             if (liveSource != null && isLoggedIn) {
                 WhispCard(radius = 14.dp, padding = PaddingValues(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             WhispIcons.Outlined.AccountCircle,
                             null,
-                            tint = Rose,
+                            tint = ext.accent,
                             modifier = Modifier.size(22.dp),
                         )
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(
                                 liveSource.username.ifBlank { "已配置访问令牌" },
                                 style = MaterialTheme.typography.titleSmall,
-                                color = Cream,
+                                color = ext.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "登录凭证已本机加密，切换官方节点自动保留",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Muted,
+                                color = ext.textSecondary,
                             )
                         }
                     }
@@ -356,14 +361,14 @@ internal fun AsmrServerSheet(
                 Text(
                     "自定义服务器与手动令牌",
                     style = MaterialTheme.typography.labelLarge,
-                    color = Muted,
+                    color = ext.textSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
                     if (showAdvanced) WhispIcons.Outlined.KeyboardArrowUp
                     else WhispIcons.Outlined.KeyboardArrowDown,
                     null,
-                    tint = Muted,
+                    tint = ext.textSecondary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -390,7 +395,9 @@ internal fun AsmrServerSheet(
                 }
             }
 
-            infoMessage?.let { Text(it, color = Rose, style = MaterialTheme.typography.bodySmall) }
+            infoMessage?.let {
+                Text(it, color = ext.accent, style = MaterialTheme.typography.bodySmall)
+            }
             errorMessage?.let {
                 Text(
                     it,

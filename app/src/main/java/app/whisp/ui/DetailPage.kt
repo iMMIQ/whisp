@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -37,7 +38,8 @@ sealed interface WorkDetailTarget {
 }
 
 /**
- * Unified detail screen handling library works, ASMR.ONE previews, and non-blocking DLsite loads.
+ * Unified detail screen handling library works, ASMR.ONE previews, and non-blocking DLsite loads,
+ * with continuous parallax on phones and a sticky two-pane split on expanded tablet displays.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -51,7 +53,6 @@ internal fun WorkDetailScreen(
     openWork: ((String) -> Unit)? = null,
 ) {
     val bg = MaterialTheme.colorScheme.background
-    val reduced = LocalReducedMotion.current
     val haptics = rememberWhispHaptics()
     val isPreview = target is WorkDetailTarget.AsmrPreview
     val isDlsiteOwned = target is WorkDetailTarget.DlsiteOwned
@@ -153,6 +154,7 @@ internal fun WorkDetailScreen(
     var downloadManage by rememberSaveable(detail.work.id) { mutableStateOf(false) }
     var downloadSectionPicker by rememberSaveable(detail.work.id) { mutableStateOf(false) }
     var confirmRemoveOffline by rememberSaveable(detail.work.id) { mutableStateOf(false) }
+    var showCoverLightbox by remember(detail.work.id) { mutableStateOf(false) }
     var selectedAttachmentId by rememberSaveable(detail.work.id) { mutableStateOf<String?>(null) }
     val attachment =
         remember(detail.attachments, selectedAttachmentId) {
@@ -239,13 +241,16 @@ internal fun WorkDetailScreen(
         }
     }
 
-    val playbackPair by
+    val playbackTriple by
         remember(graph) {
-                graph.playback.state.map { it.trackId to it.ended }.distinctUntilChanged()
+                graph.playback.state
+                    .map { Triple(it.trackId, it.ended, it.playing) }
+                    .distinctUntilChanged()
             }
-            .collectAsStateWithLifecycle(initialValue = null to false)
-    val activeTrackId = playbackPair.first
-    val activeEnded = playbackPair.second
+            .collectAsStateWithLifecycle(initialValue = Triple(null, false, false))
+    val activeTrackId = playbackTriple.first
+    val activeEnded = playbackTriple.second
+    val activePlaying = playbackTriple.third
     val remembered by
         remember(detail.work.id) { graph.library.observeProgress(detail.work.id) }
             .collectAsStateWithLifecycle(initialValue = null)
@@ -373,207 +378,381 @@ internal fun WorkDetailScreen(
         }
     }
 
-    val listState = rememberLazyListState()
-    val collapseThresholdPx = with(LocalDensity.current) { 180.dp.roundToPx() }
-    val headerCollapsed by
-        remember(collapseThresholdPx) {
-            derivedStateOf {
-                listState.firstVisibleItemIndex >= 1 ||
-                    listState.firstVisibleItemScrollOffset > collapseThresholdPx
+    val onRefreshTab: (() -> Unit)? =
+        if (tab != WorkDetailTab.TRACKS && detail.work.rj != null) {
+            {
+                val rj = detail.work.rj
+                val part = if (tab == WorkDetailTab.DESCRIPTION) "description" else "statistics"
+                graph.dlsiteLoader.load(detail.work.id, rj, "product", seedDetails, true)
+                graph.dlsiteLoader.load(detail.work.id, rj, part, seedDetails, true)
+            }
+        } else null
+
+    val onDownloadClick: () -> Unit = {
+        val (offline, downloading, downloadPaused) = downloadSummary
+        if (offline || downloading || downloadPaused) {
+            downloadManage = true
+        } else if (sections.size > 1) {
+            downloadSectionPicker = true
+        } else {
+            runMessageAction("已开始离线下载", "下载失败") {
+                graph.offline.downloadWork(detail.work.id)
             }
         }
+    }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            state = listState,
-            modifier =
-                Modifier.widthIn(max = 760.dp)
-                    .fillMaxSize()
-                    .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
-        ) {
-            item(key = "detail-header", contentType = "header") {
-                DetailHeader(
-                    detail = detail,
-                    target = target,
-                    inLibrary = inLibrary,
-                    coverImage = coverImage,
-                    downloadSummary = downloadSummary,
-                    totalDurationMs = totalDurationMs,
-                    official = official,
-                    asmrSourceForReview = asmrSourceForReview,
-                    asmrNumericWorkId = asmrNumericWorkId,
-                    asmrReviewState = asmrReviewState,
-                    siblingWorks = siblingWorks,
-                    sourceList = sourceList,
-                    resume = resume,
-                    finished = finished,
-                    savingPreview = savingPreview,
-                    back = back,
-                    onToggleFavorite = {
-                        scope.launch { graph.library.toggleFavorite(detail.work.id) }
-                    },
-                    onDownloadClick = {
-                        val (offline, downloading, downloadPaused) = downloadSummary
-                        if (offline || downloading || downloadPaused) {
-                            downloadManage = true
-                        } else if (sections.size > 1) {
-                            downloadSectionPicker = true
-                        } else {
-                            runMessageAction("已开始离线下载", "下载失败") {
-                                graph.offline.downloadWork(detail.work.id)
-                            }
-                        }
-                    },
-                    onOpenInfo = { information = true },
-                    onOpenAsmrReview = { showAsmrReviewSheet = true },
-                    onOpenPreviewServerSheet = { showPreviewServerSheet = true },
-                    onOpenWork = openWork,
-                    onLinkSiblingSubtitles = ::linkSiblingSubtitles,
-                    onPlayPrimary = {
-                        graph.playback.playWork(detail, restart = finished)
-                        player()
-                    },
-                    onShufflePlay = {
-                        graph.playback.playWork(detail, shuffle = true)
-                        player()
-                    },
-                    onCommitPreview = { playAfter -> commitPreview(playAfter = playAfter) },
-                    filter = filter,
-                )
+    val onPlayNextTrack: ((TrackEntity) -> Unit)? =
+        if (inLibrary) {
+            { track ->
+                graph.playback.appendToQueue(detail.work, listOf(track), playNext = true)
+                graph.messages.tryEmit("已将「${track.title}」加入下一首播放")
             }
-            stickyHeader(key = "detail-tabs", contentType = "tabs") {
-                val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                val stickyClearance by
-                    animateDpAsState(
-                        targetValue = if (headerCollapsed) statusBarTop + 52.dp else 0.dp,
-                        animationSpec = tween(if (reduced) 0 else 160),
-                        label = "sticky-clearance",
-                    )
+        } else null
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val isTwoPane = maxWidth >= 840.dp
+        if (isTwoPane) {
+            // Expanded tablet two-pane layout: sticky cover & CTA pane on left, tabbed content on
+            // right.
+            Row(
+                Modifier.fillMaxSize()
+                    .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
+            ) {
                 Column(
-                    Modifier.fillMaxWidth().background(bg).padding(top = stickyClearance),
+                    Modifier.weight(0.42f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp + LocalBottomChromePadding.current),
                 ) {
+                    DetailHeader(
+                        detail = detail,
+                        target = target,
+                        inLibrary = inLibrary,
+                        coverImage = coverImage,
+                        downloadSummary = downloadSummary,
+                        totalDurationMs = totalDurationMs,
+                        official = official,
+                        asmrSourceForReview = asmrSourceForReview,
+                        asmrNumericWorkId = asmrNumericWorkId,
+                        asmrReviewState = asmrReviewState,
+                        siblingWorks = siblingWorks,
+                        sourceList = sourceList,
+                        resume = resume,
+                        finished = finished,
+                        savingPreview = savingPreview,
+                        back = back,
+                        onCoverClick =
+                            if (coverImage != null) {
+                                { showCoverLightbox = true }
+                            } else null,
+                        onToggleFavorite = {
+                            scope.launch { graph.library.toggleFavorite(detail.work.id) }
+                        },
+                        onDownloadClick = onDownloadClick,
+                        onOpenInfo = { information = true },
+                        onOpenAsmrReview = { showAsmrReviewSheet = true },
+                        onOpenPreviewServerSheet = { showPreviewServerSheet = true },
+                        onOpenWork = openWork,
+                        onLinkSiblingSubtitles = ::linkSiblingSubtitles,
+                        onPlayPrimary = {
+                            graph.playback.playWork(detail, restart = finished)
+                            player()
+                        },
+                        onShufflePlay = {
+                            graph.playback.playWork(detail, shuffle = true)
+                            player()
+                        },
+                        onCommitPreview = { playAfter -> commitPreview(playAfter = playAfter) },
+                        filter = filter,
+                    )
+                }
+                VerticalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Column(Modifier.weight(0.58f).fillMaxHeight().statusBarsPadding()) {
                     WorkContentTabs(
                         tab = tab,
                         select = {
                             haptics.tick()
                             tab = it
                         },
-                        onRefresh =
-                            if (tab != WorkDetailTab.TRACKS && detail.work.rj != null) {
-                                {
-                                    val rj = detail.work.rj
-                                    val part =
-                                        if (tab == WorkDetailTab.DESCRIPTION) "description"
-                                        else "statistics"
-                                    graph.dlsiteLoader.load(
-                                        detail.work.id,
-                                        rj,
-                                        "product",
-                                        seedDetails,
-                                        true,
-                                    )
-                                    graph.dlsiteLoader.load(
-                                        detail.work.id,
-                                        rj,
-                                        part,
-                                        seedDetails,
-                                        true,
-                                    )
-                                }
-                            } else null,
+                        onRefresh = onRefreshTab,
                     )
                     HorizontalDivider(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
-                }
-            }
-            when (tab) {
-                WorkDetailTab.TRACKS ->
-                    detailTracksSection(
-                        sections = sections,
-                        inLibrary = inLibrary,
-                        activeTrackId = activeTrackId,
-                        onAddSectionToPlaylist = { section ->
-                            playlistAddTarget =
-                                PlaylistAddRequest(
-                                    workId = detail.work.id,
-                                    trackIds = section.tracks.map { it.id },
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                        when (tab) {
+                            WorkDetailTab.TRACKS ->
+                                detailTracksSection(
+                                    sections = sections,
+                                    inLibrary = inLibrary,
+                                    activeTrackId = activeTrackId,
+                                    activePlaying = activePlaying,
+                                    onAddSectionToPlaylist = { section ->
+                                        playlistAddTarget =
+                                            PlaylistAddRequest(
+                                                workId = detail.work.id,
+                                                trackIds = section.tracks.map { it.id },
+                                            )
+                                    },
+                                    onPlaySection = { section ->
+                                        if (inLibrary) {
+                                            graph.playback.playWork(
+                                                detail,
+                                                section.tracks.first().id,
+                                                startPosition = 0,
+                                            )
+                                            player()
+                                        } else {
+                                            commitPreview(
+                                                playAfter = true,
+                                                trackId = section.tracks.first().id,
+                                            )
+                                        }
+                                    },
+                                    onPlayTrack = { track ->
+                                        if (inLibrary) {
+                                            graph.playback.playWork(detail, track.id)
+                                            player()
+                                        } else {
+                                            commitPreview(playAfter = true, trackId = track.id)
+                                        }
+                                    },
+                                    onPlayNextTrack = onPlayNextTrack,
+                                    onTrackMenu = { trackMenuTarget = it },
                                 )
-                        },
-                        onPlaySection = { section ->
-                            if (inLibrary) {
-                                graph.playback.playWork(
-                                    detail,
-                                    section.tracks.first().id,
-                                    startPosition = 0,
+                            else -> {
+                                dlsiteContent(
+                                    tab = tab,
+                                    state = official,
+                                    rj = detail.work.rj,
+                                    onLoad = { part, force ->
+                                        detail.work.rj?.let { rj ->
+                                            graph.dlsiteLoader.load(
+                                                detail.work.id,
+                                                rj,
+                                                part,
+                                                seedDetails,
+                                                force,
+                                            )
+                                        }
+                                    },
+                                    seed = seedDetails,
+                                    filter = filter,
                                 )
-                                player()
-                            } else {
-                                commitPreview(
-                                    playAfter = true,
-                                    trackId = section.tracks.first().id,
-                                )
+                                if (tab == WorkDetailTab.INFO && inLibrary) {
+                                    detailAttachmentsSection(
+                                        scripts = scripts,
+                                        extras = extras,
+                                        onOpenAttachment = { selectedAttachmentId = it.id },
+                                    )
+                                }
                             }
-                        },
-                        onPlayTrack = { track ->
-                            if (inLibrary) {
-                                graph.playback.playWork(detail, track.id)
-                                player()
-                            } else {
-                                commitPreview(playAfter = true, trackId = track.id)
-                            }
-                        },
-                        onTrackMenu = { trackMenuTarget = it },
-                    )
-                else -> {
-                    dlsiteContent(
-                        tab = tab,
-                        state = official,
-                        rj = detail.work.rj,
-                        onLoad = { part, force ->
-                            detail.work.rj?.let { rj ->
-                                graph.dlsiteLoader.load(
-                                    detail.work.id,
-                                    rj,
-                                    part,
-                                    seedDetails,
-                                    force,
-                                )
-                            }
-                        },
-                        seed = seedDetails,
-                        filter = filter,
-                    )
-                    if (tab == WorkDetailTab.INFO && inLibrary) {
-                        detailAttachmentsSection(
-                            scripts = scripts,
-                            extras = extras,
-                            onOpenAttachment = { selectedAttachmentId = it.id },
-                        )
+                        }
+                        item(key = "detail-footer") {
+                            Spacer(Modifier.height(28.dp + LocalBottomChromePadding.current))
+                        }
                     }
                 }
             }
-            item(key = "detail-footer") {
-                Spacer(Modifier.height(28.dp + LocalBottomChromePadding.current))
+        } else {
+            // Single-column continuous parallax layout for phones & compact screens.
+            val listState = rememberLazyListState()
+            val density = LocalDensity.current
+            val collapseRangePx = with(density) { 210.dp.toPx() }
+            val collapseStartPx = with(density) { 80.dp.toPx() }
+            val collapseFraction by
+                remember(collapseRangePx, collapseStartPx) {
+                    derivedStateOf {
+                        if (listState.firstVisibleItemIndex >= 1) 1f
+                        else
+                            ((listState.firstVisibleItemScrollOffset - collapseStartPx) /
+                                    (collapseRangePx - collapseStartPx).coerceAtLeast(1f))
+                                .coerceIn(0f, 1f)
+                    }
+                }
+            val scrollOffsetPxProvider: () -> Float =
+                remember(listState) {
+                    {
+                        if (listState.firstVisibleItemIndex == 0)
+                            listState.firstVisibleItemScrollOffset.toFloat()
+                        else 10_000f
+                    }
+                }
+
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    state = listState,
+                    modifier =
+                        Modifier.widthIn(max = 760.dp)
+                            .fillMaxSize()
+                            .then(if (isPreview) Modifier.testTag("asmr-preview") else Modifier),
+                ) {
+                    item(key = "detail-header", contentType = "header") {
+                        DetailHeader(
+                            detail = detail,
+                            target = target,
+                            inLibrary = inLibrary,
+                            coverImage = coverImage,
+                            downloadSummary = downloadSummary,
+                            totalDurationMs = totalDurationMs,
+                            official = official,
+                            asmrSourceForReview = asmrSourceForReview,
+                            asmrNumericWorkId = asmrNumericWorkId,
+                            asmrReviewState = asmrReviewState,
+                            siblingWorks = siblingWorks,
+                            sourceList = sourceList,
+                            resume = resume,
+                            finished = finished,
+                            savingPreview = savingPreview,
+                            back = back,
+                            scrollOffsetPxProvider = scrollOffsetPxProvider,
+                            onCoverClick =
+                                if (coverImage != null) {
+                                    { showCoverLightbox = true }
+                                } else null,
+                            onToggleFavorite = {
+                                scope.launch { graph.library.toggleFavorite(detail.work.id) }
+                            },
+                            onDownloadClick = onDownloadClick,
+                            onOpenInfo = { information = true },
+                            onOpenAsmrReview = { showAsmrReviewSheet = true },
+                            onOpenPreviewServerSheet = { showPreviewServerSheet = true },
+                            onOpenWork = openWork,
+                            onLinkSiblingSubtitles = ::linkSiblingSubtitles,
+                            onPlayPrimary = {
+                                graph.playback.playWork(detail, restart = finished)
+                                player()
+                            },
+                            onShufflePlay = {
+                                graph.playback.playWork(detail, shuffle = true)
+                                player()
+                            },
+                            onCommitPreview = { playAfter -> commitPreview(playAfter = playAfter) },
+                            filter = filter,
+                        )
+                    }
+                    stickyHeader(key = "detail-tabs", contentType = "tabs") {
+                        val statusBarTop =
+                            WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                        val stickyClearance = (statusBarTop + 52.dp) * collapseFraction
+                        Column(
+                            Modifier.fillMaxWidth().background(bg).padding(top = stickyClearance),
+                        ) {
+                            WorkContentTabs(
+                                tab = tab,
+                                select = {
+                                    haptics.tick()
+                                    tab = it
+                                },
+                                onRefresh = onRefreshTab,
+                            )
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                        }
+                    }
+                    when (tab) {
+                        WorkDetailTab.TRACKS ->
+                            detailTracksSection(
+                                sections = sections,
+                                inLibrary = inLibrary,
+                                activeTrackId = activeTrackId,
+                                activePlaying = activePlaying,
+                                onAddSectionToPlaylist = { section ->
+                                    playlistAddTarget =
+                                        PlaylistAddRequest(
+                                            workId = detail.work.id,
+                                            trackIds = section.tracks.map { it.id },
+                                        )
+                                },
+                                onPlaySection = { section ->
+                                    if (inLibrary) {
+                                        graph.playback.playWork(
+                                            detail,
+                                            section.tracks.first().id,
+                                            startPosition = 0,
+                                        )
+                                        player()
+                                    } else {
+                                        commitPreview(
+                                            playAfter = true,
+                                            trackId = section.tracks.first().id,
+                                        )
+                                    }
+                                },
+                                onPlayTrack = { track ->
+                                    if (inLibrary) {
+                                        graph.playback.playWork(detail, track.id)
+                                        player()
+                                    } else {
+                                        commitPreview(playAfter = true, trackId = track.id)
+                                    }
+                                },
+                                onPlayNextTrack = onPlayNextTrack,
+                                onTrackMenu = { trackMenuTarget = it },
+                            )
+                        else -> {
+                            dlsiteContent(
+                                tab = tab,
+                                state = official,
+                                rj = detail.work.rj,
+                                onLoad = { part, force ->
+                                    detail.work.rj?.let { rj ->
+                                        graph.dlsiteLoader.load(
+                                            detail.work.id,
+                                            rj,
+                                            part,
+                                            seedDetails,
+                                            force,
+                                        )
+                                    }
+                                },
+                                seed = seedDetails,
+                                filter = filter,
+                            )
+                            if (tab == WorkDetailTab.INFO && inLibrary) {
+                                detailAttachmentsSection(
+                                    scripts = scripts,
+                                    extras = extras,
+                                    onOpenAttachment = { selectedAttachmentId = it.id },
+                                )
+                            }
+                        }
+                    }
+                    item(key = "detail-footer") {
+                        Spacer(Modifier.height(28.dp + LocalBottomChromePadding.current))
+                    }
+                }
+                // Continuously morphing glass top bar driven by scroll parallax fraction.
+                DetailPinnedTopBar(
+                    collapseFraction = collapseFraction,
+                    title = detail.work.title,
+                    isPreview = isPreview,
+                    back = back,
+                    onPlay = {
+                        if (inLibrary) {
+                            graph.playback.playWork(detail, restart = finished)
+                            player()
+                        } else {
+                            commitPreview(playAfter = true)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
             }
         }
-        // Pinned top bar appears cleanly once scrolled past cover, keeping navigation & play
-        // reachable.
-        DetailPinnedTopBar(
-            visible = headerCollapsed,
-            title = detail.work.title,
-            isPreview = isPreview,
-            back = back,
-            onPlay = {
-                if (inLibrary) {
-                    graph.playback.playWork(detail, restart = finished)
-                    player()
-                } else {
-                    commitPreview(playAfter = true)
-                }
-            },
-            modifier = Modifier.align(Alignment.TopCenter),
+    }
+
+    if (showCoverLightbox && coverImage != null) {
+        WhispImageLightbox(
+            image = coverImage,
+            title = shortTitle(detail.work.title).ifBlank { detail.work.title },
+            onDismiss = { showCoverLightbox = false },
         )
     }
 
