@@ -30,6 +30,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.whisp.data.WhispImage
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -49,6 +50,8 @@ internal fun WhispImageLightbox(
     var liveDismissY by remember { mutableFloatStateOf(0f) }
     var animatingZoom by remember { mutableStateOf(false) }
     var settlingDismiss by remember { mutableStateOf(false) }
+    var zoomJob by remember { mutableStateOf<Job?>(null) }
+    var dismissJob by remember { mutableStateOf<Job?>(null) }
     val scaleAnim = remember { Animatable(1f) }
     val offsetXAnim = remember { Animatable(0f) }
     val offsetYAnim = remember { Animatable(0f) }
@@ -99,7 +102,9 @@ internal fun WhispImageLightbox(
                     detectTapGestures(
                         onTap = { showChrome = !showChrome },
                         onDoubleTap = { tap ->
-                            scope.launch {
+                            zoomJob?.cancel()
+                            var launched: Job? = null
+                            launched = scope.launch {
                                 val startScale = currentScale()
                                 val startX = currentOffsetX()
                                 val startY = currentOffsetY()
@@ -136,11 +141,15 @@ internal fun WhispImageLightbox(
                                 j1.join()
                                 j2.join()
                                 j3.join()
-                                liveScale = scaleAnim.value
-                                liveOffsetX = offsetXAnim.value
-                                liveOffsetY = offsetYAnim.value
-                                animatingZoom = false
+                                if (zoomJob === launched) {
+                                    liveScale = scaleAnim.value
+                                    liveOffsetX = offsetXAnim.value
+                                    liveOffsetY = offsetYAnim.value
+                                    animatingZoom = false
+                                    zoomJob = null
+                                }
                             }
+                            zoomJob = launched
                         },
                     )
                 }
@@ -149,12 +158,16 @@ internal fun WhispImageLightbox(
                     val slopPx = viewConfiguration.touchSlop
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
+                        zoomJob?.cancel()
+                        zoomJob = null
                         if (animatingZoom) {
                             liveScale = scaleAnim.value
                             liveOffsetX = offsetXAnim.value
                             liveOffsetY = offsetYAnim.value
                             animatingZoom = false
                         }
+                        dismissJob?.cancel()
+                        dismissJob = null
                         if (settlingDismiss) {
                             liveDismissY = dismissYAnim.value
                             settlingDismiss = false
@@ -216,8 +229,10 @@ internal fun WhispImageLightbox(
                                 onDismiss()
                             } else {
                                 val start = liveDismissY
+                                dismissJob?.cancel()
                                 settlingDismiss = true
-                                scope.launch {
+                                var launched: Job? = null
+                                launched = scope.launch {
                                     dismissYAnim.snapTo(start)
                                     liveDismissY = 0f
                                     dismissYAnim.animateTo(
@@ -229,8 +244,12 @@ internal fun WhispImageLightbox(
                                                 stiffness = Spring.StiffnessMedium,
                                             ),
                                     )
-                                    settlingDismiss = false
+                                    if (dismissJob === launched) {
+                                        settlingDismiss = false
+                                        dismissJob = null
+                                    }
                                 }
+                                dismissJob = launched
                             }
                         }
                     }

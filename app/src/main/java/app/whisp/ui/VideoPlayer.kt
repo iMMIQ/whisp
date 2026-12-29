@@ -551,287 +551,325 @@ internal fun FullScreenVideo(
             hudState = hudState,
             modifier = Modifier.align(Alignment.Center),
         )
-        WhispFadeVisibility(
-            visible = locked && showUnlockHint,
-            modifier = Modifier.align(Alignment.CenterStart).displayCutoutPadding().padding(20.dp),
-            enterMs = 140,
-            exitMs = 140,
-        ) {
-            val pillShape = RoundedCornerShape(999.dp)
-            Row(
-                Modifier.heightIn(min = 48.dp)
-                    .clip(pillShape)
-                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
-                    .border(0.5.dp, Rose.copy(alpha = 0.45f), pillShape)
-                    .clickable(role = Role.Button, onClickLabel = "解锁画面") {
-                        locked = false
-                        showUnlockHint = false
-                        controls = true
-                        interaction++
-                        haptics.confirm()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(WhispIcons.Outlined.Lock, null, tint = Rose, modifier = Modifier.size(18.dp))
-                Text("点击解锁", style = MaterialTheme.typography.labelLarge, color = Cream)
-            }
-        }
-        WhispFadeVisibility(
-            visible = !locked && (controls || !state.playing),
-            modifier = Modifier.align(Alignment.TopCenter),
-            enterMs = 140,
-            exitMs = 140,
-        ) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.background.copy(alpha = .78f),
-                                Color.Transparent,
-                            ),
-                        ),
+        val baseExt = whispColors
+        val fullscreenColors =
+            remember(baseExt) {
+                if (baseExt.isDark) baseExt
+                else
+                    baseExt.copy(
+                        textPrimary = Cream,
+                        textSecondary = Muted,
+                        accent = Rose,
+                        onAccent = Ink,
+                        accentContainer = RoseContainer,
+                        secondaryAccent = Lavender,
+                        glassFill = ScrimDark.copy(alpha = 0.78f),
+                        glassBorder = Cream.copy(alpha = 0.14f),
+                        glassHighlight = Cream.copy(alpha = 0.08f),
+                        isDark = true,
                     )
-                    .displayCutoutPadding()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconAction(WhispIcons.Outlined.FullscreenExit, "退出全屏", action = exit)
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Cream,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (onOpenSubtitles != null) {
-                    IconAction(
-                        WhispIcons.Outlined.Subtitles,
-                        "字幕调节",
-                        haptic = HapticKind.Tick,
-                    ) {
-                        onOpenSubtitles()
-                        interaction++
-                    }
-                }
-                if (onOpenTimer != null) {
-                    IconAction(
-                        WhispIcons.Outlined.Bedtime,
-                        "助眠定时",
-                        tint =
-                            if (state.timerEnd > 0L || state.timerStopAfterTrack) Rose else Cream,
-                        haptic = HapticKind.Tick,
-                    ) {
-                        onOpenTimer()
-                        interaction++
-                    }
-                }
-                if (!isLargeScreen) {
-                    IconAction(
-                        WhispIcons.Outlined.ScreenRotation,
-                        if (wantLandscape) "切换竖屏" else "切换横屏",
-                        haptic = HapticKind.Tick,
-                    ) {
-                        manualPortraitOverride = wantLandscape
-                        interaction++
-                    }
-                }
-                IconAction(
-                    if (fillScreen) WhispIcons.Outlined.FitScreen
-                    else WhispIcons.Outlined.AspectRatio,
-                    if (fillScreen) "适应画面" else "填满屏幕",
-                    tint = if (fillScreen) Rose else Cream,
-                    haptic = HapticKind.Tick,
-                ) {
-                    fillScreen = !fillScreen
-                    flashHud(if (fillScreen) "画面：填满屏幕" else "画面：原始比例")
-                    interaction++
-                }
-                IconAction(
-                    WhispIcons.Outlined.LockOpen,
-                    "锁定防误触",
-                    haptic = HapticKind.Confirm,
-                ) {
-                    locked = true
-                    controls = false
-                    showUnlockHint = true
-                }
-                IconAction(WhispIcons.Outlined.Headphones, "只听声音", haptic = HapticKind.Tick) {
-                    playback.setAudioOnly(true)
-                    exit()
-                }
             }
-        }
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            FullscreenCaptionOverlay(
-                scrubPreviewState = scrubPreviewState,
-                previewCaptionProvider = latestPreviewCaption,
-                caption = caption,
-                secondaryCaption = secondaryCaption,
-                subtitleSize = subtitleSize,
-            )
-            WhispFadeVisibility(
-                visible = !locked && (controls || !state.playing),
-                enterMs = 140,
-                exitMs = 140,
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Transparent,
-                                    MaterialTheme.colorScheme.background.copy(alpha = .82f),
-                                ),
-                            ),
-                        )
-                        .displayCutoutPadding()
-                        .navigationBarsPadding()
-                        .padding(top = 6.dp, bottom = 10.dp),
+        CompositionLocalProvider(LocalWhispColors provides fullscreenColors) {
+            Box(Modifier.fillMaxSize()) {
+                WhispFadeVisibility(
+                    visible = locked && showUnlockHint,
+                    modifier =
+                        Modifier.align(Alignment.CenterStart).displayCutoutPadding().padding(20.dp),
+                    enterMs = 140,
+                    exitMs = 140,
                 ) {
-                    timeline(
-                        { preview -> scrubPreviewState.value = preview },
-                        { isScrubbing ->
-                            scrubbing = isScrubbing
-                            interaction++
-                        },
-                    )
+                    val pillShape = RoundedCornerShape(999.dp)
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        Modifier.heightIn(min = 48.dp)
+                            .clip(pillShape)
+                            .background(ScrimDark.copy(alpha = 0.78f))
+                            .border(0.5.dp, Rose.copy(alpha = 0.45f), pillShape)
+                            .clickable(role = Role.Button, onClickLabel = "解锁画面") {
+                                locked = false
+                                showUnlockHint = false
+                                controls = true
+                                interaction++
+                                haptics.confirm()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            WhispIcons.Outlined.Lock,
+                            null,
+                            tint = Rose,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text("点击解锁", style = MaterialTheme.typography.labelLarge, color = Cream)
+                    }
+                }
+                WhispFadeVisibility(
+                    visible = !locked && (controls || !state.playing),
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    enterMs = 140,
+                    exitMs = 140,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        ScrimDark.copy(alpha = .78f),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            )
+                            .displayCutoutPadding()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val quickSpeeds = remember { listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f) }
-                        val speedShape = RoundedCornerShape(999.dp)
-                        val speedLabel = formatSpeedLabel(state.speed)
-                        Box(
-                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(speedShape)
-                                .background(
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
-                                )
-                                .border(
-                                    0.5.dp,
-                                    if (abs(state.speed - 1f) > 0.01f) Rose.copy(alpha = 0.5f)
-                                    else Cream.copy(alpha = 0.25f),
-                                    speedShape,
-                                )
-                                .semantics {
-                                    contentDescription = "播放速度 $speedLabel"
-                                }
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = "切换播放速度",
-                                ) {
-                                    val idx = quickSpeeds.indexOfFirst {
-                                        abs(it - state.speed) < 0.05f
-                                    }
-                                    val next = quickSpeeds[(idx + 1) % quickSpeeds.size]
-                                    haptics.tick()
-                                    playback.setPlaybackSpeed(next)
-                                    flashHud("倍速 ${formatSpeedLabel(next)}")
-                                    interaction++
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                speedLabel,
-                                style = MaterialTheme.typography.labelMedium.tnum,
-                                color = if (abs(state.speed - 1f) > 0.01f) Rose else Cream,
-                            )
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        IconAction(WhispIcons.Outlined.FullscreenExit, "退出全屏", action = exit)
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Cream,
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (onOpenSubtitles != null) {
                             IconAction(
-                                WhispIcons.Outlined.SkipPrevious,
-                                stringResource(app.whisp.R.string.action_previous_track),
-                                enabled = active && (state.hasPrevious || state.trackId != null),
+                                WhispIcons.Outlined.Subtitles,
+                                "字幕调节",
                                 haptic = HapticKind.Tick,
                             ) {
-                                playback.previous()
+                                onOpenSubtitles()
                                 interaction++
                             }
-                            SkipActionButton(
-                                skipSeconds,
-                                forward = false,
-                                enabled = active,
-                                size = 48.dp,
-                                contentDescription =
-                                    stringResource(
-                                        app.whisp.R.string.action_rewind_seconds,
-                                        skipSeconds,
-                                    ),
+                        }
+                        if (onOpenTimer != null) {
+                            IconAction(
+                                WhispIcons.Outlined.Bedtime,
+                                "助眠定时",
+                                tint =
+                                    if (state.timerEnd > 0L || state.timerStopAfterTrack) Rose
+                                    else Cream,
+                                haptic = HapticKind.Tick,
                             ) {
-                                playback.skip(-skipSeconds * 1000L)
+                                onOpenTimer()
                                 interaction++
                             }
-                            FilledIconButton(
-                                onClick = {
-                                    haptics.confirm()
-                                    playback.togglePlay()
+                        }
+                        if (!isLargeScreen) {
+                            IconAction(
+                                WhispIcons.Outlined.ScreenRotation,
+                                if (wantLandscape) "切换竖屏" else "切换横屏",
+                                haptic = HapticKind.Tick,
+                            ) {
+                                manualPortraitOverride = wantLandscape
+                                interaction++
+                            }
+                        }
+                        IconAction(
+                            if (fillScreen) WhispIcons.Outlined.FitScreen
+                            else WhispIcons.Outlined.AspectRatio,
+                            if (fillScreen) "适应画面" else "填满屏幕",
+                            tint = if (fillScreen) Rose else Cream,
+                            haptic = HapticKind.Tick,
+                        ) {
+                            fillScreen = !fillScreen
+                            flashHud(if (fillScreen) "画面：填满屏幕" else "画面：原始比例")
+                            interaction++
+                        }
+                        IconAction(
+                            WhispIcons.Outlined.LockOpen,
+                            "锁定防误触",
+                            haptic = HapticKind.Confirm,
+                        ) {
+                            locked = true
+                            controls = false
+                            showUnlockHint = true
+                        }
+                        IconAction(
+                            WhispIcons.Outlined.Headphones,
+                            "只听声音",
+                            haptic = HapticKind.Tick,
+                        ) {
+                            playback.setAudioOnly(true)
+                            exit()
+                        }
+                    }
+                }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    FullscreenCaptionOverlay(
+                        scrubPreviewState = scrubPreviewState,
+                        previewCaptionProvider = latestPreviewCaption,
+                        caption = caption,
+                        secondaryCaption = secondaryCaption,
+                        subtitleSize = subtitleSize,
+                    )
+                    WhispFadeVisibility(
+                        visible = !locked && (controls || !state.playing),
+                        enterMs = 140,
+                        exitMs = 140,
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            ScrimDark.copy(alpha = .82f),
+                                        ),
+                                    ),
+                                )
+                                .displayCutoutPadding()
+                                .navigationBarsPadding()
+                                .padding(top = 6.dp, bottom = 10.dp),
+                        ) {
+                            timeline(
+                                { preview -> scrubPreviewState.value = preview },
+                                { isScrubbing ->
+                                    scrubbing = isScrubbing
                                     interaction++
                                 },
-                                enabled = active,
-                                modifier = Modifier.size(48.dp),
-                                shape = CircleShape,
-                                colors =
-                                    IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = Rose,
-                                        contentColor = Ink,
-                                    ),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    if (state.playWhenReady) WhispIcons.Filled.Pause
-                                    else WhispIcons.Filled.PlayArrow,
-                                    if (state.playWhenReady) "暂停" else "播放",
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                            SkipActionButton(
-                                skipSeconds,
-                                forward = true,
-                                enabled = active,
-                                size = 48.dp,
-                                contentDescription =
-                                    stringResource(
-                                        app.whisp.R.string.action_forward_seconds,
+                                val quickSpeeds = remember {
+                                    listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+                                }
+                                val speedShape = RoundedCornerShape(999.dp)
+                                val speedLabel = formatSpeedLabel(state.speed)
+                                Box(
+                                    Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(speedShape)
+                                        .background(
+                                            ScrimDark.copy(alpha = 0.55f),
+                                        )
+                                        .border(
+                                            0.5.dp,
+                                            if (abs(state.speed - 1f) > 0.01f)
+                                                Rose.copy(alpha = 0.5f)
+                                            else Cream.copy(alpha = 0.25f),
+                                            speedShape,
+                                        )
+                                        .semantics {
+                                            contentDescription = "播放速度 $speedLabel"
+                                        }
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClickLabel = "切换播放速度",
+                                        ) {
+                                            val idx = quickSpeeds.indexOfFirst {
+                                                abs(it - state.speed) < 0.05f
+                                            }
+                                            val next = quickSpeeds[(idx + 1) % quickSpeeds.size]
+                                            haptics.tick()
+                                            playback.setPlaybackSpeed(next)
+                                            flashHud("倍速 ${formatSpeedLabel(next)}")
+                                            interaction++
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        speedLabel,
+                                        style = MaterialTheme.typography.labelMedium.tnum,
+                                        color = if (abs(state.speed - 1f) > 0.01f) Rose else Cream,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconAction(
+                                        WhispIcons.Outlined.SkipPrevious,
+                                        stringResource(app.whisp.R.string.action_previous_track),
+                                        enabled =
+                                            active && (state.hasPrevious || state.trackId != null),
+                                        haptic = HapticKind.Tick,
+                                    ) {
+                                        playback.previous()
+                                        interaction++
+                                    }
+                                    SkipActionButton(
                                         skipSeconds,
-                                    ),
-                            ) {
-                                playback.skip(skipSeconds * 1000L)
-                                interaction++
+                                        forward = false,
+                                        enabled = active,
+                                        size = 48.dp,
+                                        contentDescription =
+                                            stringResource(
+                                                app.whisp.R.string.action_rewind_seconds,
+                                                skipSeconds,
+                                            ),
+                                    ) {
+                                        playback.skip(-skipSeconds * 1000L)
+                                        interaction++
+                                    }
+                                    FilledIconButton(
+                                        onClick = {
+                                            haptics.confirm()
+                                            playback.togglePlay()
+                                            interaction++
+                                        },
+                                        enabled = active,
+                                        modifier = Modifier.size(48.dp),
+                                        shape = CircleShape,
+                                        colors =
+                                            IconButtonDefaults.filledIconButtonColors(
+                                                containerColor = Rose,
+                                                contentColor = Ink,
+                                            ),
+                                    ) {
+                                        Icon(
+                                            if (state.playWhenReady) WhispIcons.Filled.Pause
+                                            else WhispIcons.Filled.PlayArrow,
+                                            if (state.playWhenReady) "暂停" else "播放",
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                    SkipActionButton(
+                                        skipSeconds,
+                                        forward = true,
+                                        enabled = active,
+                                        size = 48.dp,
+                                        contentDescription =
+                                            stringResource(
+                                                app.whisp.R.string.action_forward_seconds,
+                                                skipSeconds,
+                                            ),
+                                    ) {
+                                        playback.skip(skipSeconds * 1000L)
+                                        interaction++
+                                    }
+                                    IconAction(
+                                        WhispIcons.Outlined.SkipNext,
+                                        stringResource(app.whisp.R.string.action_next_track),
+                                        enabled = active && state.hasNext,
+                                        haptic = HapticKind.Tick,
+                                    ) {
+                                        playback.next()
+                                        interaction++
+                                    }
+                                }
+                                if (hasQueue && onOpenQueue != null) {
+                                    IconAction(
+                                        WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                                        stringResource(app.whisp.R.string.action_queue),
+                                        Cream,
+                                        haptic = HapticKind.Tick,
+                                    ) {
+                                        onOpenQueue()
+                                        interaction++
+                                    }
+                                } else {
+                                    Spacer(Modifier.size(44.dp))
+                                }
                             }
-                            IconAction(
-                                WhispIcons.Outlined.SkipNext,
-                                stringResource(app.whisp.R.string.action_next_track),
-                                enabled = active && state.hasNext,
-                                haptic = HapticKind.Tick,
-                            ) {
-                                playback.next()
-                                interaction++
-                            }
-                        }
-                        if (hasQueue && onOpenQueue != null) {
-                            IconAction(
-                                WhispIcons.AutoMirrored.Outlined.QueueMusic,
-                                stringResource(app.whisp.R.string.action_queue),
-                                Cream,
-                                haptic = HapticKind.Tick,
-                            ) {
-                                onOpenQueue()
-                                interaction++
-                            }
-                        } else {
-                            Spacer(Modifier.size(44.dp))
                         }
                     }
                 }

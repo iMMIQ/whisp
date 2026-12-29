@@ -62,7 +62,12 @@ android {
     }
     lint {
         disable +=
-            setOf("NewerVersionAvailable", "AndroidGradlePluginVersion", "ChromeOsAbiSupport")
+            setOf(
+                "GradleDependency",
+                "NewerVersionAvailable",
+                "AndroidGradlePluginVersion",
+                "ChromeOsAbiSupport",
+            )
         warningsAsErrors = true
     }
     compileOptions {

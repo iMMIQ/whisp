@@ -644,7 +644,7 @@ internal fun PlayerCover(
                 Text(
                     shortTitle(detail.work.title).ifBlank { detail.work.title },
                     style = MaterialTheme.typography.headlineSmall,
-                    color = Cream,
+                    color = whispColors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier =

@@ -236,6 +236,14 @@ internal fun AsmrOnePage(
                 focus.clearFocus()
                 showServerSheet = true
             }
+            IconAction(
+                WhispIcons.Outlined.Refresh,
+                "刷新在线作品",
+                ext.textSecondary,
+                haptic = HapticKind.Tick,
+            ) {
+                if (!requiresAuthForActiveTab) catalog.refresh(clearItems = false)
+            }
         }
         WhispSearchBar(
             value = text,

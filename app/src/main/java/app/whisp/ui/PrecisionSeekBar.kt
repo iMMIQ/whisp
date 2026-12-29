@@ -169,6 +169,7 @@ internal fun PrecisionSeekBar(
             tween(if (reduced) 0 else 180),
             label = "seek-fine-ticks",
         )
+    var lastFineRange by remember(duration) { mutableStateOf<LongRange?>(null) }
 
     // Material 3 Expressive squiggly active track while actively playing (0 frames when paused).
     val squiggleActive = playing && !isDragging && !fine && !reduced && enabled && duration > 0L
@@ -408,6 +409,7 @@ internal fun PrecisionSeekBar(
                                 val effectiveNext = magneticTarget ?: rawNext
                                 preview = effectiveNext
                                 fine = session.fine
+                                if (fine) lastFineRange = session.rangeStart..session.rangeEnd
                                 if (fine != wasFine) {
                                     haptics.tick()
                                     updateBounds?.invoke(
@@ -445,23 +447,37 @@ internal fun PrecisionSeekBar(
                 StrokeCap.Round,
             )
 
-            // Fine-mode 5-second scale ticks with smooth alpha fade
+            // Fine-mode 5-second scale ticks with smooth alpha fade. Use the captured fine window
+            // during the 180ms fade-out so releasing on multi-hour tracks never iterates full
+            // duration with thousands of drawLine calls.
             val fineAlpha = fineTicksAlphaState.value
-            if (fineAlpha > 0.01f && end > start) {
-                val firstTick = ((start / 5_000L) + 1) * 5_000L
-                var tick = firstTick
-                while (tick < end) {
-                    val tx = x(tick)
-                    val major = tick % 15_000L == 0L
-                    val halfH = (if (major) 6.5.dp else 3.5.dp).toPx() * (0.6f + 0.4f * fineAlpha)
-                    drawLine(
-                        ext.textSecondary.copy(alpha = (if (major) 0.50f else 0.28f) * fineAlpha),
-                        Offset(tx, y - halfH),
-                        Offset(tx, y + halfH),
-                        1.1.dp.toPx(),
-                        StrokeCap.Round,
-                    )
-                    tick += 5_000L
+            val tickRange = if (fine) drag?.let { it.rangeStart..it.rangeEnd } else lastFineRange
+            if (fineAlpha > 0.01f && tickRange != null) {
+                val tickStart = tickRange.first
+                val tickEnd = tickRange.last
+                val tickSpan = tickEnd - tickStart
+                if (tickSpan in 1L..180_000L) {
+                    val firstTick = ((tickStart / 5_000L) + 1) * 5_000L
+                    var tick = firstTick
+                    while (tick < tickEnd) {
+                        val tx =
+                            pad +
+                                ((tick - tickStart).toFloat() / tickSpan).coerceIn(0f, 1f) *
+                                    usableWidth
+                        val major = tick % 15_000L == 0L
+                        val halfH =
+                            (if (major) 6.5.dp else 3.5.dp).toPx() * (0.6f + 0.4f * fineAlpha)
+                        drawLine(
+                            ext.textSecondary.copy(
+                                alpha = (if (major) 0.50f else 0.28f) * fineAlpha,
+                            ),
+                            Offset(tx, y - halfH),
+                            Offset(tx, y + halfH),
+                            1.1.dp.toPx(),
+                            StrokeCap.Round,
+                        )
+                        tick += 5_000L
+                    }
                 }
             }
 

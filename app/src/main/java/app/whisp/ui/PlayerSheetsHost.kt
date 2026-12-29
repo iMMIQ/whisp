@@ -192,6 +192,7 @@ internal fun PlayerSheetsHost(
                 onUpdateSettings { it.copy(shakeExtendTimer = enabled) }
             },
             onToggleBedsideDim = { enabled ->
+                playback.clearSleepAutoStopped()
                 onUpdateSettings { it.copy(bedsideDimMode = enabled) }
             },
             onJumpToStartAnchor = playback::jumpToTimerStartAnchor,
@@ -324,6 +325,7 @@ internal fun PlayerSheetsHost(
             hasWorkSubtitles = hasWorkSubtitles,
             onSpeedChange = playback::setPlaybackSpeed,
             onToggleBedsideDim = {
+                playback.clearSleepAutoStopped()
                 onUpdateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
             },
             onToggleNightDynamics = {

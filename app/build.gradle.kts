@@ -125,6 +125,7 @@ android {
     lint {
         disable +=
             setOf(
+                "GradleDependency",
                 "NewerVersionAvailable",
                 "AndroidGradlePluginVersion",
                 "OldTargetApi",

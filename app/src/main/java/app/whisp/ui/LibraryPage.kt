@@ -274,6 +274,21 @@ internal fun LibraryPage(
     val showWorkListControls =
         tab != LibraryTab.PLAYLISTS && (tab != LibraryTab.SERIES || series != null)
     val bottomChrome = LocalBottomChromePadding.current
+    val chromeScroll = LocalChromeScrollState.current
+    LaunchedEffect(
+        chromeScroll,
+        tab,
+        series,
+        searching,
+        debouncedQuery,
+        hasAdvancedFilter,
+        selectionMode,
+        pagedWorks.itemCount == 0,
+        filteredSeries.isEmpty(),
+        playlists.isEmpty(),
+    ) {
+        chromeScroll?.show()
+    }
 
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {

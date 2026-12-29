@@ -147,7 +147,7 @@ python3 tools/check-public-content.py # 单独执行公开仓库敏感信息扫�
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [架构与设计](docs/ARCHITECTURE.md) | 模块分层、`AppGraph` 依赖图、Room v4 数据模型、音频/播放引擎与来源协议实现细节 |
+| [架构与设计](docs/ARCHITECTURE.md) | 模块分层、`AppGraph` 依赖图、Room v6 数据模型、音频/播放引擎与来源协议实现细节 |
 | [工程质量与构建](docs/QUALITY.md) | 代码格式规范、`qualityCheck` 门禁、缓存与构建加速、公开内容检查及 CI 配置 |
 | [测试指南](docs/TESTING.md) | 单元测试、主机 JNI ASan/UBSan 测试、合成样本生成、隔离设备测试（`smoke`）与真实 NAS 合同测试 |
 | [原生依赖（libnfs / libsmb2 / NEON DSP）](docs/NATIVE.md) | `libnfs 8.0.0`、`libsmb2 7.0.0` 固定源码与校验、JNI 桥接架构、离线重建步骤与 LGPL/BSD 许可说明 |
@@ -160,7 +160,7 @@ python3 tools/check-public-content.py # 单独执行公开仓库敏感信息扫�
 - **本地数据归属**：应用数据、播放进度、书签与下载副本仅保存在当前设备（已禁用系统云备份 `allowBackup="false"`）。
 - **凭据加密**：SMB、WebDAV 密码与 DLsite 会话 Cookie 经 Android Keystore（AES-GCM）加密保存，不写入音轨或媒体 URI。
 - **只读与最小权限**：SMB 与 NFS 客户端仅执行只读挂载与只读文件读取；远程 WebDAV 强制 HTTPS 并拦截 DTD/XXE 与跨源重定向；导出的媒体服务通过 `MediaLibrarySession.onConnect` 校验控制器身份。
-- **播放进度可靠性**：播放进度默认定期每 15 秒保存，在暂停、切曲、手动跳转与睡眠定时结束时立即提交（异常强杀进程最多可能丢失最近约 15 秒进度）。
+- **播放进度可靠性**：播放进度在前台每 15 秒保存（后台放宽至 45 秒以降低唤醒与写入），并在暂停、切曲、手动跳转、进入硬件卸载休眠与睡眠定时结束时立即提交。
 
 ---
 

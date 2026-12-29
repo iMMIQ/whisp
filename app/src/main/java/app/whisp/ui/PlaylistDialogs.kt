@@ -53,27 +53,35 @@ internal fun AddToPlaylistSheet(
     var newName by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
 
+    suspend fun performAddTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
+        if (request.trackIds.size == 1 && (request.startMs != null || request.label != null)) {
+            graph.library.addToPlaylist(
+                playlistId = playlistId,
+                workId = request.workId,
+                trackId = request.trackIds.first(),
+                startMs = request.startMs,
+                endMs = request.endMs,
+                label = request.label,
+            )
+        } else {
+            graph.library.addTracksToPlaylist(playlistId, request.workId, request.trackIds)
+        }
+        haptics.confirm()
+        graph.messages.tryEmit("已加入「$playlistName」")
+        dismiss()
+    }
+
     fun addTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
-        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: "加入歌单失败") }) {
-            if (request.trackIds.size == 1 && (request.startMs != null || request.label != null)) {
-                graph.library.addToPlaylist(
-                    playlistId = playlistId,
-                    workId = request.workId,
-                    trackId = request.trackIds.first(),
-                    startMs = request.startMs,
-                    endMs = request.endMs,
-                    label = request.label,
-                )
-            } else {
-                graph.library.addTracksToPlaylist(playlistId, request.workId, request.trackIds)
-            }
-            haptics.confirm()
-            graph.messages.tryEmit("已加入「$playlistName」")
-            dismiss()
+        scope.launchGuarded(
+            onBusy = { creating = it },
+            onError = { graph.messages.tryEmit(it.message ?: "加入歌单失败") },
+        ) {
+            performAddTo(playlistId, playlistName, dismiss)
         }
     }
 
-    WhispSheet(onDismissRequest = onDismiss) { dismiss ->
+    WhispSheet(onDismissRequest = { if (!creating) onDismiss() }, dismissible = !creating) { dismiss
+        ->
         Column(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 24.dp)
@@ -103,7 +111,7 @@ internal fun AddToPlaylistSheet(
                         ) {
                             val id = graph.library.createPlaylist(title)
                             newName = ""
-                            addTo(id, title, dismiss)
+                            performAddTo(id, title, dismiss)
                         }
                     },
                     modifier = Modifier.heightIn(min = 52.dp),
@@ -125,7 +133,7 @@ internal fun AddToPlaylistSheet(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable { addTo(pl.id, pl.name, dismiss) }
+                                .clickable(enabled = !creating) { addTo(pl.id, pl.name, dismiss) }
                                 .padding(horizontal = 6.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -172,28 +180,31 @@ internal fun BatchAddWorksToPlaylistSheet(
     var newName by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
+    suspend fun performAddAllTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
+        val tracksByWork =
+            withContext(Dispatchers.IO) {
+                chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }.groupBy { it.workId }
+            }
+        var totalTracks = 0
+        workIds.forEach { workId ->
+            val trackIds = tracksByWork[workId].orEmpty().map { it.id }
+            if (trackIds.isNotEmpty()) {
+                graph.library.addTracksToPlaylist(playlistId, workId, trackIds)
+                totalTracks += trackIds.size
+            }
+        }
+        haptics.confirm()
+        graph.messages.tryEmit("已将 $totalTracks 首曲目加入「$playlistName」")
+        dismiss()
+        onDone()
+    }
+
     fun addAllTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
         scope.launchGuarded(
             onBusy = { busy = it },
             onError = { graph.messages.tryEmit(it.message ?: "批量加入歌单失败") },
         ) {
-            val tracksByWork =
-                withContext(Dispatchers.IO) {
-                    chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }
-                        .groupBy { it.workId }
-                }
-            var totalTracks = 0
-            workIds.forEach { workId ->
-                val trackIds = tracksByWork[workId].orEmpty().map { it.id }
-                if (trackIds.isNotEmpty()) {
-                    graph.library.addTracksToPlaylist(playlistId, workId, trackIds)
-                    totalTracks += trackIds.size
-                }
-            }
-            haptics.confirm()
-            graph.messages.tryEmit("已将 $totalTracks 首曲目加入「$playlistName」")
-            dismiss()
-            onDone()
+            performAddAllTo(playlistId, playlistName, dismiss)
         }
     }
 
@@ -232,7 +243,7 @@ internal fun BatchAddWorksToPlaylistSheet(
                         ) {
                             val id = graph.library.createPlaylist(title)
                             newName = ""
-                            addAllTo(id, title, dismiss)
+                            performAddAllTo(id, title, dismiss)
                         }
                     },
                     modifier = Modifier.heightIn(min = 52.dp),

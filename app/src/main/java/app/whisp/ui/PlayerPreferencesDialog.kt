@@ -4,6 +4,7 @@ package app.whisp.ui
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -736,7 +737,9 @@ internal fun PlaybackPreferencesDialog(
         }
         // Quick-jump anchor pills across the unified scrollable preferences sheet.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             listOf(0 to "听感音效", 1 to "播放与字幕", 2 to "外观与隐私").forEach { (idx, label) ->

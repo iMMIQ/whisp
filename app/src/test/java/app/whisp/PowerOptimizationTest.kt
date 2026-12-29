@@ -2,7 +2,9 @@
 package app.whisp
 
 import android.os.Bundle
+import android.os.Looper
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -27,8 +29,12 @@ import app.whisp.testing.FakeClock
 import app.whisp.testing.FakePlaybackPlayerHost
 import app.whisp.testing.FakePlayer
 import app.whisp.testing.FakeSleepAlarmScheduler
+import app.whisp.testing.TestWhispEnv
 import app.whisp.ui.WindowExperiencePolicy
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
@@ -484,4 +490,54 @@ class PowerOptimizationTest {
         }
         assertEquals(0, updatePeriodMillis)
     }
+
+    @Test
+    fun playbackCoordinatorCurrentPositionFallsBackSafelyOffApplicationLooper() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val fake = FakePlayer()
+                fake.setMediaItems(
+                    mutableListOf(
+                        MediaItem.Builder().setMediaId("t1").setUri("content://t1").build(),
+                    ),
+                    0,
+                    12_345L,
+                )
+                fake.prepare()
+                val mainLooper = Looper.getMainLooper()
+                val strictPlayer =
+                    object : ForwardingPlayer(fake) {
+                        override fun getApplicationLooper(): Looper = mainLooper
+
+                        override fun getCurrentPosition(): Long {
+                            check(Looper.myLooper() == mainLooper) {
+                                "Player is accessed on the wrong thread."
+                            }
+                            return super.getCurrentPosition()
+                        }
+                    }
+                env.playback.attach(
+                    player = strictPlayer,
+                    loop = env.runtime.loop,
+                    timer = env.runtime.timer,
+                    setVideoEnabled = {},
+                )
+                assertEquals(12_345L, env.playback.currentPosition())
+
+                // Calling from a background IO thread must fall back to StateFlow instead of
+                // throwing ExoPlayer's wrong-thread IllegalStateException.
+                val bgResult = AtomicReference<Result<Long>>()
+                val latch = CountDownLatch(1)
+                Thread {
+                    bgResult.set(runCatching { env.playback.currentPosition() })
+                    latch.countDown()
+                }
+                    .start()
+                assertTrue(latch.await(5, TimeUnit.SECONDS))
+                assertEquals(12_345L, bgResult.get().getOrThrow())
+            } finally {
+                env.close()
+            }
+        }
 }

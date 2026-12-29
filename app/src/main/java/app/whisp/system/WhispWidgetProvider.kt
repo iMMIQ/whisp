@@ -179,8 +179,23 @@ class WhispWidgetProvider : AppWidgetProvider() {
                         val playback = graph.playbackOrNull()
                         val state = playback?.state?.value ?: PlaybackState()
                         val privateMode = settings.isPrivateExternalMetadata
+                        if (privateMode) {
+                            synchronized(artworkCacheLock) {
+                                cachedArtworkKey = null
+                                cachedArtworkBitmap = null
+                            }
+                        }
                         val remaining = SleepTimer.remainingMinutes(state.timerEnd)
                         val isExternalTrack = state.trackId?.startsWith("external|") == true
+                        // ExoPlayer / MediaController must only be read on its application looper.
+                        val livePositionMs =
+                            if (!privateMode && playback != null && state.trackId != null) {
+                                withContext(Dispatchers.Main.immediate) {
+                                    playback.currentPosition()
+                                }
+                            } else {
+                                state.positionMs
+                            }
                         val artPx =
                             (52f * context.resources.displayMetrics.density)
                                 .toInt()
@@ -197,9 +212,9 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                         ?.title
                                         ?.takeIf { it.isNotBlank() } ?: "外部媒体"
                                 val dur = state.durationMs
-                                val pos = playback?.currentPosition() ?: state.positionMs
                                 val permille =
-                                    if (dur > 0L) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
+                                    if (dur > 0L)
+                                        ((livePositionMs * 1000L) / dur).toInt().coerceIn(0, 1000)
                                     else null
                                 WidgetMediaSnapshot(extTitle, "外部文件", null, null, permille)
                             } else
@@ -232,8 +247,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                             }
                                             ?: 0L
                                     val pos =
-                                        if (state.trackId != null)
-                                            playback?.currentPosition() ?: state.positionMs
+                                        if (state.trackId != null) livePositionMs
                                         else latestProgress?.positionMs ?: 0L
                                     val permille =
                                         if (dur > 0L && pos > 0L)

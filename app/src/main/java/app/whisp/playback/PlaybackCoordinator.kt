@@ -290,8 +290,15 @@ class PlaybackCoordinator(
         subtitles.ensureLoaded()
     }
 
-    fun currentPosition(): Long =
-        activePlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs.value
+    fun currentPosition(): Long {
+        val player = activePlayer ?: return positionMs.value
+        val appLooper = runCatching { player.applicationLooper }.getOrNull()
+        return if (appLooper == null || appLooper == android.os.Looper.myLooper()) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else {
+            positionMs.value
+        }
+    }
 
     fun currentDspTelemetry(): AudioDspTelemetry =
         dspTelemetryProvider?.invoke() ?: AudioDspTelemetry()
