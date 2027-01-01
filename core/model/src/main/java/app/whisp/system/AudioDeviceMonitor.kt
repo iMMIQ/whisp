@@ -49,9 +49,11 @@ interface AudioOutputPort {
  * requiring Bluetooth runtime permissions, powering Speaker Guard and per-headphone DSP profiles.
  */
 class AudioDeviceMonitor(context: Context) : AudioOutputPort {
-    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val appContext = context.applicationContext ?: context
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val _output = MutableStateFlow(readCurrentSnapshot())
     override val output: StateFlow<AudioOutputSnapshot> = _output.asStateFlow()
+    @Suppress("unused") private var routerCallbacks: Any? = null
 
     private val callback =
         object : AudioDeviceCallback() {
@@ -70,26 +72,15 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
             audioManager?.registerAudioDeviceCallback(callback, mainHandler)
         } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                val router = MediaRouter2.getInstance(context)
-                val preference =
-                    RouteDiscoveryPreference.Builder(
-                            listOf(MediaRoute2Info.FEATURE_LIVE_AUDIO),
-                            false,
-                        )
-                        .build()
-                val routeCallback =
-                    object : MediaRouter2.RouteCallback() {
-                        override fun onRoutesUpdated(routes: MutableList<MediaRoute2Info>) {
-                            refresh()
-                        }
-                    }
-                router.registerRouteCallback(
-                    Executor { mainHandler.post(it) },
-                    routeCallback,
-                    preference,
-                )
-            } catch (_: Exception) {}
+            routerCallbacks =
+                runCatching {
+                    Api30MediaRouterBridge.register(
+                        context = appContext,
+                        executor = Executor { mainHandler.post(it) },
+                        onRouteChanged = ::refresh,
+                    )
+                }
+                    .getOrNull()
         }
     }
 
@@ -103,16 +94,166 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
         val devices = runCatching {
             val routed =
                 if (Build.VERSION.SDK_INT >= 33) {
-                    audioManager?.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES)?.takeIf {
+                    audioManager
+                        ?.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.map {
+                            AudioDeviceDescriptor(it.type, it.productName?.toString().orEmpty())
+                        }
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    val allOutputs =
+                        audioManager
+                            ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                            ?.toList()
+                            .orEmpty()
+                    Api30MediaRouterBridge.selectedDescriptors(appContext, allOutputs).takeIf {
                         it.isNotEmpty()
                     }
                 } else null
-            val raw = routed ?: audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.toList()
-            raw?.map { AudioDeviceDescriptor(it.type, it.productName?.toString().orEmpty()) }
-                .orEmpty()
+            routed
+                ?: audioManager
+                    ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    ?.map { AudioDeviceDescriptor(it.type, it.productName?.toString().orEmpty()) }
+                    .orEmpty()
         }
             .getOrDefault(emptyList())
         return resolveSnapshot(devices)
+    }
+
+    private object Api30MediaRouterBridge {
+        private class Registration(
+            @Suppress("unused") val routeCallback: Any,
+            @Suppress("unused") val controllerCallback: Any,
+            @Suppress("unused") val transferCallback: Any,
+        )
+
+        fun register(
+            context: Context,
+            executor: Executor,
+            onRouteChanged: () -> Unit,
+        ): Any? {
+            if (Build.VERSION.SDK_INT < 30) return null
+            val router = MediaRouter2.getInstance(context)
+            val preference =
+                RouteDiscoveryPreference.Builder(
+                        listOf(MediaRoute2Info.FEATURE_LIVE_AUDIO),
+                        false,
+                    )
+                    .build()
+            val routeCallback =
+                if (Build.VERSION.SDK_INT >= 34) {
+                    object : MediaRouter2.RouteCallback() {
+                        override fun onRoutesUpdated(routes: MutableList<MediaRoute2Info>) {
+                            onRouteChanged()
+                        }
+                    }
+                } else {
+                    object : MediaRouter2.RouteCallback() {
+                        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+                        override fun onRoutesAdded(routes: MutableList<MediaRoute2Info>) {
+                            onRouteChanged()
+                        }
+
+                        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+                        override fun onRoutesRemoved(routes: MutableList<MediaRoute2Info>) {
+                            onRouteChanged()
+                        }
+
+                        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+                        override fun onRoutesChanged(routes: MutableList<MediaRoute2Info>) {
+                            onRouteChanged()
+                        }
+                    }
+                }
+            val controllerCallback =
+                object : MediaRouter2.ControllerCallback() {
+                    override fun onControllerUpdated(controller: MediaRouter2.RoutingController) {
+                        onRouteChanged()
+                    }
+                }
+            val transferCallback =
+                object : MediaRouter2.TransferCallback() {
+                    override fun onTransfer(
+                        oldController: MediaRouter2.RoutingController,
+                        newController: MediaRouter2.RoutingController,
+                    ) {
+                        onRouteChanged()
+                    }
+
+                    override fun onStop(controller: MediaRouter2.RoutingController) {
+                        onRouteChanged()
+                    }
+                }
+            router.registerRouteCallback(executor, routeCallback, preference)
+            router.registerControllerCallback(executor, controllerCallback)
+            router.registerTransferCallback(executor, transferCallback)
+            return Registration(routeCallback, controllerCallback, transferCallback)
+        }
+
+        fun selectedDescriptors(
+            context: Context,
+            allOutputs: List<AudioDeviceInfo>,
+        ): List<AudioDeviceDescriptor> {
+            if (Build.VERSION.SDK_INT < 30 || allOutputs.isEmpty()) return emptyList()
+            val selected = runCatching {
+                MediaRouter2.getInstance(context).systemController.selectedRoutes
+            }
+                .getOrNull()
+                .orEmpty()
+            if (selected.isEmpty()) return emptyList()
+            val matched = mutableListOf<AudioDeviceDescriptor>()
+            for (route in selected) {
+                val routeId = route.id
+                val routeName = route.name.toString().trim()
+                val byAddress = allOutputs.firstOrNull { device ->
+                    val addr = device.address.trim()
+                    addr.isNotEmpty() &&
+                        (routeId.equals(addr, ignoreCase = true) ||
+                            routeId.endsWith(":$addr", ignoreCase = true))
+                }
+                if (byAddress != null) {
+                    matched +=
+                        AudioDeviceDescriptor(
+                            byAddress.type,
+                            byAddress.productName?.toString().orEmpty(),
+                        )
+                    continue
+                }
+                val byName =
+                    if (routeName.isNotEmpty()) {
+                        allOutputs.firstOrNull { device ->
+                            classifyExternalKind(device.type) != null &&
+                                device.productName
+                                    ?.toString()
+                                    ?.trim()
+                                    ?.equals(
+                                        routeName,
+                                        ignoreCase = true,
+                                    ) == true
+                        }
+                    } else null
+                if (byName != null) {
+                    matched +=
+                        AudioDeviceDescriptor(
+                            byName.type,
+                            byName.productName?.toString().orEmpty(),
+                        )
+                    continue
+                }
+                if (routeId == "DEFAULT_ROUTE" || routeId.endsWith(":DEFAULT_ROUTE")) {
+                    allOutputs
+                        .filter { classifyExternalKind(it.type) != AudioOutputKind.BLUETOOTH }
+                        .forEach { device ->
+                            matched +=
+                                AudioDeviceDescriptor(
+                                    device.type,
+                                    device.productName?.toString().orEmpty(),
+                                )
+                        }
+                }
+            }
+            return matched
+        }
     }
 
     companion object {

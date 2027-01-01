@@ -158,13 +158,21 @@ internal fun DetailTrackMenuSheet(
 @Composable
 internal fun DetailDownloadManageSheet(
     summary: WorkDownloadSummary,
+    hasMultipleEditions: Boolean,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onDownloadMore: () -> Unit,
     onRequestRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ext = whispColors
-    val (offline, downloading, downloadPaused, downloadProgress) = summary
+    val offline = summary.offline
+    val partialOffline = summary.partialOffline
+    val downloading = summary.downloading
+    val downloadPaused = summary.paused
+    val downloadFailed = summary.failed
+    val downloadProgress = summary.progress
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
@@ -172,6 +180,9 @@ internal fun DetailDownloadManageSheet(
             Text(
                 when {
                     offline -> "已离线保存"
+                    partialOffline ->
+                        "已离线保存部分曲目 · ${summary.completedCount}/${summary.totalCount} 曲"
+                    downloadFailed -> "下载失败 · ${(downloadProgress * 100).toInt()}%"
                     downloadPaused -> "下载已暂停 · ${(downloadProgress * 100).toInt()}%"
                     else -> "离线下载中 · ${(downloadProgress * 100).toInt()}%"
                 },
@@ -179,7 +190,7 @@ internal fun DetailDownloadManageSheet(
                 color = ext.textPrimary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
             )
-            if (downloading || downloadPaused) {
+            if (downloading || downloadPaused || downloadFailed) {
                 LinearProgressIndicator(
                     progress = { downloadProgress },
                     modifier =
@@ -187,8 +198,18 @@ internal fun DetailDownloadManageSheet(
                             .padding(horizontal = 24.dp, vertical = 4.dp)
                             .height(5.dp)
                             .clip(RoundedCornerShape(999.dp)),
-                    color = ext.accent,
+                    color = if (downloadFailed) MaterialTheme.colorScheme.error else ext.accent,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                )
+            }
+            if (downloadFailed) {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Refresh,
+                    title = "重试失败曲目",
+                    onClick = {
+                        onRetryFailed()
+                        dismiss()
+                    },
                 )
             }
             if (downloading) {
@@ -207,6 +228,16 @@ internal fun DetailDownloadManageSheet(
                     onClick = {
                         onResume()
                         dismiss()
+                    },
+                )
+            }
+            if (partialOffline || (!offline && summary.trackedCount < summary.totalCount)) {
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Download,
+                    title = if (hasMultipleEditions) "下载更多版本" else "下载剩余曲目",
+                    onClick = {
+                        dismiss()
+                        onDownloadMore()
                     },
                 )
             }
@@ -241,6 +272,8 @@ internal fun DetailSheetsHost(
     onSetPlaylistAddTarget: (PlaylistAddRequest?) -> Unit,
     downloadManage: Boolean,
     onDismissDownloadManage: () -> Unit,
+    onOpenDownloadMore: () -> Unit,
+    onRetryFailedDownloads: () -> Unit,
     confirmRemoveOffline: Boolean,
     onSetConfirmRemoveOffline: (Boolean) -> Unit,
     information: Boolean,
@@ -251,6 +284,7 @@ internal fun DetailSheetsHost(
     onOpenPreviewServerSheet: () -> Unit,
     onDismissPreviewServerSheet: () -> Unit,
     asmrSourceForReview: SourceEntity?,
+    serverSheetSource: SourceEntity?,
     asmrNumericWorkId: Long?,
     asmrReviewState: AsmrReviewState?,
     onAsmrReviewUpdated: (AsmrReviewState?) -> Unit,
@@ -322,8 +356,11 @@ internal fun DetailSheetsHost(
     if (downloadManage && inLibrary) {
         DetailDownloadManageSheet(
             summary = downloadSummary,
+            hasMultipleEditions = sections.size > 1,
             onPause = graph.offline::pauseDownloads,
             onResume = graph.offline::resumeDownloads,
+            onRetryFailed = onRetryFailedDownloads,
+            onDownloadMore = onOpenDownloadMore,
             onRequestRemove = { onSetConfirmRemoveOffline(true) },
             onDismiss = onDismissDownloadManage,
         )
@@ -359,10 +396,10 @@ internal fun DetailSheetsHost(
             onDismiss = onDismissAsmrReviewSheet,
         )
     }
-    if (showPreviewServerSheet && asmrSourceForReview != null) {
+    if (showPreviewServerSheet && serverSheetSource != null) {
         AsmrServerSheet(
             graph = graph,
-            existing = asmrSourceForReview,
+            existing = serverSheetSource,
             onSaved = { onDismissPreviewServerSheet() },
             onDismiss = onDismissPreviewServerSheet,
         )

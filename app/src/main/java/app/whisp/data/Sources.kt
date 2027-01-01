@@ -139,10 +139,15 @@ class WebDavClient(private val http: OkHttpClient) {
         private fun decodedSegments(url: HttpUrl): List<String> =
             url.pathSegments.dropLastWhile { it.isEmpty() }
 
+        private fun hasUnsafePathSegment(segments: List<String>): Boolean = segments.any { seg ->
+            seg == "." || seg == ".." || '/' in seg || '\\' in seg || '\u0000' in seg
+        }
+
         fun insideRoot(url: HttpUrl, root: HttpUrl): Boolean {
             if (!sameOrigin(url, root)) return false
             val rootSegs = decodedSegments(root)
             val urlSegs = decodedSegments(url)
+            if (hasUnsafePathSegment(rootSegs) || hasUnsafePathSegment(urlSegs)) return false
             if (urlSegs.size < rootSegs.size) return false
             for (i in rootSegs.indices) {
                 if (urlSegs[i] != rootSegs[i]) return false
@@ -284,7 +289,7 @@ class WebDavClient(private val http: OkHttpClient) {
                             when (captureField) {
                                 FIELD_HREF -> href = value
                                 FIELD_STATUS -> psStatus = value
-                                FIELD_DISPLAYNAME -> psDisplayName = value
+                                FIELD_DISPLAYNAME -> psDisplayName = value.ifBlank { null }
                                 FIELD_LENGTH -> psLength = value
                                 FIELD_MODIFIED -> psModified = value
                             }
@@ -302,7 +307,8 @@ class WebDavClient(private val http: OkHttpClient) {
                             val status = psStatus.orEmpty()
                             if (status2xxPattern.containsMatchIn("$status ")) {
                                 validPropstat = true
-                                if (displayName == null) displayName = psDisplayName
+                                if (displayName.isNullOrBlank() && !psDisplayName.isNullOrBlank())
+                                    displayName = psDisplayName
                                 if (length == null) length = psLength
                                 if (modified == null) modified = psModified
                                 if (!collection && psCollection) collection = true
@@ -317,7 +323,7 @@ class WebDavClient(private val http: OkHttpClient) {
                                     entries +=
                                         DavEntry(
                                             url,
-                                            displayName
+                                            displayName?.takeIf(String::isNotBlank)
                                                 ?: url.pathSegments
                                                     .lastOrNull { it.isNotEmpty() }
                                                     .orEmpty(),
@@ -385,7 +391,7 @@ class WebDavClient(private val http: OkHttpClient) {
         initial: Request,
         root: HttpUrl,
         limit: Int,
-    ): ByteArray {
+    ): Pair<HttpUrl, ByteArray> {
         var current = initial
         repeat(6) {
             val result =
@@ -395,7 +401,8 @@ class WebDavClient(private val http: OkHttpClient) {
                         redirect to null
                     } else {
                         if (!response.isSuccessful) throw OnlineHttpException(response.code)
-                        null to boundedRead(response.body.byteStream(), limit)
+                        null to
+                            (response.request.url to boundedRead(response.body.byteStream(), limit))
                     }
                 }
             result.second?.let {
@@ -424,7 +431,10 @@ class WebDavClient(private val http: OkHttpClient) {
         require(insideRoot(url, root)) { "文件地址不属于此来源" }
         executeInsideRoot(listRequest(url, authHeader(source, password)), root).use { response ->
             if (!response.isSuccessful) throw IOException("目录访问失败（${response.code}）")
-            return parse(boundedRead(response.body.byteStream(), 8 * 1024 * 1024), url)
+            return parse(
+                boundedRead(response.body.byteStream(), 8 * 1024 * 1024),
+                response.request.url,
+            )
         }
     }
 
@@ -439,24 +449,26 @@ class WebDavClient(private val http: OkHttpClient) {
                 root = root,
                 concurrency = 4,
                 listOne = { _, directory ->
-                    parse(
+                    val (resolvedUrl, bodyBytes) =
                         bytesInsideRoot(
                             listRequest(directory, authorization),
                             root,
                             8 * 1024 * 1024,
-                        ),
-                        directory,
-                    )
+                        )
+                    listOf(resolvedUrl to parse(bodyBytes, resolvedUrl))
                 },
-                onDirectory = { directory, entries, enqueue ->
+                onDirectory = { directory, batches, enqueue ->
                     val dirSegs = decodedSegments(directory)
+                    val (resolvedUrl, entries) = batches.single()
+                    val resolvedDirSegs = decodedSegments(resolvedUrl)
+                    seen.add(resolvedDirSegs)
                     entries.forEach { entry ->
                         if (!insideRoot(entry.url, root)) return@forEach
                         val entrySegs = decodedSegments(entry.url)
-                        if (entrySegs == dirSegs) return@forEach
+                        if (entrySegs == dirSegs || entrySegs == resolvedDirSegs) return@forEach
                         val segments = entrySegs.drop(rootDepth).filter { it.isNotEmpty() }
                         val path = segments.joinToString("/")
-                        if (path.isBlank() || segments.any { it == ".." }) return@forEach
+                        if (path.isBlank() || hasUnsafePathSegment(segments)) return@forEach
                         files +=
                             FileEntry(
                                 path,

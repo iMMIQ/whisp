@@ -123,6 +123,7 @@ fun asmrWorkNumber(input: String): Long? {
 internal val asmrJson = Json {
     ignoreUnknownKeys = true
     isLenient = true
+    coerceInputValues = true
 }
 
 internal fun encodeAsmrQuery(query: AsmrQuery): String = asmrJson.encodeToString(query)
@@ -195,6 +196,13 @@ data class AsmrPlaylist(
             }
 }
 
+internal val DEFAULT_ASMR_SOURCE_ID: String = stableId("asmr.one")
+
+fun asmrWorkId(sourceId: String?, id: Long): String =
+    if (sourceId.isNullOrBlank() || sourceId == DEFAULT_ASMR_SOURCE_ID)
+        stableId("asmr.one|work|$id")
+    else stableId("asmr.one|$sourceId|work|$id")
+
 data class AsmrWork(
     val id: Long,
     val title: String,
@@ -206,15 +214,22 @@ data class AsmrWork(
     val facets: List<AsmrFacet> = emptyList(),
     val review: AsmrReviewState? = null,
 ) {
+    fun workIdFor(sourceId: String?): String = asmrWorkId(sourceId, id)
+
+    fun coverIdFor(sourceId: String?): String? = coverUrl?.let {
+        stableId("${workIdFor(sourceId)}|$coverPath")
+    }
+
     val workId
-        get() = stableId("asmr.one|work|$id")
+        get() = workIdFor(null)
 
     val coverId
-        get() = coverUrl?.let { stableId("$workId|$coverPath") }
+        get() = coverIdFor(null)
 
-    fun entity(sourceId: String? = null) =
-        WorkEntity(
-            id = workId,
+    fun entity(sourceId: String? = null): WorkEntity {
+        val wid = workIdFor(sourceId)
+        return WorkEntity(
+            id = wid,
             rj = rj,
             title = title,
             originalTitle = title,
@@ -222,10 +237,11 @@ data class AsmrWork(
             originalArtist = artist,
             coverUrl = coverUrl.takeIf { coverPath.startsWith("_dlsite-cover/") },
             series = series,
-            coverId = coverId,
+            coverId = coverIdFor(sourceId),
             origin = SourceKind.ASMRONE.raw,
             sourceId = sourceId,
         )
+    }
 }
 
 data class AsmrPage(val works: List<AsmrWork>, val hasMore: Boolean, val totalCount: Int? = null)

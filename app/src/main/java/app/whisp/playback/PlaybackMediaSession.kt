@@ -240,13 +240,24 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     pageSize: Int,
                     params: LibraryParams?,
                 ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                    if (parentId !in ResumeCatalog.VALID_PARENTS) {
+                    if (parentId !in ResumeCatalog.VALID_PARENTS || page < 0 || pageSize < 1) {
                         return Futures.immediateFuture(
                             LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
                         )
                     }
                     return scope.ioResult {
-                        val items = if (page == 0) catalog.childrenFor(parentId) else emptyList()
+                        val allItems = catalog.childrenFor(parentId)
+                        val fromIndex = page.toLong() * pageSize.toLong()
+                        val items =
+                            if (fromIndex >= allItems.size) {
+                                emptyList()
+                            } else {
+                                val start = fromIndex.toInt()
+                                val end =
+                                    minOf(allItems.size.toLong(), fromIndex + pageSize.toLong())
+                                        .toInt()
+                                allItems.subList(start, end)
+                            }
                         LibraryResult.ofItemList(items, params)
                     }
                 }
@@ -440,15 +451,30 @@ internal suspend fun refreshSessionArtworkVisibility(
                     .toMap()
             }
         fun resolveUpdatedMetadata(current: MediaItem): MediaMetadata? {
-            metadataByTrack[current.mediaId]?.let {
-                return it
+            val currentExtras = current.mediaMetadata.extras
+            val queueEntryId =
+                if (currentExtras != null && currentExtras.containsKey("queueEntryId")) {
+                    currentExtras.getLong("queueEntryId")
+                } else null
+            metadataByTrack[current.mediaId]?.let { base ->
+                if (queueEntryId == null) return base
+                val mergedExtras =
+                    Bundle().apply {
+                        base.extras?.let(::putAll)
+                        putLong("queueEntryId", queueEntryId)
+                    }
+                return base.buildUpon().setExtras(mergedExtras).build()
             }
             if (!current.mediaId.startsWith("external|")) return null
             val originalTitle =
-                current.mediaMetadata.extras?.getString("externalTitle")?.takeIf(String::isNotBlank)
+                currentExtras?.getString("externalTitle")?.takeIf(String::isNotBlank)
                     ?: current.localConfiguration?.uri?.lastPathSegment
                     ?: "外部媒体"
-            val extras = Bundle().apply { putString("externalTitle", originalTitle) }
+            val extras =
+                Bundle().apply {
+                    putString("externalTitle", originalTitle)
+                    if (queueEntryId != null) putLong("queueEntryId", queueEntryId)
+                }
             return MediaMetadata.Builder()
                 .setTitle(if (hide) "正在收听" else originalTitle)
                 .setIsBrowsable(false)

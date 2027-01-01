@@ -91,22 +91,22 @@ object LibraryIndexer {
 
     private val zhToken =
         Regex(
-            "(?:[._\\-\\[【(]|^)(?:zh(?:[-_](?:cn|tw|hk|hans|hant))?|chs|cht|cn|sc|tc)(?:[._\\-\\]】)]|$)|中文|简中|繁中|简体|繁体|汉化|機翻|机翻",
+            "(?:[._\\-\\[【(/\\s]|^)(?:zh(?:[-_](?:cn|tw|hk|hans|hant))?|chs|cht|cn|sc|tc)(?:[._\\-\\]】)/\\s]|$)|中文|简中|繁中|简体|繁体|汉化|機翻|机翻",
             RegexOption.IGNORE_CASE,
         )
     private val jaToken =
         Regex(
-            "(?:[._\\-\\[【(]|^)(?:ja|jp|jpn)(?:[._\\-\\]】)]|$)|日语|日文|日本語|原文",
+            "(?:[._\\-\\[【(/\\s]|^)(?:ja|jp|jpn)(?:[._\\-\\]】)/\\s]|$)|日语|日文|日本語|原文",
             RegexOption.IGNORE_CASE,
         )
     private val enToken =
         Regex(
-            "(?:[._\\-\\[【(]|^)(?:en|eng)(?:[._\\-\\]】)]|$)|英文|英语|english",
+            "(?:[._\\-\\[【(/\\s]|^)(?:en|eng)(?:[._\\-\\]】)/\\s]|$)|英文|英语|english",
             RegexOption.IGNORE_CASE,
         )
     private val koToken =
         Regex(
-            "(?:[._\\-\\[【(]|^)(?:ko|kr|kor)(?:[._\\-\\]】)]|$)|韩语|韩文|한국어",
+            "(?:[._\\-\\[【(/\\s]|^)(?:ko|kr|kor)(?:[._\\-\\]】)/\\s]|$)|韩语|韩文|한국어",
             RegexOption.IGNORE_CASE,
         )
 
@@ -115,25 +115,46 @@ object LibraryIndexer {
     private fun subtitleBaseStemFromStem(initialStem: String): String {
         var current = initialStem
         while (true) {
-            val stripped = current.replace(languageSuffix, "")
-            if (stripped == current || stripped.isBlank()) break
-            current = stripped
+            var next = current.replace(languageSuffix, "")
+            if (next.isBlank()) next = current
+            val withoutResource = next.replace(resourceSuffix, "")
+            if (withoutResource.isNotBlank()) next = withoutResource
+            if (next == current) break
+            current = next
         }
         return current
     }
 
     internal fun subtitleBaseStem(name: String): String = subtitleBaseStemFromStem(stem(name))
 
-    /** Detects a coarse subtitle language code (`zh`, `ja`, `en`, `ko`) from file/path hints. */
-    fun subtitleLanguage(fileName: String, relativePath: String = fileName): String? {
-        val target = "$relativePath/$fileName"
-        return when {
-            zhToken.containsMatchIn(target) -> SubtitleLang.ZH
-            jaToken.containsMatchIn(target) -> SubtitleLang.JA
-            enToken.containsMatchIn(target) -> SubtitleLang.EN
-            koToken.containsMatchIn(target) -> SubtitleLang.KO
+    private fun detectLanguage(text: String): String? =
+        when {
+            zhToken.containsMatchIn(text) -> SubtitleLang.ZH
+            jaToken.containsMatchIn(text) -> SubtitleLang.JA
+            enToken.containsMatchIn(text) -> SubtitleLang.EN
+            koToken.containsMatchIn(text) -> SubtitleLang.KO
             else -> null
         }
+
+    /** Detects a coarse subtitle language code (`zh`, `ja`, `en`, `ko`) from file/path hints. */
+    fun subtitleLanguage(fileName: String, relativePath: String = fileName): String? {
+        val baseName = fileName.substringAfterLast('/')
+        detectLanguage(baseName)?.let {
+            return it
+        }
+        val dirPath = relativePath.substringBeforeLast('/', "")
+        if (dirPath.isNotEmpty()) {
+            detectLanguage(dirPath)?.let {
+                return it
+            }
+        }
+        val fileDir = fileName.substringBeforeLast('/', "")
+        if (fileDir.isNotEmpty() && fileDir != dirPath) {
+            detectLanguage(fileDir)?.let {
+                return it
+            }
+        }
+        return if (relativePath != fileName) detectLanguage(relativePath) else null
     }
 
     /**
@@ -300,7 +321,7 @@ object LibraryIndexer {
                                 "txt" ->
                                     if (
                                         bonusPattern.containsMatchIn(
-                                            relative.substringBeforeLast('/'),
+                                            relative.substringBeforeLast('/', ""),
                                         )
                                     )
                                         "extra-text"

@@ -217,6 +217,8 @@ class MainActivity : ComponentActivity() {
         val sameProcess =
             savedInstanceState != null &&
                 savedInstanceState.getString("process-session") == WhispApp.processSessionId
+        val priorLockResolved =
+            sameProcess && savedInstanceState.getBoolean("lock-state-resolved", false)
         launchCounter = savedInstanceState?.getInt("launch-counter") ?: 0
         pendingLaunchAction =
             ExternalIntentParser.restoreFromBundle(savedInstanceState, "pending-launch")
@@ -225,11 +227,13 @@ class MainActivity : ComponentActivity() {
         val loadedSettings =
             if (graph.settings.hasLoadedSettings) graph.settings.settings.value else null
         backgroundedAtElapsedMs =
-            if (sameProcess) savedInstanceState.getLong("backgrounded-at-elapsed", 0L) else 0L
-        appLocked = if (sameProcess) savedInstanceState.getBoolean("app-locked") else false
+            if (priorLockResolved) savedInstanceState.getLong("backgrounded-at-elapsed", 0L) else 0L
+        appLocked = if (priorLockResolved) savedInstanceState.getBoolean("app-locked") else false
         pendingAutoUnlockPrompt =
-            if (sameProcess) savedInstanceState.getBoolean("pending-auto-unlock", false) else false
-        val savedLockKnown = sameProcess && savedInstanceState.getBoolean("app-lock-known", false)
+            if (priorLockResolved) savedInstanceState.getBoolean("pending-auto-unlock", false)
+            else false
+        val savedLockKnown =
+            priorLockResolved && savedInstanceState.getBoolean("app-lock-known", false)
         appLockKnown = savedLockKnown || loadedSettings != null
         if (savedLockKnown) {
             appLockEnabled = savedInstanceState.getBoolean("app-lock-enabled", false)
@@ -240,7 +244,7 @@ class MainActivity : ComponentActivity() {
             hideRecents = loadedSettings.hideRecents
             hideArtwork = loadedSettings.hideArtwork
         }
-        lockStateResolved = sameProcess && appLockKnown
+        lockStateResolved = priorLockResolved && appLockKnown
         if (lockStateResolved) {
             evaluateRelockIfNeeded(graph, clearBackgroundStamp = false)
         }
@@ -265,7 +269,7 @@ class MainActivity : ComponentActivity() {
                     if (!initialLockChecked) {
                         initialLockChecked = true
                         val deviceSecure = AppLockAuthenticator.isDeviceSecure(this@MainActivity)
-                        if (sameProcess) {
+                        if (priorLockResolved) {
                             if (
                                 WindowExperiencePolicy.shouldRelockOnResume(
                                     appLockEnabled = lockEnabled,
@@ -283,7 +287,9 @@ class MainActivity : ComponentActivity() {
                             engageAppLock(graph)
                         }
                         lockStateResolved = true
-                        if (appLocked && pendingAutoUnlockPrompt && activityResumed) {
+                        if (
+                            appLocked && pendingAutoUnlockPrompt && activityResumed && !authInFlight
+                        ) {
                             triggerAppUnlock()
                         }
                     } else if (!lockEnabled && appLocked) {
@@ -341,8 +347,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val saveableStateHolder = rememberSaveableStateHolder()
             var hasUnlockedOnce by
-                remember(sameProcess) {
-                    mutableStateOf(sameProcess && lockStateResolved && !appLocked)
+                remember(priorLockResolved) {
+                    mutableStateOf(priorLockResolved && lockStateResolved && !appLocked)
                 }
             if (lockStateResolved && !appLocked) hasUnlockedOnce = true
             val themePrefs by
@@ -487,7 +493,7 @@ class MainActivity : ComponentActivity() {
         evaluateRelockIfNeeded(graph, clearBackgroundStamp = true)
         updateBackgroundProtection()
         syncAutoPip(graph)
-        if (appLocked && pendingAutoUnlockPrompt) triggerAppUnlock()
+        if (appLocked && pendingAutoUnlockPrompt && !authInFlight) triggerAppUnlock()
     }
 
     override fun onPause() {
@@ -505,7 +511,12 @@ class MainActivity : ComponentActivity() {
             if (appLockEnabled && !appLocked && backgroundedAtElapsedMs == 0L) {
                 backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
             }
-            if (!legacyAuthInFlight) {
+            // On API 28 KeyguardManager and API 29 BiometricPrompt.setDeviceCredentialAllowed(true)
+            // launch a system ConfirmDeviceCredentialActivity that stops this Activity; do not
+            // cancel the in-flight auth prompt during that transition.
+            val keepAuthAcrossStop =
+                legacyAuthInFlight || (Build.VERSION.SDK_INT == 29 && authInFlight)
+            if (!keepAuthAcrossStop) {
                 if (appLocked) pendingAutoUnlockPrompt = true
                 authInFlight = false
                 authSignal?.cancel()
@@ -530,6 +541,7 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean("notification-requested", notificationRequested)
         outState.putLong("backgrounded-at-elapsed", backgroundedAtElapsedMs)
         outState.putBoolean("app-locked", appLocked)
+        outState.putBoolean("lock-state-resolved", lockStateResolved)
         outState.putBoolean("app-lock-enabled", appLockEnabled)
         outState.putBoolean("app-lock-known", appLockKnown)
         outState.putBoolean("pending-auto-unlock", pendingAutoUnlockPrompt)

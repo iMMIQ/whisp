@@ -27,6 +27,7 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.NavigationEvent
@@ -56,11 +57,22 @@ private class RootEntryHostState {
     var asmrSourceId by mutableStateOf<String?>(null)
 }
 
-private fun Any.isDetailDestination(): Boolean =
-    this is WhispRoute.Detail || this is WhispRoute.AsmrPreview || this is WhispRoute.DlsiteWork
+private const val RouteTransitionMetadataKey = "whisp.routeTransition"
 
-private fun Any.isDrillDestination(): Boolean =
-    this is WhispRoute.AsmrOne || this is WhispRoute.Dlsite || this is WhispRoute.Storage
+private enum class RouteTransitionKind {
+    Standard,
+    Player,
+    Detail,
+    Drill,
+}
+
+private val PlayerRouteMetadata = mapOf(RouteTransitionMetadataKey to RouteTransitionKind.Player)
+private val DetailRouteMetadata = mapOf(RouteTransitionMetadataKey to RouteTransitionKind.Detail)
+private val DrillRouteMetadata = mapOf(RouteTransitionMetadataKey to RouteTransitionKind.Drill)
+
+private fun Scene<NavKey>.routeTransitionKind(): RouteTransitionKind =
+    entries.lastOrNull()?.metadata?.get(RouteTransitionMetadataKey) as? RouteTransitionKind
+        ?: RouteTransitionKind.Standard
 
 @Composable
 private fun WhispRouteFrame(
@@ -413,7 +425,8 @@ fun WhispRoot(
                                                 )
                                             }
                                         }
-                                        entry<WhispRoute.Detail> { destination ->
+                                        entry<WhispRoute.Detail>(metadata = DetailRouteMetadata) {
+                                            destination ->
                                             WhispDetailFrame(
                                                 graph = graph,
                                                 navigator = navigator,
@@ -425,7 +438,8 @@ fun WhispRoot(
                                                 navigator.push(WhispRoute.Detail(it), destination)
                                             }
                                         }
-                                        entry<WhispRoute.Player> { destination ->
+                                        entry<WhispRoute.Player>(metadata = PlayerRouteMetadata) {
+                                            destination ->
                                             WhispRouteFrame(destination, entryHost) {
                                                 PlayerPage(
                                                     detail = entryHost.currentWork,
@@ -482,7 +496,8 @@ fun WhispRoot(
                                                 )
                                             }
                                         }
-                                        entry<WhispRoute.Dlsite> { destination ->
+                                        entry<WhispRoute.Dlsite>(metadata = DrillRouteMetadata) {
+                                            destination ->
                                             WhispRouteFrame(destination, entryHost) {
                                                 DlsiteLibraryPage(
                                                     graph = graph,
@@ -500,7 +515,9 @@ fun WhispRoot(
                                                 )
                                             }
                                         }
-                                        entry<WhispRoute.DlsiteWork> { destination ->
+                                        entry<WhispRoute.DlsiteWork>(
+                                            metadata = DetailRouteMetadata,
+                                        ) { destination ->
                                             WhispDetailFrame(
                                                 graph = graph,
                                                 navigator = navigator,
@@ -513,7 +530,8 @@ fun WhispRoot(
                                                     ),
                                             )
                                         }
-                                        entry<WhispRoute.AsmrOne> { destination ->
+                                        entry<WhispRoute.AsmrOne>(metadata = DrillRouteMetadata) {
+                                            destination ->
                                             WhispRouteFrame(destination, entryHost) {
                                                 val initialFacet =
                                                     if (
@@ -546,7 +564,9 @@ fun WhispRoot(
                                                 )
                                             }
                                         }
-                                        entry<WhispRoute.AsmrPreview> { destination ->
+                                        entry<WhispRoute.AsmrPreview>(
+                                            metadata = DetailRouteMetadata,
+                                        ) { destination ->
                                             WhispDetailFrame(
                                                 graph = graph,
                                                 navigator = navigator,
@@ -559,7 +579,8 @@ fun WhispRoot(
                                                     ),
                                             )
                                         }
-                                        entry<WhispRoute.Storage> { destination ->
+                                        entry<WhispRoute.Storage>(metadata = DrillRouteMetadata) {
+                                            destination ->
                                             WhispRouteFrame(destination, entryHost) {
                                                 StoragePage(
                                                     graph = graph,
@@ -610,7 +631,8 @@ fun WhispRoot(
                                     transitionSpec = {
                                         when {
                                             effectiveReduceMotion -> reducedFade
-                                            targetState.key is WhispRoute.Player ->
+                                            targetState.routeTransitionKind() ==
+                                                RouteTransitionKind.Player ->
                                                 (fadeIn(tween(240)) +
                                                     scaleIn(
                                                         tween(240, easing = FastOutSlowInEasing),
@@ -631,7 +653,8 @@ fun WhispRoot(
                                                             tween(180),
                                                             targetScale = 0.97f,
                                                         ))
-                                            targetState.key.isDetailDestination() ->
+                                            targetState.routeTransitionKind() ==
+                                                RouteTransitionKind.Detail ->
                                                 (fadeIn(tween(220)) +
                                                     scaleIn(
                                                         tween(220, easing = FastOutSlowInEasing),
@@ -642,7 +665,8 @@ fun WhispRoot(
                                                             tween(150),
                                                             targetScale = 1.02f,
                                                         ))
-                                            targetState.key.isDrillDestination() ->
+                                            targetState.routeTransitionKind() ==
+                                                RouteTransitionKind.Drill ->
                                                 (fadeIn(tween(210)) +
                                                     slideInHorizontally(
                                                         spring(
@@ -664,7 +688,8 @@ fun WhispRoot(
                                     popTransitionSpec = {
                                         when {
                                             effectiveReduceMotion -> reducedFade
-                                            initialState.key is WhispRoute.Player ->
+                                            initialState.routeTransitionKind() ==
+                                                RouteTransitionKind.Player ->
                                                 (fadeIn(tween(190, delayMillis = 30)) +
                                                     scaleIn(
                                                         tween(220),
@@ -686,7 +711,8 @@ fun WhispRoot(
                                                         ) {
                                                             it / 5
                                                         })
-                                            initialState.key.isDetailDestination() ->
+                                            initialState.routeTransitionKind() ==
+                                                RouteTransitionKind.Detail ->
                                                 (fadeIn(tween(190, delayMillis = 40)) +
                                                     scaleIn(
                                                         tween(200),
@@ -697,7 +723,8 @@ fun WhispRoot(
                                                             tween(150),
                                                             targetScale = 0.95f,
                                                         ))
-                                            initialState.key.isDrillDestination() ->
+                                            initialState.routeTransitionKind() ==
+                                                RouteTransitionKind.Drill ->
                                                 (fadeIn(tween(190, delayMillis = 30)) +
                                                     slideInHorizontally(tween(200)) {
                                                         -it / 14
@@ -714,7 +741,8 @@ fun WhispRoot(
                                     predictivePopTransitionSpec = { edge ->
                                         when {
                                             effectiveReduceMotion -> reducedFade
-                                            initialState.key is WhispRoute.Player ->
+                                            initialState.routeTransitionKind() ==
+                                                RouteTransitionKind.Player ->
                                                 (fadeIn(tween(240), initialAlpha = .72f) +
                                                     scaleIn(
                                                         tween(240),
@@ -823,6 +851,7 @@ private fun PipVideoOverlay(graph: AppGraph, trackId: String) {
         trackId = trackId,
         active = state.trackId == trackId,
         playing = state.playing,
+        manageKeepScreenOn = false,
         modifier = Modifier.fillMaxSize(),
         pipOverlay = true,
     )

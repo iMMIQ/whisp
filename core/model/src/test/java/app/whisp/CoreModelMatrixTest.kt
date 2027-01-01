@@ -97,6 +97,12 @@ class CoreModelMatrixTest {
             val nfsDecoded = NfsAddress.assetPath(nfsUri, "src-nfs")
             assertEquals("Failed NFS roundtrip for $path", path, nfsDecoded)
         }
+        for (sourceId in listOf("src_1", "-src", "src-", "a_b-c_0")) {
+            val smbUri = SmbAddress.assetUri(sourceId, "folder/01.flac")
+            assertEquals("folder/01.flac", SmbAddress.assetPath(smbUri, sourceId))
+            val nfsUri = NfsAddress.assetUri(sourceId, "folder/01.flac")
+            assertEquals("folder/01.flac", NfsAddress.assetPath(nfsUri, sourceId))
+        }
     }
 
     @Test

@@ -131,6 +131,12 @@ class SystemCapabilitiesTest {
             ExternalLaunchAction.PlayExternalMedia(audioUri, "audio/flac"),
             ExternalIntentParser.parse(viewAudio),
         )
+
+        val replayedFromRecents =
+            Intent(ExternalIntentParser.ACTION_START_SLEEP_TIMER)
+                .putExtra(ExternalIntentParser.EXTRA_MINUTES, 30)
+                .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertNull(ExternalIntentParser.parse(replayedFromRecents))
     }
 
     @Test

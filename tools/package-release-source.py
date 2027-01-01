@@ -16,7 +16,8 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-CMAKE_LISTS = ROOT / "core" / "native" / "src" / "main" / "cpp" / "CMakeLists.txt"
+CMAKE_LISTS_REL = Path("core") / "native" / "src" / "main" / "cpp" / "CMakeLists.txt"
+CMAKE_LISTS = ROOT / CMAKE_LISTS_REL
 FETCHCONTENT_PATTERN = re.compile(
     r"FetchContent_Declare\(\s*(libnfs|libsmb2)\b"
     r".*?\bURL\s+(\S+)"
@@ -162,7 +163,6 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     archive_name = f"whisp-{args.version}-source.tar.gz"
     archive_path = out_dir / archive_name
-    upstream_sources = load_upstream_sources()
     mtime = commit_timestamp(args.ref)
 
     with tempfile.TemporaryDirectory() as tmp_str:
@@ -186,6 +186,7 @@ def main() -> None:
         with tarfile.open(repo_tar, "r:") as tf:
             tf.extractall(stage, filter="data")
 
+        upstream_sources = load_upstream_sources(stage / CMAKE_LISTS_REL)
         third_party = stage / "third_party"
         for name, (url, expected_sha) in upstream_sources.items():
             tarball = fetch_verified_tarball(name, url, expected_sha, tmp)

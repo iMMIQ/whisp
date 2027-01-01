@@ -10,8 +10,11 @@ import app.whisp.AppGraph
 import app.whisp.MainActivity
 import app.whisp.R
 import app.whisp.ui.shortTitle
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -24,11 +27,12 @@ object WhispShortcuts {
     const val ID_SLEEP_30 = "whisp_sleep_30"
     const val ID_STORAGE = "whisp_storage"
 
-    private val publishLock = Any()
-    private var lastPublishedKey: Pair<Boolean, String?>? = null
+    private val publishMutex = Mutex()
+    private val refreshGeneration = AtomicLong(0L)
+    @Volatile private var lastPublishedKey: Pair<Boolean, String?>? = null
 
     internal fun resetCacheForTest() {
-        synchronized(publishLock) { lastPublishedKey = null }
+        lastPublishedKey = null
     }
 
     fun reportUsed(context: Context, shortcutId: String) {
@@ -39,6 +43,7 @@ object WhispShortcuts {
 
     suspend fun refresh(context: Context, graph: AppGraph) {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
+        val generation = refreshGeneration.incrementAndGet()
         val settings = graph.settings.settingsUpdates.first()
         val latestTitle =
             if (settings.isPrivateExternalMetadata) null
@@ -51,60 +56,69 @@ object WhispShortcuts {
                 }
 
         val publishKey = settings.isPrivateExternalMetadata to latestTitle
-        val alreadyPublished = synchronized(publishLock) { lastPublishedKey == publishKey }
-        if (alreadyPublished) return
+        publishMutex.withLock {
+            if (refreshGeneration.get() != generation) return
+            if (
+                !settings.isPrivateExternalMetadata &&
+                    graph.settings.hasLoadedSettings &&
+                    graph.settings.settings.value.isPrivateExternalMetadata
+            ) {
+                return
+            }
+            if (lastPublishedKey == publishKey) return
 
-        val icon = Icon.createWithResource(context, R.drawable.ic_whisp)
-        fun shortcut(
-            id: String,
-            shortLabel: String,
-            longLabel: String,
-            action: String,
-            configure: Intent.() -> Unit = {},
-        ) =
-            ShortcutInfo.Builder(context, id)
-                .setShortLabel(shortLabel)
-                .setLongLabel(longLabel)
-                .setIcon(icon)
-                .setIntent(
-                    Intent(context, MainActivity::class.java)
-                        .setAction(action)
-                        .addFlags(
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
-                        )
-                        .apply(configure),
-                )
-                .build()
+            val icon = Icon.createWithResource(context, R.drawable.ic_whisp)
+            fun shortcut(
+                id: String,
+                shortLabel: String,
+                longLabel: String,
+                action: String,
+                configure: Intent.() -> Unit = {},
+            ) =
+                ShortcutInfo.Builder(context, id)
+                    .setShortLabel(shortLabel)
+                    .setLongLabel(longLabel)
+                    .setIcon(icon)
+                    .setIntent(
+                        Intent(context, MainActivity::class.java)
+                            .setAction(action)
+                            .addFlags(
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                            )
+                            .apply(configure),
+                    )
+                    .build()
 
-        val updated = runCatching {
-            manager.dynamicShortcuts =
-                listOf(
-                    shortcut(
-                        ID_RESUME,
-                        "继续收听",
-                        latestTitle?.let { "继续收听 · $it" } ?: "继续收听上次作品",
-                        ExternalIntentParser.ACTION_OPEN_PLAYER,
-                    ),
-                    shortcut(
-                        ID_SLEEP_30,
-                        "助眠定时",
-                        "开启 30 分钟助眠定时",
-                        ExternalIntentParser.ACTION_START_SLEEP_TIMER,
-                    ) {
-                        putExtra(ExternalIntentParser.EXTRA_MINUTES, 30)
-                    },
-                    shortcut(
-                        ID_STORAGE,
-                        "存储与缓存",
-                        "查看离线下载与在线缓存",
-                        ExternalIntentParser.ACTION_OPEN_STORAGE,
-                    ),
-                )
-            true
-        }
-            .getOrDefault(false)
-        if (updated) {
-            synchronized(publishLock) { lastPublishedKey = publishKey }
+            val updated = runCatching {
+                manager.dynamicShortcuts =
+                    listOf(
+                        shortcut(
+                            ID_RESUME,
+                            "继续收听",
+                            latestTitle?.let { "继续收听 · $it" } ?: "继续收听上次作品",
+                            ExternalIntentParser.ACTION_OPEN_PLAYER,
+                        ),
+                        shortcut(
+                            ID_SLEEP_30,
+                            "助眠定时",
+                            "开启 30 分钟助眠定时",
+                            ExternalIntentParser.ACTION_START_SLEEP_TIMER,
+                        ) {
+                            putExtra(ExternalIntentParser.EXTRA_MINUTES, 30)
+                        },
+                        shortcut(
+                            ID_STORAGE,
+                            "存储与缓存",
+                            "查看离线下载与在线缓存",
+                            ExternalIntentParser.ACTION_OPEN_STORAGE,
+                        ),
+                    )
+                true
+            }
+                .getOrDefault(false)
+            if (updated) {
+                lastPublishedKey = publishKey
+            }
         }
     }
 }

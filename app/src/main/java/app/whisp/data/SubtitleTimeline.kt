@@ -102,7 +102,27 @@ object SubtitleTimeline {
                     .trim()
             if (text.isNotBlank()) result += Cue(start, end, text)
         }
-        return result.sortedWith(compareBy<Cue> { it.startMs }.thenBy { it.endMs })
+        return coalesceSameStart(result)
+    }
+
+    private fun coalesceSameStart(cues: List<Cue>): List<Cue> {
+        if (cues.size <= 1) return cues
+        val sorted = cues.sortedWith(compareBy<Cue> { it.startMs }.thenBy { it.endMs })
+        val merged = ArrayList<Cue>(sorted.size)
+        for (cue in sorted) {
+            val last = merged.lastOrNull()
+            if (last != null && last.startMs == cue.startMs) {
+                val combined =
+                    (last.text.split('\n') + cue.text.split('\n'))
+                        .filter(String::isNotBlank)
+                        .distinct()
+                        .joinToString("\n")
+                merged[merged.lastIndex] = Cue(last.startMs, maxOf(last.endMs, cue.endMs), combined)
+            } else {
+                merged.add(cue)
+            }
+        }
+        return merged
     }
 
     private fun timed(content: String, parser: SubtitleParser): List<Cue> {
@@ -118,7 +138,7 @@ object SubtitleTimeline {
             val end = group.endTimeUs / 1000
             if (text.isNotBlank() && start >= 0 && end > start) result += Cue(start, end, text)
         }
-        return result.sortedBy { it.startMs }
+        return coalesceSameStart(result)
     }
 
     fun lrc(content: String): List<Cue> {

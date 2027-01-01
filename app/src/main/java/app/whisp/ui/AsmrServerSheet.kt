@@ -322,16 +322,24 @@ internal fun AsmrServerSheet(
                     enabled = !busy && accountInput.isNotBlank() && passwordInput.isNotEmpty(),
                     onClick = {
                         runBusy("登录失败") {
-                            val targetId =
-                                liveSource?.id ?: graph.library.addAsmrOne(name = name, root = root)
+                            val (targetId, session) =
+                                if (liveSource != null) {
+                                    liveSource.id to
+                                        graph.library.loginAsmrOne(
+                                            sourceId = liveSource.id,
+                                            username = accountInput,
+                                            password = passwordInput,
+                                            rootOverride = root,
+                                        )
+                                } else {
+                                    graph.library.addAndLoginAsmrOne(
+                                        name = name,
+                                        root = root,
+                                        username = accountInput,
+                                        password = passwordInput,
+                                    )
+                                }
                             activeSourceId = targetId
-                            val session =
-                                graph.library.loginAsmrOne(
-                                    sourceId = targetId,
-                                    username = accountInput,
-                                    password = passwordInput,
-                                    rootOverride = root,
-                                )
                             passwordInput = ""
                             infoMessage = "登录成功：${session.username}"
                             onChanged(targetId)

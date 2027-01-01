@@ -328,4 +328,70 @@ class WebDavClientTest {
             assertTrue(walked.size in 30..35)
         }
     }
+
+    @Test
+    fun rejectsEncodedSlashTraversalAndResolvesRelativeHrefsAgainstFinalRedirectUrl() =
+        runBlocking {
+            val root = "https://nas.example/dav/".toHttpUrl()
+            assertFalse(
+                WebDavClient.insideRoot(
+                    "https://nas.example/dav/..%2F..%2Fother/secret.mp3".toHttpUrl(),
+                    root,
+                ),
+            )
+            assertFalse(
+                WebDavClient.insideRoot(
+                    "https://nas.example/dav/..%5Cother/secret.mp3".toHttpUrl(),
+                    root,
+                ),
+            )
+
+            withMockServer { server ->
+                server.dispatcher =
+                    object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            return when (request.url.encodedPath) {
+                                "/dav/alias" ->
+                                    MockResponse.Builder()
+                                        .code(302)
+                                        .setHeader("Location", "/dav/real/")
+                                        .build()
+                                "/dav/real/" ->
+                                    MockResponse.Builder()
+                                        .code(207)
+                                        .body(
+                                            """
+                                            <d:multistatus xmlns:d="DAV:">
+                                              <d:response>
+                                                <d:href>/dav/real/</d:href>
+                                                <d:propstat>
+                                                  <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+                                                  <d:status>HTTP/1.1 200 OK</d:status>
+                                                </d:propstat>
+                                              </d:response>
+                                              <d:response>
+                                                <d:href>01.mp3</d:href>
+                                                <d:propstat>
+                                                  <d:prop><d:displayname/><d:getcontentlength>42</d:getcontentlength></d:prop>
+                                                  <d:status>HTTP/1.1 200 OK</d:status>
+                                                </d:propstat>
+                                              </d:response>
+                                            </d:multistatus>
+                                            """
+                                                .trimIndent(),
+                                        )
+                                        .build()
+                                else -> MockResponse.Builder().code(404).build()
+                            }
+                        }
+                    }
+                val dav = WebDavClient(OkHttpClient())
+                val source =
+                    SourceEntity("s1", "NAS", SourceKind.WEBDAV.raw, server.url("/dav/").toString())
+                val entries = dav.list(server.url("/dav/alias"), source, "")
+                val track = entries.first { !it.directory }
+                assertEquals("01.mp3", track.name)
+                assertEquals("/dav/real/01.mp3", track.url.encodedPath)
+            }
+        }
 }

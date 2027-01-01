@@ -85,8 +85,29 @@ class OfflineStore(
      * never fail with ForegroundServiceStartNotAllowedException on API 26–36.
      */
     fun removeTrackDownload(id: String) {
-        pendingRemovedDownloads.add(id)
-        onMain { media.downloadManager.removeDownload(id) }
+        val known = id in media.downloads.value || id in media.completedDownloads.value
+        if (known) pendingRemovedDownloads.add(id)
+        onMain {
+            val tracked =
+                known ||
+                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
+                    runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
+                        .getOrDefault(false)
+            if (tracked) {
+                val stillInIndex =
+                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
+                        runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
+                            .getOrDefault(false)
+                if (stillInIndex) {
+                    pendingRemovedDownloads.add(id)
+                    media.downloadManager.removeDownload(id)
+                } else {
+                    pendingRemovedDownloads.remove(id)
+                }
+            } else {
+                pendingRemovedDownloads.remove(id)
+            }
+        }
     }
 
     fun resumeDownloads() {
@@ -152,17 +173,20 @@ class OfflineStore(
         withWork(workId) { detail ->
             removeTrackDownload(trackId)
             File(library.offlineDir, trackId).delete()
-            val completedIds = media.snapshotCompletedDownloads()
+            val activeOrCompletedIds = media.snapshotActiveOrCompletedDownloadIds()
             val remainingOffline =
                 detail.tracks.any {
                     it.id != trackId &&
                         it.id !in pendingRemovedDownloads &&
-                        (it.id in completedIds || library.offlineFile(it.id) != null)
+                        (it.id in activeOrCompletedIds || library.offlineFile(it.id) != null)
                 }
             if (detail.work.sourceId == null) {
                 withContext(Dispatchers.Main.immediate) { detachTracks(setOf(trackId)) }
             }
             if (!remainingOffline) {
+                try {
+                    WorkManager.getInstance(context).cancelUniqueWork("attachments-$workId")
+                } catch (_: IllegalStateException) {}
                 library.dao.attachmentsReady(workId, false)
                 detail.attachments
                     .filterNot {
@@ -201,8 +225,19 @@ class OfflineStore(
             library.storageChanged()
         }
 
-    suspend fun downloadAttachments(id: String) =
+    suspend fun downloadAttachments(id: String, requireTrackedDownload: Boolean = false) =
         withWork(id) { detail ->
+            fun hasTrackedOffline(): Boolean {
+                val activeOrCompleted =
+                    media.snapshotActiveOrCompletedDownloadIds() - pendingRemovedDownloads
+                return detail.tracks.any {
+                    it.id in activeOrCompleted || library.offlineFile(it.id) != null
+                }
+            }
+            if (requireTrackedDownload && !hasTrackedOffline()) {
+                library.dao.attachmentsReady(id, false)
+                return@withWork
+            }
             detail.attachments.forEach { attachment ->
                 currentCoroutineContext().ensureActive()
                 if (library.offlineFile(attachment.id) == null) {
@@ -224,6 +259,22 @@ class OfflineStore(
                         }
                     }
                 }
+            }
+            if (requireTrackedDownload && !hasTrackedOffline()) {
+                detail.attachments
+                    .filterNot {
+                        it.relativePath.startsWith("_external/") ||
+                            it.relativePath.startsWith("_linked/")
+                    }
+                    .forEach { File(library.offlineDir, it.id).delete() }
+                detail.work.coverId?.let {
+                    if (!library.dao.otherOfflineCover(it, id)) {
+                        File(library.offlineDir, it).delete()
+                    }
+                }
+                library.dao.attachmentsReady(id, false)
+                library.storageChanged()
+                return@withWork
             }
             library.dao.attachmentsReady(id, true)
             library.storageChanged()
@@ -390,11 +441,12 @@ class OfflineStore(
                 latest.coverId
                     ?.takeIf { it != newId }
                     ?.let { previous ->
-                        if (!library.dao.otherCover(previous, work.id)) {
+                        val isAttachment = library.dao.attachment(previous) != null
+                        if (!isAttachment && !library.dao.otherCover(previous, work.id)) {
                             File(library.customArtworkDir, previous).delete()
                             images.removeFromMemoryAndDisk(previous)
                         }
-                        if (!library.dao.otherOfflineCover(previous, work.id)) {
+                        if (!isAttachment && !library.dao.otherOfflineCover(previous, work.id)) {
                             File(library.offlineDir, previous).delete()
                         }
                     }
@@ -404,7 +456,9 @@ class OfflineStore(
         }
 
     suspend fun removeOffline(id: String) {
-        WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
+        try {
+            WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
+        } catch (_: IllegalStateException) {}
         withWork(id) { detail ->
             detail.tracks.forEach {
                 removeTrackDownload(it.id)
@@ -450,7 +504,10 @@ class AttachmentsWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val id = inputData.getString("workId") ?: return Result.failure()
         return try {
-            (applicationContext as WhispApp).graph.offline.downloadAttachments(id)
+            (applicationContext as WhispApp)
+                .graph
+                .offline
+                .downloadAttachments(id, requireTrackedDownload = true)
             Result.success()
         } catch (e: CancellationException) {
             throw e

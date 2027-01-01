@@ -21,7 +21,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -746,14 +745,18 @@ class AsmrOneClient(
     private fun extractServerError(raw: String): String? {
         if (raw.isBlank()) return null
         val obj = runCatching { asmrJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val errorElem = obj?.get("error")
         val msg =
-            obj?.get("error")?.jsonPrimitive?.contentOrNull
-                ?: obj?.get("message")?.jsonPrimitive?.contentOrNull
+            (errorElem as? JsonPrimitive)?.contentOrNull
+                ?: ((errorElem as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
+                ?: (obj?.get("message") as? JsonPrimitive)?.contentOrNull
         return msg?.trim()?.takeIf(String::isNotEmpty)?.take(120)
     }
 
     private fun resourceUrl(value: String): HttpUrl {
-        val url = value.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) throw IOException("文件地址无效")
+        val url = trimmed.toHttpUrlOrNull() ?: root.resolve(trimmed) ?: throw IOException("文件地址无效")
         val localTest = isLoopbackHost(root.host) && url.host == root.host
         if (!((url.scheme == "https" || localTest) && url.hasNoUserInfo())) {
             throw IOException("文件地址须使用 HTTPS")

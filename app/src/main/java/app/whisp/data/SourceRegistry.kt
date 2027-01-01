@@ -404,7 +404,10 @@ class SourceRegistry(
                     ) { spec ->
                         resolveAssetSpec(spec, SourceKind.ASMRONE) { source, raw ->
                             val root = source.root.toHttpUrlOrNull() ?: throw IOException("来源地址无效")
-                            val rawParsed = raw.toHttpUrlOrNull() ?: throw IOException("文件地址无效")
+                            val rawParsed =
+                                raw.toHttpUrlOrNull()
+                                    ?: root.resolve(raw)
+                                    ?: throw IOException("文件地址无效")
                             val parsed = AsmrOneClient.rewriteOfficialMirror(rawParsed, root)
                             val localTest = isLoopbackHost(root.host) && parsed.host == root.host
                             if (

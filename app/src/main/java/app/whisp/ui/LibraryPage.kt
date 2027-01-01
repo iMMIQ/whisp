@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,12 @@ import app.whisp.R
 import app.whisp.data.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val StringSetSaver =
+    Saver<Set<String>, ArrayList<String>>(
+        save = { ArrayList(it) },
+        restore = { it.toSet() },
+    )
 
 internal enum class LibraryTab(@param:StringRes val labelRes: Int) {
     ALL(R.string.tab_library_all),
@@ -91,7 +98,8 @@ internal fun LibraryPage(
     var newPlaylistName by rememberSaveable { mutableStateOf("") }
     var quickActionWork by remember { mutableStateOf<WorkEntity?>(null) }
     var selectionMode by rememberSaveable { mutableStateOf(false) }
-    var selectedWorkIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedWorkIds by
+        rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet()) }
     var batchPlaylistWorkIds by remember { mutableStateOf<List<String>?>(null) }
     val allGridState = rememberLazyGridState()
     val allListState = rememberLazyListState()

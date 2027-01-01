@@ -24,13 +24,22 @@ internal class PlaybackLoopControls(
     private val messages: MutableSharedFlow<String>,
     private val coordinator: PlaybackCoordinator,
 ) {
-    fun startSleepTimerFromSystem(minutes: Int): kotlinx.coroutines.Job = scope.launch {
-        try {
-            coordinator.ensurePlayer()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {}
-        coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
+    private var pendingTimerJob: kotlinx.coroutines.Job? = null
+
+    fun startSleepTimerFromSystem(minutes: Int): kotlinx.coroutines.Job {
+        pendingTimerJob?.cancel()
+        val job = scope.launch {
+            try {
+                coordinator.ensurePlayer()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
+        }
+        pendingTimerJob = job
+        return job
     }
 
     fun quickBookmarkCurrent() {
@@ -91,15 +100,57 @@ internal class PlaybackLoopControls(
     }
 
     fun setTimer(minutes: Int) {
-        coordinator.activeTimer?.setMinutes(minutes)
+        pendingTimerJob?.cancel()
+        pendingTimerJob = null
+        val active = coordinator.activeTimer
+        if (active != null) {
+            active.setMinutes(minutes)
+            return
+        }
+        if (minutes <= 0) return
+        startSleepTimerFromSystem(minutes)
     }
 
     fun extendTimer(deltaMinutes: Int) {
-        coordinator.activeTimer?.extendMinutes(deltaMinutes)
+        pendingTimerJob?.cancel()
+        pendingTimerJob = null
+        val active = coordinator.activeTimer
+        if (active != null) {
+            active.extendMinutes(deltaMinutes)
+            return
+        }
+        if (deltaMinutes <= 0) return
+        pendingTimerJob = scope.launch {
+            try {
+                coordinator.ensurePlayer()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            coordinator.activeTimer?.extendMinutes(deltaMinutes)
+        }
     }
 
     fun setStopAfterTrack(enabled: Boolean) {
-        coordinator.activeTimer?.setStopAfterTrack(enabled)
+        pendingTimerJob?.cancel()
+        pendingTimerJob = null
+        val active = coordinator.activeTimer
+        if (active != null) {
+            active.setStopAfterTrack(enabled)
+            return
+        }
+        if (!enabled) return
+        pendingTimerJob = scope.launch {
+            try {
+                coordinator.ensurePlayer()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            coordinator.activeTimer?.setStopAfterTrack(true)
+        }
     }
 
     fun setLoop(start: Long, end: Long) {

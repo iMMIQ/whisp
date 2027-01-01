@@ -91,30 +91,50 @@ internal fun rememberRemainingTimerMinutes(timerEnd: Long): Int {
 }
 
 internal data class BookmarkDraft(
+    val workId: String,
     val trackId: String,
     val position: Long,
     val end: Long?,
     val title: String,
 ) {
     companion object {
-        fun fromCue(trackId: String, cue: Cue, offsetMs: Long): BookmarkDraft =
-            BookmarkDraft(
+        fun fromCue(workId: String, trackId: String, cue: Cue, offsetMs: Long): BookmarkDraft {
+            val position = (cue.startMs + offsetMs).coerceAtLeast(0L)
+            val end =
+                cue.endMs
+                    .takeIf { it < Long.MAX_VALUE }
+                    ?.let { (it + offsetMs).coerceAtLeast(0L) }
+                    ?.takeIf { it > position }
+            return BookmarkDraft(
+                workId = workId,
                 trackId = trackId,
-                position = (cue.startMs + offsetMs).coerceAtLeast(0L),
-                end =
-                    cue.endMs
-                        .takeIf { it < Long.MAX_VALUE }
-                        ?.let { (it + offsetMs).coerceAtLeast(0L) },
+                position = position,
+                end = end,
                 title = cue.text,
             )
+        }
 
-        fun atPosition(trackId: String, position: Long, title: String): BookmarkDraft =
-            BookmarkDraft(trackId, position.coerceAtLeast(0L), null, title)
+        fun atPosition(
+            workId: String,
+            trackId: String,
+            position: Long,
+            title: String,
+        ): BookmarkDraft = BookmarkDraft(workId, trackId, position.coerceAtLeast(0L), null, title)
 
-        fun forLoop(trackId: String, start: Long, end: Long, title: String): BookmarkDraft =
-            BookmarkDraft(trackId, start.coerceAtLeast(0L), end.coerceAtLeast(start), title)
+        fun forLoop(
+            workId: String,
+            trackId: String,
+            start: Long,
+            end: Long,
+            title: String,
+        ): BookmarkDraft {
+            val safeStart = start.coerceAtLeast(0L)
+            val safeEnd = end.takeIf { it > safeStart }
+            return BookmarkDraft(workId, trackId, safeStart, safeEnd, title)
+        }
 
         fun forCurrentLoop(
+            workId: String,
             trackId: String,
             state: PlaybackState,
             cues: List<Cue>,
@@ -123,6 +143,7 @@ internal data class BookmarkDraft(
             val cueIndex =
                 SubtitleTimeline.anchor(cues, (state.loopStart - offsetMs).coerceAtLeast(0L))
             return forLoop(
+                workId = workId,
                 trackId = trackId,
                 start = state.loopStart,
                 end = state.loopEnd,
@@ -138,12 +159,17 @@ internal data class BookmarkDraft(
 internal fun PlayerQueueSheet(
     queueTracks: List<TrackEntity>,
     activeTrackId: String?,
+    queueEntryKeys: List<String> = emptyList(),
+    activeQueueIndex: Int = -1,
     playing: Boolean = true,
     shuffleEnabled: Boolean = false,
     onToggleShuffle: (() -> Unit)? = null,
     onMoveTrack: ((String, Int) -> Unit)? = null,
     onRemoveTrack: ((String) -> Unit)? = null,
     onSelect: (String) -> Unit,
+    onMoveIndex: ((Int, Int) -> Unit)? = null,
+    onRemoveIndex: ((Int) -> Unit)? = null,
+    onSelectIndex: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
     detail: WorkDetails? = null,
     onSwitchSectionTrack: ((String) -> Unit)? = null,
@@ -154,18 +180,43 @@ internal fun PlayerQueueSheet(
     val listState = rememberLazyListState()
     val haptics = rememberWhispHaptics()
     var reorderMode by remember { mutableStateOf(false) }
+    val resolvedKeys =
+        remember(queueTracks, queueEntryKeys) {
+            if (
+                queueEntryKeys.size == queueTracks.size &&
+                    queueEntryKeys.distinct().size == queueTracks.size
+            ) {
+                queueEntryKeys
+            } else {
+                val seen = HashMap<String, Int>(queueTracks.size)
+                queueTracks.map { track ->
+                    val count = seen.getOrDefault(track.id, 0)
+                    seen[track.id] = count + 1
+                    if (count == 0) track.id else "${track.id}#$count"
+                }
+            }
+        }
+    val resolvedActiveIndex =
+        remember(queueTracks, activeTrackId, activeQueueIndex) {
+            if (activeQueueIndex in queueTracks.indices) activeQueueIndex
+            else queueTracks.indexOfFirst { it.id == activeTrackId }
+        }
     val activeSectionKey =
         remember(sections, activeTrackId) {
             sections.firstOrNull { section -> section.tracks.any { it.id == activeTrackId } }?.key
         }
     val remainingDurationMs =
-        remember(queueTracks, activeTrackId) {
-            val activeIdx = queueTracks.indexOfFirst { it.id == activeTrackId }.coerceAtLeast(0)
+        remember(queueTracks, resolvedActiveIndex) {
+            val activeIdx = resolvedActiveIndex.coerceAtLeast(0)
             queueTracks.drop(activeIdx).sumOf { it.durationMs.coerceAtLeast(0L) }
         }
-    LaunchedEffect(activeTrackId, queueTracks) {
-        val index = queueTracks.indexOfFirst { it.id == activeTrackId }
-        if (index > 1) listState.scrollToItem((index - 2).coerceAtLeast(0))
+    var didInitialScroll by remember { mutableStateOf(false) }
+    LaunchedEffect(queueTracks.isNotEmpty(), resolvedActiveIndex) {
+        if (!didInitialScroll && queueTracks.isNotEmpty()) {
+            didInitialScroll = true
+            if (resolvedActiveIndex > 1)
+                listState.scrollToItem((resolvedActiveIndex - 2).coerceAtLeast(0))
+        }
     }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
@@ -236,10 +287,13 @@ internal fun PlayerQueueSheet(
                 }
             }
         }
-        val showReorder = reorderMode && onMoveTrack != null && !shuffleEnabled
+        val canMove = onMoveIndex != null || onMoveTrack != null
+        val canRemove = onRemoveIndex != null || onRemoveTrack != null
+        val showReorder = reorderMode && canMove && !shuffleEnabled
         val rowHeightPx = with(LocalDensity.current) { 54.dp.toPx() }
-        var draggingTrackId by remember { mutableStateOf<String?>(null) }
+        var draggingKey by remember { mutableStateOf<String?>(null) }
         var dragAccumulatedY by remember { mutableFloatStateOf(0f) }
+        val latestKeys by rememberUpdatedState(resolvedKeys)
         val latestTracks by rememberUpdatedState(queueTracks)
         if (showReorder) {
             Text(
@@ -253,10 +307,13 @@ internal fun PlayerQueueSheet(
             state = listState,
             modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp).navigationBarsPadding(),
         ) {
-            items(queueTracks.size, key = { queueTracks[it].id }) { index ->
+            items(queueTracks.size, key = { resolvedKeys[it] }) { index ->
                 val item = queueTracks[index]
-                val isDragging = draggingTrackId == item.id
-                val isActive = item.id == activeTrackId
+                val itemKey = resolvedKeys[index]
+                val isDragging = draggingKey == itemKey
+                val isActive =
+                    if (resolvedActiveIndex in queueTracks.indices) index == resolvedActiveIndex
+                    else item.id == activeTrackId
                 Row(
                     Modifier.fillMaxWidth()
                         .then(if (reduced || isDragging) Modifier else Modifier.animateItem())
@@ -275,7 +332,8 @@ internal fun PlayerQueueSheet(
                                     if (index > 0) {
                                         add(
                                             CustomAccessibilityAction("上移曲目") {
-                                                onMoveTrack(item.id, -1)
+                                                if (onMoveIndex != null) onMoveIndex(index, -1)
+                                                else onMoveTrack?.invoke(item.id, -1)
                                                 true
                                             },
                                         )
@@ -283,7 +341,8 @@ internal fun PlayerQueueSheet(
                                     if (index < queueTracks.lastIndex) {
                                         add(
                                             CustomAccessibilityAction("下移曲目") {
-                                                onMoveTrack(item.id, 1)
+                                                if (onMoveIndex != null) onMoveIndex(index, 1)
+                                                else onMoveTrack?.invoke(item.id, 1)
                                                 true
                                             },
                                         )
@@ -301,7 +360,7 @@ internal fun PlayerQueueSheet(
                             playing = isActive && playing,
                         ) {
                             haptics.tick()
-                            onSelect(item.id)
+                            if (onSelectIndex != null) onSelectIndex(index) else onSelect(item.id)
                             dismiss()
                         }
                     }
@@ -313,39 +372,39 @@ internal fun PlayerQueueSheet(
                                     if (isDragging) ext.accent.copy(alpha = 0.16f)
                                     else Color.Transparent,
                                 )
-                                .pointerInput(item.id, rowHeightPx) {
+                                .pointerInput(itemKey, rowHeightPx) {
                                     detectDragGestures(
                                         onDragStart = {
-                                            draggingTrackId = item.id
+                                            draggingKey = itemKey
                                             dragAccumulatedY = 0f
                                             haptics.tick()
                                         },
                                         onDragEnd = {
-                                            draggingTrackId = null
+                                            draggingKey = null
                                             dragAccumulatedY = 0f
                                         },
                                         onDragCancel = {
-                                            draggingTrackId = null
+                                            draggingKey = null
                                             dragAccumulatedY = 0f
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             dragAccumulatedY += dragAmount.y
-                                            val curIdx = latestTracks.indexOfFirst {
-                                                it.id == item.id
-                                            }
+                                            val curIdx = latestKeys.indexOf(itemKey)
                                             if (curIdx >= 0) {
                                                 if (
                                                     dragAccumulatedY >= rowHeightPx &&
                                                         curIdx < latestTracks.lastIndex
                                                 ) {
-                                                    onMoveTrack(item.id, 1)
+                                                    if (onMoveIndex != null) onMoveIndex(curIdx, 1)
+                                                    else onMoveTrack?.invoke(item.id, 1)
                                                     dragAccumulatedY -= rowHeightPx
                                                     haptics.tick()
                                                 } else if (
                                                     dragAccumulatedY <= -rowHeightPx && curIdx > 0
                                                 ) {
-                                                    onMoveTrack(item.id, -1)
+                                                    if (onMoveIndex != null) onMoveIndex(curIdx, -1)
+                                                    else onMoveTrack?.invoke(item.id, -1)
                                                     dragAccumulatedY += rowHeightPx
                                                     haptics.tick()
                                                 }
@@ -362,14 +421,15 @@ internal fun PlayerQueueSheet(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        if (onRemoveTrack != null && queueTracks.size > 1) {
+                        if (canRemove && queueTracks.size > 1) {
                             IconAction(
                                 WhispIcons.Outlined.Close,
                                 "从队列移除",
                                 ext.textSecondary,
                                 haptic = HapticKind.Tick,
                             ) {
-                                onRemoveTrack(item.id)
+                                if (onRemoveIndex != null) onRemoveIndex(index)
+                                else onRemoveTrack?.invoke(item.id)
                             }
                         }
                     }
@@ -468,11 +528,15 @@ internal fun PlayerFragmentsSheet(
                             Text("设终点")
                         }
                     }
-                    if (state.loopStart >= 0L && state.loopEnd > state.loopStart) {
+                    val canSaveBookmarks = !detail.work.id.startsWith("external|")
+                    if (
+                        canSaveBookmarks && state.loopStart >= 0L && state.loopEnd > state.loopStart
+                    ) {
                         FilledTonalButton(
                             onClick = {
                                 onCreateBookmark(
                                     BookmarkDraft.forCurrentLoop(
+                                        detail.work.id,
                                         track.id,
                                         state,
                                         cues,
@@ -490,30 +554,39 @@ internal fun PlayerFragmentsSheet(
                             Text("将当前 A–B 存为循环片段")
                         }
                     }
-                    FilledTonalButton(
-                        onClick = {
-                            val position = playback.currentPosition()
-                            val cueIndex =
-                                SubtitleTimeline.anchor(
-                                    cues,
-                                    (position - trackOffsetMs).coerceAtLeast(0),
+                    if (canSaveBookmarks) {
+                        FilledTonalButton(
+                            onClick = {
+                                val position = playback.currentPosition()
+                                val cueIndex =
+                                    SubtitleTimeline.anchor(
+                                        cues,
+                                        (position - trackOffsetMs).coerceAtLeast(0),
+                                    )
+                                onCreateBookmark(
+                                    BookmarkDraft.atPosition(
+                                        detail.work.id,
+                                        track.id,
+                                        position,
+                                        cues.getOrNull(cueIndex)?.text ?: track.title,
+                                    ),
                                 )
-                            onCreateBookmark(
-                                BookmarkDraft.atPosition(
-                                    track.id,
-                                    position,
-                                    cues.getOrNull(cueIndex)?.text ?: track.title,
-                                ),
-                            )
-                            dismiss()
-                        },
-                        enabled = shownTrack != null,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(WhispIcons.Outlined.BookmarkAdd, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("保存当前位置")
+                                dismiss()
+                            },
+                            enabled = shownTrack != null,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(WhispIcons.Outlined.BookmarkAdd, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("保存当前位置")
+                        }
+                    } else {
+                        Text(
+                            "外部文件仅支持临时 A–B 循环，不支持保存片段到作品库",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.textSecondary,
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                 }
@@ -1260,7 +1333,7 @@ internal fun PlayerMoreSheet(
     onSpeedChange: (Float) -> Unit,
     onToggleBedsideDim: () -> Unit,
     onToggleNightDynamics: () -> Unit = {},
-    onOpenDetail: () -> Unit,
+    onOpenDetail: (() -> Unit)?,
     onSubtitleTune: () -> Unit,
     onSubtitlePicker: () -> Unit,
     onSubtitleSearch: () -> Unit,
@@ -1344,7 +1417,9 @@ internal fun PlayerMoreSheet(
                 PlaybackSpeedChips(currentSpeed, onSpeedChange)
             }
             Spacer(Modifier.height(4.dp))
-            actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", onOpenDetail)
+            onOpenDetail?.let { openDetail ->
+                actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", openDetail)
+            }
             if (hasWorkSubtitles) {
                 actionRow(
                     WhispIcons.Outlined.Search,

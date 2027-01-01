@@ -153,6 +153,7 @@ internal class PlaybackRuntime(
         private set
 
     private var currentTrackId: String? = null
+    private var currentMediaItemIndex: Int = C.INDEX_UNSET
     private var checkpointJob: Job? = null
     private var idleCloseJob: Job? = null
     private var idleServiceStopJob: Job? = null
@@ -240,8 +241,10 @@ internal class PlaybackRuntime(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (mediaItem?.mediaId != currentTrackId) {
+                val nextIndex = player.currentMediaItemIndex
+                if (mediaItem?.mediaId != currentTrackId || nextIndex != currentMediaItemIndex) {
                     currentTrackId = mediaItem?.mediaId
+                    currentMediaItemIndex = nextIndex
                     pausedAtElapsedMs = 0L
                     setSleepAutoStopped(false)
                     loop.onTrackTransition()
@@ -259,10 +262,15 @@ internal class PlaybackRuntime(
                     onClearPlaybackError()
                 }
                 reconcileSessionPolicies()
-                val id = player.currentMediaItem?.mediaId ?: return
+                val item = player.currentMediaItem ?: return
+                val id = item.mediaId
+                val clip = item.clippingConfiguration
+                val isClipped =
+                    clip.startPositionMs > 0L || clip.endPositionMs != C.TIME_END_OF_SOURCE
                 val duration = player.duration
                 if (
-                    duration > 0 &&
+                    !isClipped &&
+                        duration > 0 &&
                         (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)
                 ) {
                     ioScope.launch { onUpdateDuration(id, duration) }
@@ -275,7 +283,8 @@ internal class PlaybackRuntime(
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                loop.onTimelineChanged()
+                currentMediaItemIndex = player.currentMediaItemIndex
+                loop.onTimelineChanged(reason)
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
@@ -294,18 +303,28 @@ internal class PlaybackRuntime(
                     pausedAtElapsedMs = 0L
                     setSleepAutoStopped(false)
                 }
-                if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
+                if (
+                    oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId ||
+                        oldPosition.mediaItemIndex != newPosition.mediaItemIndex
+                ) {
                     val oldItem = oldPosition.mediaItem
+                    val oldClipStart =
+                        oldItem?.clippingConfiguration?.startPositionMs?.coerceAtLeast(0L) ?: 0L
                     val oldPos = oldPosition.positionMs.coerceAtLeast(0L)
                     savePosition(oldItem, oldPos)
+                    val absoluteOldPos = oldPos + oldClipStart
                     // ProgressWriter coalesces by workId so the immediate new-track save below can
                     // overwrite oldItem before flush; persist oldItem's per-track resume position.
                     if (
                         oldItem != null &&
-                            oldPos > 0L &&
+                            absoluteOldPos > 0L &&
                             oldItem.mediaMetadata.extras?.getString("workId") != null
                     ) {
-                        rememberTrackPositionDebounced(oldItem.mediaId, oldPos, immediate = false)
+                        rememberTrackPositionDebounced(
+                            oldItem.mediaId,
+                            absoluteOldPos,
+                            immediate = false,
+                        )
                     }
                 }
                 reconcileSessionPolicies()
@@ -835,7 +854,8 @@ internal class PlaybackRuntime(
     private fun savePosition(item: MediaItem?, position: Long, immediate: Boolean = false) {
         val id = item?.mediaId ?: return
         val workId = item.mediaMetadata.extras?.getString("workId") ?: return
-        val clamped = position.coerceAtLeast(0L)
+        val clipStart = item.clippingConfiguration.startPositionMs.coerceAtLeast(0L)
+        val clamped = position.coerceAtLeast(0L) + clipStart
         val updatedAt = maxOf(clock.currentTimeMillis(), lastSavedUpdatedAt + 1L)
         lastSavedUpdatedAt = updatedAt
         // Persists both progress and per-track position atomically via LibraryStore's

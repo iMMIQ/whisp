@@ -30,7 +30,9 @@ import app.whisp.DlsiteLoginActivity
 import app.whisp.R
 import app.whisp.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -98,35 +100,58 @@ internal fun SourcesPage(
             }
         }
 
-    val offlineBundle by
+    val offlineTrackIndex by
         produceState(
-            Pair(emptyMap<String, List<String>>(), emptyList<WorkEntity>()),
+            Triple(
+                emptyList<String>(),
+                emptyMap<String, List<String>>(),
+                emptyMap<String, Int>(),
+            ),
             graph,
             downloadKeys,
         ) {
             val ids = downloadKeys.toList()
             value =
-                if (ids.isEmpty()) emptyMap<String, List<String>>() to emptyList()
-                else
+                if (ids.isEmpty()) {
+                    Triple(emptyList(), emptyMap(), emptyMap())
+                } else {
                     withContext(Dispatchers.IO) {
-                        val workIds =
-                            chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }
-                                .mapTo(LinkedHashSet()) { it.workId }
-                                .toList()
-                        if (workIds.isEmpty()) emptyMap<String, List<String>>() to emptyList()
-                        else {
-                            val tracksByWork =
+                        val trackedTracks = chunkedQuery(ids) { graph.library.dao.tracksByIds(it) }
+                        val trackedByWork = trackedTracks.groupBy({ it.workId }, { it.id })
+                        val workIds = trackedByWork.keys.toList()
+                        if (workIds.isEmpty()) {
+                            Triple(emptyList(), emptyMap(), emptyMap())
+                        } else {
+                            val totalCounts =
                                 chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }
-                                    .groupBy({ it.workId }, { it.id })
-                            val resolvedWorks =
-                                chunkedQuery(workIds) { graph.library.dao.worksByIds(it) }
-                                    .sortedByDescending { it.addedAt }
-                            tracksByWork to resolvedWorks
+                                    .groupingBy { it.workId }
+                                    .eachCount()
+                            Triple(workIds, trackedByWork, totalCounts)
                         }
                     }
+                }
         }
-    val trackIdsByWork = offlineBundle.first
-    val offlineWorks = offlineBundle.second
+    val offlineWorkIds = offlineTrackIndex.first
+    val trackedTrackIdsByWork = offlineTrackIndex.second
+    val totalTrackCountByWork = offlineTrackIndex.third
+    // Observe WorkEntity rows reactively so offlineAttachments flips immediately when
+    // AttachmentsWorker finishes instead of freezing at "下载中 · 100%".
+    val offlineWorks by
+        remember(graph, offlineWorkIds) {
+                if (offlineWorkIds.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    val chunks = offlineWorkIds.chunked(900)
+                    if (chunks.size == 1) {
+                        graph.library.dao.observeWorksByIds(chunks[0])
+                    } else {
+                        combine(chunks.map { graph.library.dao.observeWorksByIds(it) }) { arrays ->
+                            arrays.asIterable().flatten().sortedByDescending { it.addedAt }
+                        }
+                    }
+                }
+            }
+            .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val ext = whispColors
     val reduced = LocalReducedMotion.current
@@ -316,15 +341,21 @@ internal fun SourcesPage(
                 }
             }
             items(offlineWorks, key = { it.id }, contentType = { "offline-work" }) { work ->
-                val trackIds = trackIdsByWork[work.id].orEmpty()
+                val trackedTrackIds = trackedTrackIdsByWork[work.id].orEmpty()
+                val totalTrackCount = totalTrackCountByWork[work.id] ?: trackedTrackIds.size
                 OfflineWorkRow(
                     graph = graph,
                     work = work,
-                    trackIds = trackIds,
+                    trackedTrackIds = trackedTrackIds,
+                    totalTrackCount = totalTrackCount,
                     modifier = if (reduced) Modifier else Modifier.animateItem(),
                     openWork = openWork,
                     onRemove = { confirmingRemoveOffline = work },
-                    onRetry = { runAction { graph.offline.downloadWork(work.id) } },
+                    onRetry = { retryIds ->
+                        if (retryIds.isNotEmpty()) {
+                            runAction { graph.offline.downloadTracks(work.id, retryIds) }
+                        }
+                    },
                 )
             }
         }
@@ -425,9 +456,12 @@ internal fun SourcesPage(
 
 private data class OfflineWorkUiState(
     val complete: Boolean = false,
+    val partial: Boolean = false,
     val failed: Boolean = false,
     val paused: Boolean = false,
     val percentage: Int = 0,
+    val completedCount: Int = 0,
+    val failedIds: List<String> = emptyList(),
 )
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -435,34 +469,59 @@ private data class OfflineWorkUiState(
 private fun OfflineWorkRow(
     graph: AppGraph,
     work: WorkEntity,
-    trackIds: List<String>,
+    trackedTrackIds: List<String>,
+    totalTrackCount: Int,
     modifier: Modifier = Modifier,
     openWork: (String) -> Unit,
     onRemove: () -> Unit,
-    onRetry: () -> Unit,
+    onRetry: (List<String>) -> Unit,
 ) {
     val ext = whispColors
     val uiState by
-        remember(work.id, work.offlineAttachments, trackIds) {
+        remember(work.id, work.offlineAttachments, trackedTrackIds, totalTrackCount) {
                 graph.media.downloads
                     .map { downloads ->
-                        val states = trackIds.mapNotNull { downloads[it] }
-                        val complete =
-                            work.offlineAttachments &&
-                                trackIds.all { downloads[it]?.state == Download.STATE_COMPLETED }
-                        val failed = states.any { it.state == Download.STATE_FAILED }
+                        val states = trackedTrackIds.mapNotNull { downloads[it] }
+                        val completedCount = states.count { it.state == Download.STATE_COMPLETED }
+                        val failedIds =
+                            states
+                                .filter { it.state == Download.STATE_FAILED }
+                                .map { it.request.id }
                         val active = states.any {
                             it.state == Download.STATE_DOWNLOADING ||
                                 it.state == Download.STATE_QUEUED
                         }
+                        val allTrackedDone =
+                            trackedTrackIds.isNotEmpty() &&
+                                states.size == trackedTrackIds.size &&
+                                completedCount == trackedTrackIds.size
+                        val complete = work.offlineAttachments && allTrackedDone
+                        val partial = complete && completedCount < totalTrackCount
+                        val failed = failedIds.isNotEmpty()
                         val paused =
                             !complete &&
                                 !active &&
                                 states.any { it.state == Download.STATE_STOPPED }
                         val pct =
-                            states.map { it.percentDownloaded.takeIf { v -> v >= 0 } ?: 0f }.sum() /
-                                trackIds.size.coerceAtLeast(1)
-                        OfflineWorkUiState(complete, failed, paused, pct.toInt().coerceIn(0, 100))
+                            if (trackedTrackIds.isEmpty()) 0
+                            else {
+                                val sum = states.sumOf {
+                                    if (it.state == Download.STATE_COMPLETED) 100.0
+                                    else
+                                        (it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f)
+                                            .toDouble()
+                                }
+                                (sum / trackedTrackIds.size).toInt().coerceIn(0, 100)
+                            }
+                        OfflineWorkUiState(
+                            complete = complete,
+                            partial = partial,
+                            failed = failed,
+                            paused = paused,
+                            percentage = pct,
+                            completedCount = completedCount,
+                            failedIds = failedIds,
+                        )
                     }
                     .distinctUntilChanged()
             }
@@ -492,6 +551,8 @@ private fun OfflineWorkRow(
                 )
                 Text(
                     when {
+                        uiState.complete && uiState.partial ->
+                            "已离线保存 · ${uiState.completedCount}/$totalTrackCount 曲"
                         uiState.complete -> "已离线保存"
                         uiState.failed -> "下载失败"
                         uiState.paused -> "已暂停 · ${uiState.percentage}%"
@@ -513,7 +574,7 @@ private fun OfflineWorkRow(
                     "重试下载",
                     ext.textSecondary,
                     haptic = HapticKind.Tick,
-                    action = onRetry,
+                    action = { onRetry(uiState.failedIds.ifEmpty { trackedTrackIds }) },
                 )
             }
             IconAction(

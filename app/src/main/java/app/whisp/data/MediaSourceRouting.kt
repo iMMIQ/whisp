@@ -193,9 +193,18 @@ class MediaSourceRouting(
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    private val localWithDownloadCacheFactory: DataSource.Factory by lazy {
+        CacheDataSource.Factory()
+            .setCache(downloadCache)
+            .setCacheWriteDataSinkFactory(null)
+            .setUpstreamDataSourceFactory(localDirectFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
     /**
-     * Routes local content:// and file:// media directly to DefaultDataSource so local and
-     * offline-asset playback never writes redundant copies into the online streaming cache.
+     * Routes local content:// and file:// media through downloadCache (read-only) before falling
+     * back to DefaultDataSource, so offline-pinned local SAF tracks still play after the original
+     * document or source is removed while normal local playback never writes to streamingCache.
      */
     val playbackFactory: DataSource.Factory by lazy {
         DataSource.Factory {
@@ -203,9 +212,12 @@ class MediaSourceRouting(
                 override fun open(spec: DataSpec): Long {
                     val scheme = spec.uri.scheme?.lowercase()
                     val delegate =
-                        if (scheme == "file" || scheme == "content")
-                            localDirectFactory.createDataSource()
-                        else cachedPlaybackFactory.createDataSource()
+                        if (scheme == "file" || scheme == "content") {
+                            if (spec.key != null) localWithDownloadCacheFactory.createDataSource()
+                            else localDirectFactory.createDataSource()
+                        } else {
+                            cachedPlaybackFactory.createDataSource()
+                        }
                     return attachActive(delegate).open(spec)
                 }
             }
@@ -362,6 +374,16 @@ class MediaSourceRouting(
         downloadManager.downloadIndex.getDownload(trackId)?.state == Download.STATE_COMPLETED
 
     fun snapshotCompletedDownloads(): Set<String> = readDownloads(Download.STATE_COMPLETED).keys
+
+    fun snapshotActiveOrCompletedDownloadIds(): Set<String> =
+        readDownloads(
+                Download.STATE_QUEUED,
+                Download.STATE_STOPPED,
+                Download.STATE_DOWNLOADING,
+                Download.STATE_COMPLETED,
+                Download.STATE_RESTARTING,
+            )
+            .keys
 
     fun snapshotAllDownloadIds(): Set<String> = readDownloads().keys
 

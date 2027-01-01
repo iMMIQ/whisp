@@ -27,6 +27,27 @@ internal class AsmrLibrarySync(
     var officialMirrorCandidates: List<String> = AsmrOneClient.MIRROR_PRESETS
     private val mirrorFailoverLock = Mutex()
 
+    internal fun isSameMirrorCluster(rootA: String, rootB: String): Boolean {
+        if (rootA.trim().trimEnd('/') == rootB.trim().trimEnd('/')) return true
+        val urlA = rootA.toHttpUrlOrNull() ?: return false
+        val urlB = rootB.toHttpUrlOrNull() ?: return false
+        if (AsmrOneClient.sameTrustCluster(urlA.host, urlB.host)) return true
+        val customTestPool = officialMirrorCandidates !== AsmrOneClient.MIRROR_PRESETS
+        if (!customTestPool) return false
+        val normA = runCatching {
+            AsmrOneClient.normalizeRootUrl(urlA.toString()).toString()
+        }
+            .getOrNull()
+        val normB = runCatching {
+            AsmrOneClient.normalizeRootUrl(urlB.toString()).toString()
+        }
+            .getOrNull()
+        return normA != null &&
+            normB != null &&
+            normA in officialMirrorCandidates &&
+            normB in officialMirrorCandidates
+    }
+
     private fun isRetriableMirrorError(error: Throwable): Boolean {
         if (error is CancellationException) return false
         val chain = generateSequence(error) { it.cause }.take(6).toList()
@@ -181,7 +202,8 @@ internal class AsmrLibrarySync(
                 withMirrorFallback(sourceId) { _, client ->
                     client.work(id).also { require(it.id == id) { "作品编号不匹配" } }
                 }
-            val previousDetails = library.readDlsiteDetails(catalog.workId)
+            val workId = catalog.workIdFor(sourceId)
+            val previousDetails = library.readDlsiteDetails(workId)
             val official =
                 try {
                     metadataClient.work(catalog.rj).withPrevious(previousDetails)
@@ -203,7 +225,8 @@ internal class AsmrLibrarySync(
 
     suspend fun addPreview(preview: AsmrPreview): String =
         withContext(Dispatchers.IO) {
-            library.withWorkLock(preview.work.workId) { commitPreview(preview) }
+            val workId = preview.work.workIdFor(preview.sourceId)
+            library.withWorkLock(workId) { commitPreview(preview) }
         }
 
     suspend fun importWork(
@@ -213,7 +236,7 @@ internal class AsmrLibrarySync(
         existingOnly: Boolean = false,
     ): String =
         withContext(Dispatchers.IO) {
-            val workId = stableId("asmr.one|work|$id")
+            val workId = asmrWorkId(sourceId, id)
             library.withWorkLock(workId) {
                 val source = library.dao.source(sourceId) ?: error("来源已移除")
                 if (existingOnly && library.dao.work(workId) == null) return@withWorkLock workId
@@ -225,15 +248,16 @@ internal class AsmrLibrarySync(
     private suspend fun commitPreview(preview: AsmrPreview): String {
         val sourceId = preview.sourceId
         val work = preview.work
+        val workId = work.workIdFor(sourceId)
         val indexed = preview.indexed
         val generation = System.currentTimeMillis()
         val source = library.dao.source(sourceId) ?: error("来源已移除")
         val client = sources.asmrClient(source)
-        val previous = library.dao.work(work.workId)
+        val previous = library.dao.work(workId)
         if (previous?.offlineAttachments == true) {
             val hasCustomCover =
                 previous.coverId?.let { File(library.customArtworkDir, it).isFile } == true
-            val coverId = work.coverId
+            val coverId = work.coverIdFor(sourceId)
             val coverUrl = work.coverUrl
             if (!hasCustomCover && coverId != null && coverUrl != null) {
                 val target = File(library.offlineDir, coverId)
@@ -267,8 +291,8 @@ internal class AsmrLibrarySync(
             withContext(Dispatchers.Main.immediate) { detachTracks(obsoleteTracks.toSet()) }
         }
         merger.removeObsoleteDownloads(obsoleteTracks)
-        library.invalidateResumeWork(work.workId)
+        library.invalidateResumeWork(workId)
         library.storageChanged()
-        return work.workId
+        return workId
     }
 }

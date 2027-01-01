@@ -10,8 +10,12 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -30,6 +34,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -46,6 +51,10 @@ import app.whisp.data.AttachmentEntity
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -187,18 +196,37 @@ internal fun PdfViewerDialog(
     val targetWidthPx = remember(containerWidthPx) { containerWidthPx.coerceIn(720, 2048) }
 
     var session by remember(attachment.id) { mutableStateOf<PdfSession?>(null) }
+    val sessionHolder = remember(attachment.id) { AtomicReference<PdfSession?>(null) }
+    val disposed = remember(attachment.id) { AtomicBoolean(false) }
     var loading by remember(attachment.id) { mutableStateOf(true) }
     var error by remember(attachment.id) { mutableStateOf<String?>(null) }
     var nightInvert by rememberSaveable { mutableStateOf(true) }
-    val zoomScaleState = remember { mutableFloatStateOf(1f) }
-    val panXState = remember { mutableFloatStateOf(0f) }
+    val zoomScaleState = remember(attachment.id) { mutableFloatStateOf(1f) }
+    val panXState = remember(attachment.id) { mutableFloatStateOf(0f) }
+    val panYState = remember(attachment.id) { mutableFloatStateOf(0f) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val listState = rememberLazyListState()
+    val isUnzoomed by
+        remember(attachment.id) {
+            derivedStateOf { zoomScaleState.floatValue <= 1.02f }
+        }
     // Quantize render width to discrete tiers (1x / 2x) so pinch gestures never thrash
     // PdfRenderer or evict cached pages on intermediate touch frames.
-    val zoomTier by remember { derivedStateOf { if (zoomScaleState.floatValue >= 1.45f) 2 else 1 } }
+    val zoomTier by
+        remember(attachment.id) {
+            derivedStateOf { if (zoomScaleState.floatValue >= 1.45f) 2 else 1 }
+        }
     val effectiveRenderWidthPx =
         remember(targetWidthPx, zoomTier) { (targetWidthPx * zoomTier).coerceIn(720, 2048) }
+
+    DisposableEffect(attachment.id) {
+        onDispose {
+            disposed.set(true)
+            sessionHolder.getAndSet(null)?.let { active ->
+                graph.scope.launch(Dispatchers.IO) { active.close() }
+            }
+        }
+    }
 
     LaunchedEffect(attachment.id) {
         loading = true
@@ -228,8 +256,20 @@ internal fun PdfViewerDialog(
                     throw t
                 }
             }
-            session = loaded
+            val created = loaded
             loaded = null
+            if (created != null) {
+                if (disposed.get()) {
+                    created.close()
+                } else {
+                    sessionHolder.getAndSet(created)?.close()
+                    if (disposed.get()) {
+                        sessionHolder.getAndSet(null)?.close()
+                    } else {
+                        session = created
+                    }
+                }
+            }
         } catch (e: CancellationException) {
             loaded?.close()
             throw e
@@ -254,15 +294,6 @@ internal fun PdfViewerDialog(
                     active.renderPage(nextIndex, effectiveRenderWidthPx)
                 }
             }
-    }
-
-    DisposableEffect(session) {
-        val current = session
-        onDispose {
-            if (current != null) {
-                graph.scope.launch(Dispatchers.IO) { current.close() }
-            }
-        }
     }
 
     Dialog(
@@ -301,6 +332,7 @@ internal fun PdfViewerDialog(
                     onReset = {
                         zoomScaleState.floatValue = 1f
                         panXState.floatValue = 0f
+                        panYState.floatValue = 0f
                     },
                 )
                 IconAction(
@@ -319,31 +351,126 @@ internal fun PdfViewerDialog(
                     .fillMaxWidth()
                     .clipToBounds()
                     .onSizeChanged { viewportSize = it }
-                    .pointerInput(Unit) {
+                    .pointerInput(attachment.id) {
                         detectTapGestures(
-                            onDoubleTap = {
+                            onDoubleTap = { tap ->
                                 if (zoomScaleState.floatValue > 1.05f) {
                                     zoomScaleState.floatValue = 1f
                                     panXState.floatValue = 0f
+                                    panYState.floatValue = 0f
                                 } else {
-                                    zoomScaleState.floatValue = 2.0f
-                                    panXState.floatValue = 0f
+                                    val target = 2.0f
+                                    val maxPanX =
+                                        ((viewportSize.width * (target - 1f)) / 2f).coerceAtLeast(
+                                            0f,
+                                        )
+                                    val maxPanY =
+                                        ((viewportSize.height * (target - 1f)) / 2f).coerceAtLeast(
+                                            0f,
+                                        )
+                                    zoomScaleState.floatValue = target
+                                    panXState.floatValue =
+                                        ((viewportSize.width / 2f - tap.x) * (target - 1f))
+                                            .coerceIn(-maxPanX, maxPanX)
+                                    panYState.floatValue =
+                                        ((viewportSize.height / 2f - tap.y) * (target - 1f))
+                                            .coerceIn(-maxPanY, maxPanY)
                                 }
                             },
                         )
                     }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextZoom = (zoomScaleState.floatValue * zoom).coerceIn(1f, 3f)
-                            zoomScaleState.floatValue = nextZoom
-                            if (nextZoom <= 1.02f) {
-                                panXState.floatValue = 0f
-                            } else {
-                                val maxPanX =
-                                    ((viewportSize.width * (nextZoom - 1f)) / 2f).coerceAtLeast(0f)
-                                panXState.floatValue =
-                                    (panXState.floatValue + pan.x).coerceIn(-maxPanX, maxPanX)
-                            }
+                    .pointerInput(attachment.id) {
+                        val slopPx = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            var gestureActive = false
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) {
+                                    if (gestureActive) event.changes.forEach { it.consume() }
+                                    break
+                                }
+                                val zoomChange = if (pressedCount > 1) event.calculateZoom() else 1f
+                                val panChange = event.calculatePan()
+                                totalDx += panChange.x
+                                totalDy += panChange.y
+                                val oldZoom = zoomScaleState.floatValue
+                                val shouldHandle =
+                                    gestureActive ||
+                                        pressedCount > 1 ||
+                                        (oldZoom > 1.02f && hypot(totalDx, totalDy) > slopPx)
+                                if (shouldHandle) {
+                                    gestureActive = true
+                                    val nextZoom = (oldZoom * zoomChange).coerceIn(1f, 3f)
+                                    zoomScaleState.floatValue = nextZoom
+                                    if (nextZoom <= 1.02f) {
+                                        panXState.floatValue = 0f
+                                        panYState.floatValue = 0f
+                                    } else {
+                                        val maxPanX =
+                                            ((viewportSize.width * (nextZoom - 1f)) / 2f)
+                                                .coerceAtLeast(0f)
+                                        val maxPanY =
+                                            ((viewportSize.height * (nextZoom - 1f)) / 2f)
+                                                .coerceAtLeast(0f)
+                                        if (pressedCount > 1 && abs(nextZoom - oldZoom) > 0.0001f) {
+                                            val centroid =
+                                                event.calculateCentroid(useCurrent = true)
+                                            val cx = viewportSize.width / 2f
+                                            val cy = viewportSize.height / 2f
+                                            val ratio = nextZoom / oldZoom
+                                            panXState.floatValue =
+                                                ((panXState.floatValue - (centroid.x - cx)) *
+                                                        ratio + (centroid.x - cx) + panChange.x)
+                                                    .coerceIn(-maxPanX, maxPanX)
+                                            panYState.floatValue =
+                                                ((panYState.floatValue - (centroid.y - cy)) *
+                                                        ratio + (centroid.y - cy) + panChange.y)
+                                                    .coerceIn(-maxPanY, maxPanY)
+                                        } else {
+                                            panXState.floatValue =
+                                                (panXState.floatValue + panChange.x).coerceIn(
+                                                    -maxPanX,
+                                                    maxPanX,
+                                                )
+                                            var remainingY = panChange.y
+                                            if (remainingY < 0f && panYState.floatValue > 0f) {
+                                                val take = minOf(-remainingY, panYState.floatValue)
+                                                panYState.floatValue -= take
+                                                remainingY += take
+                                            } else if (
+                                                remainingY > 0f && panYState.floatValue < 0f
+                                            ) {
+                                                val take = minOf(remainingY, -panYState.floatValue)
+                                                panYState.floatValue += take
+                                                remainingY -= take
+                                            }
+                                            if (abs(remainingY) > 0.01f) {
+                                                val unscaledScroll = remainingY / nextZoom
+                                                val consumedUnscaled =
+                                                    listState.dispatchRawDelta(unscaledScroll)
+                                                val leftoverScreen =
+                                                    remainingY - consumedUnscaled * nextZoom
+                                                if (abs(leftoverScreen) > 0.01f) {
+                                                    panYState.floatValue =
+                                                        (panYState.floatValue + leftoverScreen)
+                                                            .coerceIn(-maxPanY, maxPanY)
+                                                }
+                                            } else {
+                                                panYState.floatValue =
+                                                    panYState.floatValue.coerceIn(-maxPanY, maxPanY)
+                                            }
+                                        }
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -379,12 +506,14 @@ internal fun PdfViewerDialog(
                         } else {
                             LazyColumn(
                                 state = listState,
+                                userScrollEnabled = isUnzoomed,
                                 modifier =
                                     Modifier.fillMaxSize().graphicsLayer {
                                         val s = zoomScaleState.floatValue
                                         scaleX = s
                                         scaleY = s
                                         translationX = panXState.floatValue
+                                        translationY = panYState.floatValue
                                     },
                                 contentPadding =
                                     PaddingValues(horizontal = 12.dp, vertical = 14.dp),

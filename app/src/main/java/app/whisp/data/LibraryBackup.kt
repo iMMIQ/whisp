@@ -16,10 +16,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToStream
+import kotlinx.serialization.json.intOrNull
 
 private val backupJson = Json {
     ignoreUnknownKeys = true
@@ -106,10 +110,11 @@ data class BackupPlaylist(
  * relative paths so progress / bookmarks / playlists / per-track subtitle settings migrate cleanly
  * across sources for the same RJ/VJ.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class WhispBackupSnapshot(
-    val version: Int = 2,
-    val exportedAt: Long = System.currentTimeMillis(),
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val version: Int = 2,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val exportedAt: Long = System.currentTimeMillis(),
     val settings: Settings = Settings(),
     val deviceAudioProfiles: Map<String, DeviceAudioProfile> = emptyMap(),
     val sleepStartAnchor: PersistedSleepAnchor? = null,
@@ -134,7 +139,13 @@ object LibraryBackup {
     fun encode(snapshot: WhispBackupSnapshot): String = backupJson.encodeToString(snapshot)
 
     fun decode(raw: String): WhispBackupSnapshot {
-        val decoded = backupJson.decodeFromString<WhispBackupSnapshot>(raw)
+        val element = backupJson.parseToJsonElement(raw)
+        val obj = element as? JsonObject ?: throw IllegalArgumentException("无效的备份文件格式")
+        val versionValue =
+            (obj["version"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                ?: throw IllegalArgumentException("不是有效的 Whisp 备份文件")
+        require(versionValue == 2) { "不支持的备份文件版本（v$versionValue）" }
+        val decoded = backupJson.decodeFromJsonElement(WhispBackupSnapshot.serializer(), obj)
         require(decoded.version == 2) { "不支持的备份文件版本（v${decoded.version}）" }
         return decoded
     }

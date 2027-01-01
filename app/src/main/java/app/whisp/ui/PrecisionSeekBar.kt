@@ -36,9 +36,13 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -127,8 +131,6 @@ internal fun PrecisionSeekBar(
     var snappedBookmark by remember { mutableStateOf<Long?>(null) }
     var showFineHint by remember { mutableStateOf(false) }
     var barWidthPx by remember { mutableIntStateOf(0) }
-    var pillWidthPx by remember { mutableIntStateOf(0) }
-    var pillHeightPx by remember { mutableIntStateOf(0) }
     val seek by rememberUpdatedState(onSeek)
     val update by rememberUpdatedState(onPreview)
     val updateBounds by rememberUpdatedState(onFineBounds)
@@ -136,6 +138,7 @@ internal fun PrecisionSeekBar(
     val positionLookup by rememberUpdatedState(positionProvider)
     val currentBookmarks by rememberUpdatedState(bookmarkPositions)
     val haptics = rememberWhispHaptics()
+    val currentHaptics by rememberUpdatedState(haptics)
     val density = LocalDensity.current
     val reduced = LocalReducedMotion.current
     val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -233,22 +236,38 @@ internal fun PrecisionSeekBar(
             val usableWidth = (barWidthPx - padPx * 2f).coerceAtLeast(1f)
             val fraction = ((currentPreview - start).toFloat() / span).coerceIn(0f, 1f)
             val centerX = padPx + fraction * usableWidth
-            val maxLeft = (barWidthPx - pillWidthPx).coerceAtLeast(0)
-            val pillLeft = (centerX - pillWidthPx / 2f).roundToInt().coerceIn(0, maxLeft)
-            // Float cleanly above the thumb so fingers never occlude the timestamp or cue preview.
-            val aboveOffsetY = -(pillHeightPx + with(density) { 26.dp.toPx() }.roundToInt())
+            // Float cleanly above the thumb in physical left-to-right coordinates regardless of
+            // layout direction so RTL mirroring never reverses pill tracking.
+            val aboveGapPx = with(density) { 26.dp.toPx() }.roundToInt()
+            val popupPositionProvider =
+                remember(centerX, aboveGapPx) {
+                    object : PopupPositionProvider {
+                        override fun calculatePosition(
+                            anchorBounds: IntRect,
+                            windowSize: IntSize,
+                            layoutDirection: LayoutDirection,
+                            popupContentSize: IntSize,
+                        ): IntOffset {
+                            val maxLeft =
+                                (anchorBounds.width - popupContentSize.width).coerceAtLeast(0)
+                            val pillLeft =
+                                (centerX - popupContentSize.width / 2f)
+                                    .roundToInt()
+                                    .coerceIn(0, maxLeft)
+                            return IntOffset(
+                                x = anchorBounds.left + pillLeft,
+                                y = anchorBounds.top - popupContentSize.height - aboveGapPx,
+                            )
+                        }
+                    }
+                }
             val caption = previewCaptionProvider?.invoke(currentPreview)?.takeIf { it.isNotBlank() }
             Popup(
-                alignment = Alignment.TopStart,
-                offset = IntOffset(pillLeft, aboveOffsetY),
+                popupPositionProvider = popupPositionProvider,
                 properties = PopupProperties(focusable = false, clippingEnabled = false),
             ) {
                 Column(
-                    Modifier.onSizeChanged {
-                            pillWidthPx = it.width
-                            pillHeightPx = it.height
-                        }
-                        .widthIn(max = 264.dp)
+                    Modifier.widthIn(max = 264.dp)
                         .whispGlassSurface(
                             shape = RoundedCornerShape(16.dp),
                             borderColor =
@@ -364,7 +383,7 @@ internal fun PrecisionSeekBar(
                         preview = session.positionMs
                         fine = false
                         snappedBookmark = null
-                        haptics.tick()
+                        currentHaptics.tick()
                         scrubbingChange?.invoke(true)
                         update(preview)
                         updateBounds?.invoke(null)
@@ -399,7 +418,7 @@ internal fun PrecisionSeekBar(
                                         .minByOrNull { abs(it - rawNext) }
                                         ?.takeIf { abs(it - rawNext) <= snapThresholdMs }
                                 if (magneticTarget != null && magneticTarget != lastSnapped) {
-                                    haptics.tick()
+                                    currentHaptics.tick()
                                 }
                                 lastSnapped = magneticTarget
                                 snappedBookmark = magneticTarget
@@ -408,7 +427,7 @@ internal fun PrecisionSeekBar(
                                 fine = session.fine
                                 if (fine) lastFineRange = session.rangeStart..session.rangeEnd
                                 if (fine != wasFine) {
-                                    haptics.tick()
+                                    currentHaptics.tick()
                                     updateBounds?.invoke(
                                         if (fine) session.rangeStart..session.rangeEnd else null,
                                     )

@@ -30,6 +30,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.whisp.data.WhispImage
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -175,21 +176,29 @@ internal fun WhispImageLightbox(
                         val velocityTracker = VelocityTracker()
                         var crossedThreshold = false
                         var dismissing = false
+                        var zoomingOrPanning = false
                         var totalDx = 0f
                         var totalDy = 0f
                         do {
                             val event = awaitPointerEvent()
                             val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount == 0) break
-                            val zoomChange = event.calculateZoom()
+                            if (pressedCount == 0) {
+                                if (zoomingOrPanning || dismissing) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                                break
+                            }
+                            val zoomChange = if (pressedCount > 1) event.calculateZoom() else 1f
                             val panChange = event.calculatePan()
                             totalDx += panChange.x
                             totalDy += panChange.y
                             if (
-                                pressedCount > 1 ||
-                                    liveScale > 1.02f ||
-                                    abs(zoomChange - 1f) > 0.01f
+                                zoomingOrPanning ||
+                                    pressedCount > 1 ||
+                                    abs(zoomChange - 1f) > 0.01f ||
+                                    (liveScale > 1.02f && hypot(totalDx, totalDy) > slopPx)
                             ) {
+                                zoomingOrPanning = true
                                 dismissing = false
                                 val nextScale = (liveScale * zoomChange).coerceIn(1f, 4f)
                                 val clamped =
@@ -204,7 +213,9 @@ internal fun WhispImageLightbox(
                                 liveDismissY = 0f
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             } else if (
-                                dismissing || (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx))
+                                liveScale <= 1.02f &&
+                                    (dismissing ||
+                                        (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx)))
                             ) {
                                 dismissing = true
                                 val nextY = liveDismissY + panChange.y
@@ -230,10 +241,10 @@ internal fun WhispImageLightbox(
                             } else {
                                 val start = liveDismissY
                                 dismissJob?.cancel()
-                                settlingDismiss = true
                                 var launched: Job? = null
                                 launched = scope.launch {
                                     dismissYAnim.snapTo(start)
+                                    settlingDismiss = true
                                     liveDismissY = 0f
                                     dismissYAnim.animateTo(
                                         0f,

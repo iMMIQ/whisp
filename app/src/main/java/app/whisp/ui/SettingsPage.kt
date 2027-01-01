@@ -465,10 +465,11 @@ internal fun SettingsPage(
                                 TextButton(
                                     onClick = {
                                         haptics.tick()
+                                        val clearedCount = savedDeviceProfiles.size
                                         scope.launch {
                                             graph.settings.clearDeviceAudioProfiles()
                                             graph.messages.tryEmit(
-                                                "已清空 ${savedDeviceProfiles.size} 组耳机听感记忆",
+                                                "已清空 $clearedCount 组耳机听感记忆",
                                             )
                                         }
                                     },

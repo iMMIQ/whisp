@@ -229,8 +229,10 @@ class LibrarySync(
                             library.dao.deleteBookmarksForTracks(chunk)
                             library.dao.deleteTracks(chunk)
                         }
-                        attachmentsToDelete.chunked(500).forEach {
-                            library.dao.deleteAttachments(it)
+                        attachmentsToDelete.chunked(500).forEach { chunk ->
+                            library.dao.clearPrimarySubtitleRefs(chunk)
+                            library.dao.clearSecondarySubtitleRefs(chunk)
+                            library.dao.deleteAttachments(chunk)
                         }
                         if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
                         tracksToUpsert.chunked(500).forEach { library.dao.putTracks(it) }
@@ -269,9 +271,13 @@ class LibrarySync(
                     if (scanOwners[id] !== owner)
                         throw CancellationException("扫描已被替换").apply { initCause(error) }
                     library.dao.source(id)?.let { latest ->
+                        val rootMatches =
+                            latest.root == source.root ||
+                                (source.kindType == SourceKind.ASMRONE &&
+                                    asmrSync.isSameMirrorCluster(latest.root, source.root))
                         if (
                             latest.kind == source.kind &&
-                                latest.root == source.root &&
+                                rootMatches &&
                                 latest.username == source.username &&
                                 (dlsiteClient != null || latest.secret == source.secret)
                         ) {
@@ -449,7 +455,11 @@ class LibrarySync(
                 library.dao.deleteBookmarksForTracks(batch)
                 library.dao.deleteTracks(batch)
             }
-            attachmentsToDelete.chunked(500).forEach { library.dao.deleteAttachments(it) }
+            attachmentsToDelete.chunked(500).forEach { batch ->
+                library.dao.clearPrimarySubtitleRefs(batch)
+                library.dao.clearSecondarySubtitleRefs(batch)
+                library.dao.deleteAttachments(batch)
+            }
             if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
         }
     }

@@ -406,10 +406,14 @@ class DlsiteClient(
             if (tag in setOf("script", "style", "iframe", "form", "noscript")) return
             if (tag == "img") {
                 flush()
-                val raw = node.attr("data-src").ifBlank { node.attr("src") }
-                val absolute = root.resolve(raw)?.toString().orEmpty()
-                optionalImage(absolute)?.let {
-                    blocks += DlsiteBlock("image", cleanText(node.attr("alt")), it)
+                val raw = node.attr("data-src").trim().ifBlank { node.attr("src").trim() }
+                if (raw.isNotEmpty() && !raw.startsWith("#") && !raw.startsWith("?")) {
+                    val resolved = root.resolve(raw)
+                    if (resolved != null && resolved.encodedPath != "/") {
+                        optionalImage(resolved.toString())?.let {
+                            blocks += DlsiteBlock("image", cleanText(node.attr("alt")), it)
+                        }
+                    }
                 }
                 return
             }

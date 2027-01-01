@@ -36,25 +36,30 @@ object ExternalIntentParser {
 
     fun parse(intent: Intent?): ExternalLaunchAction? {
         if (intent == null) return null
-        return when (intent.action) {
-            ACTION_OPEN_PLAYER -> ExternalLaunchAction.OpenPlayer
-            ACTION_OPEN_STORAGE -> ExternalLaunchAction.OpenStorage
-            ACTION_START_SLEEP_TIMER ->
-                ExternalLaunchAction.StartSleepTimer(
-                    intent.getIntExtra(EXTRA_MINUTES, 30).coerceIn(1, 180),
-                )
-            Intent.ACTION_SEND -> {
-                val text =
-                    intent.getStringExtra(Intent.EXTRA_TEXT)
-                        ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-                text?.let(::parseTextPayload)
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+        return try {
+            when (intent.action) {
+                ACTION_OPEN_PLAYER -> ExternalLaunchAction.OpenPlayer
+                ACTION_OPEN_STORAGE -> ExternalLaunchAction.OpenStorage
+                ACTION_START_SLEEP_TIMER ->
+                    ExternalLaunchAction.StartSleepTimer(
+                        intent.getIntExtra(EXTRA_MINUTES, 30).coerceIn(1, 180),
+                    )
+                Intent.ACTION_SEND -> {
+                    val text =
+                        intent.getStringExtra(Intent.EXTRA_TEXT)
+                            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                    text?.let(::parseTextPayload)
+                }
+                Intent.ACTION_PROCESS_TEXT -> {
+                    val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                    text?.let(::parseTextPayload)
+                }
+                Intent.ACTION_VIEW -> parseViewIntent(intent)
+                else -> null
             }
-            Intent.ACTION_PROCESS_TEXT -> {
-                val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
-                text?.let(::parseTextPayload)
-            }
-            Intent.ACTION_VIEW -> parseViewIntent(intent)
-            else -> null
+        } catch (_: RuntimeException) {
+            null
         }
     }
 

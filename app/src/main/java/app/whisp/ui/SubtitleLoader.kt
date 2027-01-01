@@ -170,9 +170,20 @@ class SubtitleLoader(
         preloadedAttachments: List<AttachmentEntity>? = null,
     ): Pair<String?, String?> {
         if (selection != null) {
-            val primary = selection.primaryId ?: track.subtitleId
-            val secondary = selection.secondaryId?.takeIf { it != primary }
-            return primary to secondary
+            val validIds =
+                preloadedAttachments?.mapTo(HashSet()) { it.id }
+                    ?: withContext(Dispatchers.IO) {
+                        val ids = listOfNotNull(selection.primaryId, selection.secondaryId)
+                        if (ids.isEmpty()) emptySet()
+                        else library.dao.attachmentsByIds(ids).mapTo(HashSet()) { it.id }
+                    }
+            val validPrimary = selection.primaryId?.takeIf { it in validIds }
+            val validSecondary = selection.secondaryId?.takeIf { it in validIds }
+            if (validPrimary != null || validSecondary != null) {
+                val primary = validPrimary ?: track.subtitleId ?: validSecondary
+                val secondary = validSecondary?.takeIf { it != primary }
+                return primary to secondary
+            }
         }
         if (
             preferredPrimaryLang == SubtitleLang.AUTO && preferredSecondaryLang == SubtitleLang.NONE

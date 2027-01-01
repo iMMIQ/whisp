@@ -391,6 +391,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                 borrowed.first.closeQuietly()
                 if (!borrowed.third) throw firstError
                 val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
+                if (freshGen != borrowed.second) throw firstError
                 val fresh = connect()
                 borrowed = Triple(fresh, freshGen, false)
                 try {

@@ -113,4 +113,50 @@ class DlsiteDetailsTest {
         assertEquals("更新社团", merged.circle)
         assertEquals(old, old.copy(productFetchedAt = 0).preserving(old))
     }
+
+    @Test
+    fun incompleteFallbackPreservesNewFieldsOverIncompleteStatisticsStub() {
+        val statsStub =
+            DlsiteDetails(
+                rj = "RJ00000001",
+                statistics = DlsiteStatistics(rating = 4.9, fetchedAt = 100L),
+                completeProduct = false,
+            )
+        val ajaxFallback =
+            DlsiteDetails(
+                rj = "RJ00000001",
+                circle = "示例社团",
+                circleId = "RG12345",
+                released = "2026-02-01",
+                ageRating = "全年龄",
+                formats = listOf("WAV"),
+                translated = true,
+                translationLanguage = "CHI_HANS",
+                originalRj = "RJ00000099",
+                summary = "摘要文本",
+                images = listOf("https://img.dlsite.jp/sample.jpg"),
+                completeProduct = false,
+            )
+        val merged = ajaxFallback.preserving(statsStub)
+        assertEquals("示例社团", merged.circle)
+        assertEquals("RG12345", merged.circleId)
+        assertEquals("2026-02-01", merged.released)
+        assertEquals("全年龄", merged.ageRating)
+        assertEquals(listOf("WAV"), merged.formats)
+        assertTrue(merged.translated)
+        assertEquals("CHI_HANS", merged.translationLanguage)
+        assertEquals("RJ00000099", merged.originalRj)
+        assertEquals("摘要文本", merged.summary)
+        assertEquals(listOf("https://img.dlsite.jp/sample.jpg"), merged.images)
+        assertEquals(4.9, merged.statistics!!.rating!!, 0.001)
+    }
+
+    @Test
+    fun descriptionSkipsEmptyOrFragmentImageAttributes() {
+        val page =
+            """<h1 id='work_name'>示例</h1><div class='work_parts_container'><img src=''><img src='#'><img data-src='?q=1'><img src='/'><img alt='no-src'><img src='//img.dlsite.jp/valid.jpg'></div>"""
+        val blocks = client.parseDescription("RJ00000001", page)
+        assertEquals(1, blocks.size)
+        assertEquals("https://img.dlsite.jp/valid.jpg", blocks.single().url)
+    }
 }

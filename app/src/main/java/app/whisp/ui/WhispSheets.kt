@@ -175,29 +175,35 @@ internal fun WhispSheet(
 ) {
     val colors = whispColors
     val currentDismissible by rememberUpdatedState(dismissible)
+    val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
+    var programmaticDismiss by remember { mutableStateOf(false) }
     val sheet =
         rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-            confirmValueChange = { target -> target != SheetValue.Hidden || currentDismissible },
+            confirmValueChange = { target ->
+                target != SheetValue.Hidden || currentDismissible || programmaticDismiss
+            },
         )
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
     val dismiss = {
         if (!closing) {
             closing = true
+            programmaticDismiss = true
             scope.launch {
                 try {
                     sheet.hide()
-                    if (!sheet.isVisible) onDismissRequest()
+                    if (!sheet.isVisible) currentOnDismissRequest()
                 } finally {
+                    programmaticDismiss = false
                     closing = false
                 }
             }
         }
     }
     ModalBottomSheet(
-        onDismissRequest = { if (currentDismissible) onDismissRequest() },
+        onDismissRequest = { if (currentDismissible) currentOnDismissRequest() },
         sheetState = sheet,
         sheetGesturesEnabled = dismissible,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),

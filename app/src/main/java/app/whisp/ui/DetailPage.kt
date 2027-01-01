@@ -61,7 +61,7 @@ internal fun WorkDetailScreen(
     val libraryWorkId =
         when (target) {
             is WorkDetailTarget.Library -> target.workId
-            is WorkDetailTarget.AsmrPreview -> stableId("asmr.one|work|${target.asmrId}")
+            is WorkDetailTarget.AsmrPreview -> asmrWorkId(target.sourceId, target.asmrId)
             is WorkDetailTarget.DlsiteOwned ->
                 stableId("dlsite|${target.sourceId}|${target.workno}")
         }
@@ -79,6 +79,7 @@ internal fun WorkDetailScreen(
     var previewError by remember(target) { mutableStateOf<String?>(null) }
     var previewAuthRequired by remember(target) { mutableStateOf(false) }
     var showPreviewServerSheet by rememberSaveable(libraryWorkId) { mutableStateOf(false) }
+    var serverSheetSourceId by rememberSaveable(libraryWorkId) { mutableStateOf<String?>(null) }
     var officialPlayerWorkno by remember(target) { mutableStateOf<String?>(null) }
     var savingPreview by remember(target) { mutableStateOf(false) }
     var previewReload by remember(target) { mutableIntStateOf(0) }
@@ -143,7 +144,10 @@ internal fun WorkDetailScreen(
             showPreviewServerSheet = showPreviewServerSheet,
             onRetry = { previewReload++ },
             onOpenServerSheet = { showPreviewServerSheet = true },
-            onDismissServerSheet = { showPreviewServerSheet = false },
+            onDismissServerSheet = {
+                showPreviewServerSheet = false
+                serverSheetSourceId = null
+            },
             back = back,
         )
         return
@@ -166,6 +170,15 @@ internal fun WorkDetailScreen(
     var playlistAddTarget by remember { mutableStateOf<PlaylistAddRequest?>(null) }
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
 
+    LaunchedEffect(inLibrary) {
+        if (!inLibrary) {
+            information = false
+            downloadManage = false
+            downloadSectionPicker = false
+            confirmRemoveOffline = false
+        }
+    }
+
     val asmrSourceForReview =
         remember(target, detail.work.sourceId, sourceList) {
             when (target) {
@@ -182,8 +195,27 @@ internal fun WorkDetailScreen(
                         ?: sourceList.firstOrNull {
                             it.kindType == SourceKind.ASMRONE && it.secret.isNotBlank()
                         }
+                        ?: sourceList.firstOrNull {
+                            it.id == detail.work.sourceId && it.kindType == SourceKind.ASMRONE
+                        }
+                        ?: sourceList.firstOrNull { it.kindType == SourceKind.ASMRONE }
             }
         }
+    val serverSheetSource =
+        remember(serverSheetSourceId, asmrSourceForReview, sourceList) {
+            val pinnedId = serverSheetSourceId
+            if (pinnedId != null) {
+                sourceList.firstOrNull { it.id == pinnedId && it.kindType == SourceKind.ASMRONE }
+            } else {
+                asmrSourceForReview
+            }
+        }
+    LaunchedEffect(showPreviewServerSheet, serverSheetSource) {
+        if (showPreviewServerSheet && serverSheetSource == null) {
+            showPreviewServerSheet = false
+            serverSheetSourceId = null
+        }
+    }
     val asmrNumericWorkId =
         remember(target, detail.work.rj) {
             when (target) {
@@ -260,37 +292,58 @@ internal fun WorkDetailScreen(
         remember(detail.work.id, detail.work.offlineAttachments, detail.tracks) {
                 graph.media.downloads
                     .map { allDownloads ->
-                        val trackStates = detail.tracks.mapNotNull { allDownloads[it.id] }
-                        val complete =
-                            detail.work.offlineAttachments &&
-                                detail.tracks.isNotEmpty() &&
-                                detail.tracks.all {
-                                    allDownloads[it.id]?.state == Download.STATE_COMPLETED
-                                }
-                        val active = trackStates.any {
+                        val tracked = detail.tracks.mapNotNull { allDownloads[it.id] }
+                        val trackedCount = tracked.size
+                        val completedCount = tracked.count { it.state == Download.STATE_COMPLETED }
+                        val failed = tracked.any { it.state == Download.STATE_FAILED }
+                        val activeAudio = tracked.any {
                             it.state == Download.STATE_DOWNLOADING ||
                                 it.state == Download.STATE_QUEUED
                         }
+                        val allTrackedDone = trackedCount > 0 && completedCount == trackedCount
+                        val completeAll =
+                            detail.work.offlineAttachments &&
+                                allTrackedDone &&
+                                trackedCount == detail.tracks.size
+                        val partialOffline =
+                            detail.work.offlineAttachments &&
+                                allTrackedDone &&
+                                trackedCount < detail.tracks.size
+                        val finalizingAttachments =
+                            allTrackedDone && !detail.work.offlineAttachments
+                        val active = activeAudio || finalizingAttachments
                         val paused =
-                            !complete &&
+                            !completeAll &&
+                                !partialOffline &&
                                 !active &&
-                                trackStates.any { it.state == Download.STATE_STOPPED }
+                                tracked.any { it.state == Download.STATE_STOPPED }
                         val pct =
-                            if (detail.tracks.isEmpty()) 0f
+                            if (trackedCount == 0) 0f
                             else {
                                 val raw =
-                                    trackStates
-                                        .map { it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f }
-                                        .sum() / (detail.tracks.size * 100f)
+                                    tracked
+                                        .map {
+                                            if (it.state == Download.STATE_COMPLETED) 100f
+                                            else it.percentDownloaded.takeIf { v -> v >= 0f } ?: 0f
+                                        }
+                                        .sum() / (trackedCount * 100f)
                                 ((raw.coerceIn(0f, 1f) * 100f).toInt()) / 100f
                             }
-                        WorkDownloadSummary(complete, active, paused, pct)
+                        WorkDownloadSummary(
+                            offline = completeAll,
+                            partialOffline = partialOffline,
+                            downloading = active,
+                            paused = paused,
+                            failed = failed,
+                            progress = pct,
+                            completedCount = completedCount,
+                            trackedCount = trackedCount,
+                            totalCount = detail.tracks.size,
+                        )
                     }
                     .distinctUntilChanged()
             }
-            .collectAsStateWithLifecycle(
-                initialValue = WorkDownloadSummary(false, false, false, 0f),
-            )
+            .collectAsStateWithLifecycle(initialValue = WorkDownloadSummary())
 
     val sections =
         remember(detail.tracks, settings.editionPreference) {
@@ -391,8 +444,7 @@ internal fun WorkDetailScreen(
         } else null
 
     val onDownloadClick: () -> Unit = {
-        val (offline, downloading, downloadPaused) = downloadSummary
-        if (offline || downloading || downloadPaused) {
+        if (downloadSummary.hasAnyDownload) {
             downloadManage = true
         } else if (sections.size > 1) {
             downloadSectionPicker = true
@@ -453,7 +505,10 @@ internal fun WorkDetailScreen(
                         onDownloadClick = onDownloadClick,
                         onOpenInfo = { information = true },
                         onOpenAsmrReview = { showAsmrReviewSheet = true },
-                        onOpenPreviewServerSheet = { showPreviewServerSheet = true },
+                        onOpenPreviewServerSheet = {
+                            serverSheetSourceId = asmrSourceForReview?.id
+                            showPreviewServerSheet = true
+                        },
                         onOpenWork = openWork,
                         onLinkSiblingSubtitles = ::linkSiblingSubtitles,
                         onPlayPrimary = {
@@ -626,7 +681,10 @@ internal fun WorkDetailScreen(
                             onDownloadClick = onDownloadClick,
                             onOpenInfo = { information = true },
                             onOpenAsmrReview = { showAsmrReviewSheet = true },
-                            onOpenPreviewServerSheet = { showPreviewServerSheet = true },
+                            onOpenPreviewServerSheet = {
+                                serverSheetSourceId = asmrSourceForReview?.id
+                                showPreviewServerSheet = true
+                            },
                             onOpenWork = openWork,
                             onLinkSiblingSubtitles = ::linkSiblingSubtitles,
                             onPlayPrimary = {
@@ -784,6 +842,31 @@ internal fun WorkDetailScreen(
         onSetPlaylistAddTarget = { playlistAddTarget = it },
         downloadManage = downloadManage,
         onDismissDownloadManage = { downloadManage = false },
+        onOpenDownloadMore = {
+            downloadManage = false
+            if (sections.size > 1) {
+                downloadSectionPicker = true
+            } else {
+                runMessageAction("已开始离线下载", "下载失败") {
+                    graph.offline.downloadWork(detail.work.id)
+                }
+            }
+        },
+        onRetryFailedDownloads = {
+            val allDownloads = graph.media.downloads.value
+            val failedIds =
+                detail.tracks
+                    .mapNotNull { allDownloads[it.id] }
+                    .filter { it.state == Download.STATE_FAILED }
+                    .map { it.request.id }
+            val trackedIds = detail.tracks.mapNotNull { allDownloads[it.id]?.request?.id }
+            val targets = failedIds.ifEmpty { trackedIds }
+            if (targets.isNotEmpty()) {
+                runMessageAction("已重新加入下载队列", "重试下载失败") {
+                    graph.offline.downloadTracks(detail.work.id, targets)
+                }
+            }
+        },
         confirmRemoveOffline = confirmRemoveOffline,
         onSetConfirmRemoveOffline = { confirmRemoveOffline = it },
         information = information,
@@ -791,9 +874,16 @@ internal fun WorkDetailScreen(
         showAsmrReviewSheet = showAsmrReviewSheet,
         onDismissAsmrReviewSheet = { showAsmrReviewSheet = false },
         showPreviewServerSheet = showPreviewServerSheet,
-        onOpenPreviewServerSheet = { showPreviewServerSheet = true },
-        onDismissPreviewServerSheet = { showPreviewServerSheet = false },
+        onOpenPreviewServerSheet = {
+            serverSheetSourceId = asmrSourceForReview?.id
+            showPreviewServerSheet = true
+        },
+        onDismissPreviewServerSheet = {
+            showPreviewServerSheet = false
+            serverSheetSourceId = null
+        },
         asmrSourceForReview = asmrSourceForReview,
+        serverSheetSource = serverSheetSource,
         asmrNumericWorkId = asmrNumericWorkId,
         asmrReviewState = asmrReviewState,
         onAsmrReviewUpdated = { asmrReviewState = it },

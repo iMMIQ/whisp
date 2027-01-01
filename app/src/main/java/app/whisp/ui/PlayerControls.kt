@@ -56,13 +56,13 @@ internal data class PlayerSubtitleViewState(
 @Stable
 internal data class PlayerSheetActions(
     val onToggleFavorite: () -> Unit,
-    val onOpenWorkDetail: () -> Unit,
+    val onOpenWorkDetail: (() -> Unit)?,
     val onAmbientPalette: (AmbientPalette) -> Unit,
     val onToggleBedsideDim: () -> Unit,
     val onExtendTimerQuick: () -> Unit,
     val onDirectSeekCue: (Cue) -> Unit,
     val onLongPressSubtitle: (Cue) -> Unit,
-    val onSaveLoopAsBookmark: () -> Unit,
+    val onSaveLoopAsBookmark: (() -> Unit)?,
     val onToggleInlineAb: () -> Unit,
     val onCloseInlineAb: () -> Unit,
     val onOpenQueue: () -> Unit,
@@ -80,16 +80,18 @@ internal fun rememberScrubCaptionProvider(
     cues: List<Cue>,
     bookmarks: List<BookmarkEntity>,
     subtitleOffsetMs: Long,
+    clipStartMs: Long = 0L,
 ): ((Long) -> String?)? =
-    remember(cues, bookmarks, subtitleOffsetMs) {
+    remember(cues, bookmarks, subtitleOffsetMs, clipStartMs) {
         if (cues.isEmpty() && bookmarks.isEmpty()) null
         else
             { posMs ->
+                val trackPosMs = posMs + clipStartMs
                 val nearBookmark =
                     bookmarks
-                        .minByOrNull { abs(it.positionMs - posMs) }
-                        ?.takeIf { abs(it.positionMs - posMs) <= 2_500L }
-                val adjusted = (posMs - subtitleOffsetMs).coerceAtLeast(0L)
+                        .minByOrNull { abs(it.positionMs - trackPosMs) }
+                        ?.takeIf { abs(it.positionMs - trackPosMs) <= 2_500L }
+                val adjusted = (trackPosMs - subtitleOffsetMs).coerceAtLeast(0L)
                 val cueText =
                     if (cues.isNotEmpty())
                         cues.getOrNull(SubtitleTimeline.current(cues, adjusted))?.text
@@ -220,8 +222,14 @@ internal fun PlayerTimeline(
         remember(state.trackId, track.id) {
             { if (state.trackId == track.id) buffered.value else 0L }
         }
-    val bookmarkPositions = remember(bookmarks) { bookmarks.map { it.positionMs } }
-    val previewCaptionProvider = rememberScrubCaptionProvider(cues, bookmarks, subtitleOffsetMs)
+    val clipStartMs = if (state.trackId == track.id) state.clipStartMs else 0L
+    val bookmarkPositions =
+        remember(bookmarks, clipStartMs) {
+            if (clipStartMs <= 0L) bookmarks.map { it.positionMs }
+            else bookmarks.mapNotNull { (it.positionMs - clipStartMs).takeIf { rel -> rel >= 0L } }
+        }
+    val previewCaptionProvider =
+        rememberScrubCaptionProvider(cues, bookmarks, subtitleOffsetMs, clipStartMs)
     Column(Modifier.padding(horizontal = 18.dp)) {
         key(track.id) {
             PrecisionSeekBar(
@@ -288,6 +296,7 @@ internal fun ActiveModifiersRow(
     settings: Settings,
     trackOffsetMs: Long,
     markA: Long,
+    effectiveSpeed: Float = state.speed,
     workVolumeDb: Float = 0f,
     onToggleBedsideDim: () -> Unit = {},
     onExtendTimerQuick: () -> Unit = {},
@@ -302,7 +311,7 @@ internal fun ActiveModifiersRow(
     val pills =
         remember(
             ext,
-            state.speed,
+            effectiveSpeed,
             state.shuffleEnabled,
             settings.bedsideDimMode,
             settings.swapChannels,
@@ -334,11 +343,11 @@ internal fun ActiveModifiersRow(
                         )
                     }
                 }
-                if (abs(state.speed - 1f) > 0.01f)
+                if (abs(effectiveSpeed - 1f) > 0.01f)
                     add(
                         StatusPillSpec(
                             "mod-speed",
-                            formatSpeedLabel(state.speed),
+                            formatSpeedLabel(effectiveSpeed),
                             ext.accent,
                             onOpenPreferences,
                         ),
@@ -495,7 +504,7 @@ internal fun InlineAbLoopBar(
     lastCleared: LoopState?,
     enabled: Boolean,
     playback: PlaybackCoordinator,
-    onSaveLoop: () -> Unit,
+    onSaveLoop: (() -> Unit)?,
     onClose: () -> Unit,
 ) {
     val ext = whispColors
@@ -558,7 +567,7 @@ internal fun InlineAbLoopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (state.loopStart >= 0L) {
+            if (state.loopStart >= 0L && onSaveLoop != null) {
                 IconAction(
                     WhispIcons.Outlined.BookmarkAdd,
                     "存为循环片段",
@@ -686,19 +695,22 @@ private fun UtilityActionSlot(
 private fun LiveSubtitleTeaserPill(
     playback: PlaybackCoordinator,
     subtitles: PlayerSubtitleViewState,
+    clipStartMs: Long = 0L,
     onOpenSubtitles: () -> Unit,
 ) {
     // Isolate 10Hz positionMs collection inside this leaf pill so cover-focus mode never
     // recomposes PlayerControls or SwipeableCoverArtwork on timeline ticks.
     val timeline = playback.positionMs.collectAsStateWithLifecycle()
     val teaserText by
-        remember(subtitles.cues, subtitles.trackOffsetMs, subtitles.embeddedSubtitle) {
+        remember(subtitles.cues, subtitles.trackOffsetMs, subtitles.embeddedSubtitle, clipStartMs) {
             derivedStateOf {
                 if (subtitles.cues.isNotEmpty()) {
                     val idx =
                         SubtitleTimeline.current(
                             subtitles.cues,
-                            (timeline.value - subtitles.trackOffsetMs).coerceAtLeast(0L),
+                            (timeline.value + clipStartMs - subtitles.trackOffsetMs).coerceAtLeast(
+                                0L,
+                            ),
                         )
                     subtitles.cues.getOrNull(idx)?.text
                 } else {
@@ -758,9 +770,13 @@ internal fun PlayerControls(
     // preventing 60-120Hz recomposition of the entire PlayerControls tree during seeks.
     val scrubPreviewState = remember(track.id) { mutableStateOf<Long?>(null) }
 
+    val clipStartMs = if (state.trackId == track.id) state.clipStartMs else 0L
+    val effectiveSpeed = if (shownTrack != null) state.speed else settings.playbackSpeed
+
     fun jumpCue(delta: Int) {
         if (subtitles.cues.isEmpty() || shownTrack == null) return
-        val adjusted = (playback.currentPosition() - subtitles.trackOffsetMs).coerceAtLeast(0L)
+        val adjusted =
+            (playback.currentPosition() + clipStartMs - subtitles.trackOffsetMs).coerceAtLeast(0L)
         val current = SubtitleTimeline.anchor(subtitles.cues, adjusted)
         actions.onDirectSeekCue(
             subtitles.cues[(current + delta).coerceIn(0, subtitles.cues.lastIndex)],
@@ -825,6 +841,7 @@ internal fun PlayerControls(
                                 LiveSubtitleTeaserPill(
                                     playback = playback,
                                     subtitles = subtitles,
+                                    clipStartMs = clipStartMs,
                                     onOpenSubtitles = onSwitchToSubtitles,
                                 )
                             }
@@ -844,6 +861,7 @@ internal fun PlayerControls(
                     onDirectSeek = actions.onDirectSeekCue,
                     onLongPress = actions.onLongPressSubtitle,
                     alignLeft = settings.subtitleAlignLeft,
+                    clipStartMs = clipStartMs,
                     onOpenSearch = actions.onOpenSubtitleSearch,
                     onOpenTune = actions.onOpenSubtitleTune,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -884,6 +902,7 @@ internal fun PlayerControls(
                     settings = settings,
                     trackOffsetMs = subtitles.trackOffsetMs,
                     markA = markA,
+                    effectiveSpeed = effectiveSpeed,
                     workVolumeDb = detail.work.volumeOffsetDb,
                     onToggleBedsideDim = actions.onToggleBedsideDim,
                     onExtendTimerQuick = actions.onExtendTimerQuick,
@@ -1086,9 +1105,9 @@ internal fun PlayerControls(
                     action = actions.onOpenTimer,
                 )
             }
-            val speedActive = abs(state.speed - 1f) > 0.01f
+            val speedActive = abs(effectiveSpeed - 1f) > 0.01f
             UtilityActionSlot(
-                badgeText = if (speedActive) formatSpeedLabel(state.speed) else null,
+                badgeText = if (speedActive) formatSpeedLabel(effectiveSpeed) else null,
                 showDot = !speedActive && settings.hasDspEffects,
             ) {
                 IconAction(

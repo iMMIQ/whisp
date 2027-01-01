@@ -8,6 +8,7 @@ import app.whisp.AppGraph
 import app.whisp.WhispApp
 import app.whisp.playback.SleepTimer
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 abstract class WhispTileService : TileService() {
@@ -24,8 +25,13 @@ abstract class WhispTileService : TileService() {
 
     protected fun ensureListening() {
         if (stateJob?.isActive == true) return
-        val playback = graph.playbackOrNull() ?: return
-        stateJob = graph.mainScope.launch { playback.state.collect { syncTile() } }
+        stateJob =
+            graph.mainScope.launch {
+                if (graph.playbackOrNull() == null) {
+                    graph.playbackInitialized.first { it }
+                }
+                graph.playback.state.collect { syncTile() }
+            }
     }
 
     override fun onStopListening() {

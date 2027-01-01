@@ -261,4 +261,48 @@ class LibraryIndexerTest {
         val matchedScript = indexed.attachments.first { it.id == track.scriptId }
         assertEquals("01_intro.txt", matchedScript.relativePath)
     }
+
+    @Test
+    fun detectsFolderLanguagesPrefersFilenameLanguageAndMatchesDoubleExtLangSubtitles() {
+        assertEquals("zh", LibraryIndexer.subtitleLanguage("zh/01.vtt"))
+        assertEquals("ja", LibraryIndexer.subtitleLanguage("subtitles/ja/01.vtt"))
+        assertEquals("zh", LibraryIndexer.subtitleLanguage("ZH Sub/01.vtt"))
+        assertEquals("ja", LibraryIndexer.subtitleLanguage("汉化字幕/01.ja.vtt"))
+
+        val indexed =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("RJ00000020 Demo/intro.mp3", "content://1", false, 100),
+                    FileEntry("RJ00000020 Demo/intro.mp3.zh.vtt", "content://2", false, 50),
+                    FileEntry("RJ00000020 Demo/intro.mp3.ja.srt", "content://3", false, 50),
+                ),
+                "local",
+            )
+        val track = indexed.tracks.single()
+        assertNotNull(track.subtitleId)
+        val (primary, secondary) =
+            LibraryIndexer.pickAutoSubtitles(
+                track = track,
+                attachments = indexed.attachments,
+                primaryLang = SubtitleLang.ZH,
+                secondaryLang = SubtitleLang.JA,
+            )
+        assertEquals("intro.mp3.zh.vtt", indexed.attachments.first { it.id == primary }.fileName)
+        assertEquals("intro.mp3.ja.srt", indexed.attachments.first { it.id == secondary }.fileName)
+    }
+
+    @Test
+    fun rootBonusNamedTxtRemainsScriptAndBindsTrack() {
+        val indexed =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("07_bonus.mp3", "content://root/07_bonus.mp3", false),
+                    FileEntry("07_bonus.txt", "content://root/07_bonus.txt", false),
+                ),
+                sourceId = "s1",
+            )
+        val script = indexed.attachments.single()
+        assertEquals("script", script.kind)
+        assertEquals(script.id, indexed.tracks.single().scriptId)
+    }
 }

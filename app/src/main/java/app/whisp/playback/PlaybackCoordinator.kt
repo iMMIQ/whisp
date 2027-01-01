@@ -41,10 +41,19 @@ class PlaybackCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     initialUiStartedCount: Int = 0,
 ) {
-    val state = MutableStateFlow(PlaybackState())
+    val state =
+        MutableStateFlow(
+            PlaybackState(
+                timerStartAnchor =
+                    settings.sleepStartAnchor.value?.let {
+                        TimerStartAnchor(it.trackId, it.positionMs, it.workId)
+                    },
+            ),
+        )
     val positionMs = MutableStateFlow(0L)
     val bufferedMs = MutableStateFlow(0L)
     val queueTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
+    val queueEntryKeys = MutableStateFlow<List<String>>(emptyList())
     val openingTrackId = MutableStateFlow<String?>(null)
     val embeddedSubtitle = MutableStateFlow("")
     val playerFlow = MutableStateFlow<Player?>(null)
@@ -82,6 +91,16 @@ class PlaybackCoordinator(
                         speakerGuardPrompt.value = null
                         pendingSpeakerAction = null
                     }
+                }
+            }
+        }
+        scope.launch {
+            settings.sleepStartAnchor.collect { persisted ->
+                val anchor =
+                    activeTimer?.lastStartAnchor
+                        ?: persisted?.let { TimerStartAnchor(it.trackId, it.positionMs, it.workId) }
+                if (state.value.timerStartAnchor != anchor) {
+                    state.update { it.copy(timerStartAnchor = anchor) }
                 }
             }
         }
@@ -262,10 +281,15 @@ class PlaybackCoordinator(
         playerFlow.value = null
         queueSnapshot.clear()
         activeErrorInfo = null
-        state.value = PlaybackState()
+        val persistedAnchor =
+            settings.sleepStartAnchor.value?.let {
+                TimerStartAnchor(it.trackId, it.positionMs, it.workId)
+            }
+        state.value = PlaybackState(timerStartAnchor = persistedAnchor)
         positionMs.value = 0L
         bufferedMs.value = 0L
         queueTracks.value = emptyList()
+        queueEntryKeys.value = emptyList()
         embeddedSubtitle.value = ""
         loopDraftStart.value = -1L
         lastClearedLoop.value = null
@@ -566,6 +590,15 @@ class PlaybackCoordinator(
         player.seekTo(clamped)
     }
 
+    fun seekAndPlay(position: Long) {
+        val player = activePlayer ?: return
+        if (!player.playWhenReady && guardSpeakerPlayback { seekAndPlay(position) }) return
+        activeErrorInfo = null
+        seek(position)
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+        player.play()
+    }
+
     fun skip(deltaMs: Long) {
         val player = activePlayer ?: return
         seek(player.currentPosition + deltaMs)
@@ -587,6 +620,17 @@ class PlaybackCoordinator(
         val index = indexOfTrack(player, trackId) ?: return
         if (!player.playWhenReady && guardSpeakerPlayback { selectQueuedTrack(trackId) }) return
         player.seekTo(index, 0L)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        player.play()
+    }
+
+    fun selectQueuedItemAt(displayIndex: Int) {
+        val player = activePlayer ?: return
+        val playerIndex = orderedQueueIndices(player).getOrNull(displayIndex) ?: return
+        if (!player.playWhenReady && guardSpeakerPlayback { selectQueuedItemAt(displayIndex) }) {
+            return
+        }
+        player.seekTo(playerIndex, 0L)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
     }
@@ -619,6 +663,13 @@ class PlaybackCoordinator(
         val player = activePlayer ?: return
         if (player.shuffleModeEnabled || player.mediaItemCount <= 1) return
         val fromIndex = indexOfTrack(player, trackId) ?: return
+        moveQueuedItemAt(fromIndex, delta)
+    }
+
+    fun moveQueuedItemAt(fromIndex: Int, delta: Int) {
+        val player = activePlayer ?: return
+        if (player.shuffleModeEnabled || player.mediaItemCount <= 1) return
+        if (fromIndex !in 0 until player.mediaItemCount) return
         val toIndex = (fromIndex + delta).coerceIn(0, player.mediaItemCount - 1)
         if (fromIndex == toIndex) return
         player.moveMediaItem(fromIndex, toIndex)
@@ -629,10 +680,23 @@ class PlaybackCoordinator(
         val player = activePlayer ?: return
         if (player.mediaItemCount <= 1) return
         val idx = indexOfTrack(player, trackId) ?: return
-        player.removeMediaItem(idx)
+        removeMediaItemAtPlayerIndex(player, idx)
+    }
+
+    fun removeQueuedItemAt(displayIndex: Int) {
+        val player = activePlayer ?: return
+        if (player.mediaItemCount <= 1) return
+        val playerIdx = orderedQueueIndices(player).getOrNull(displayIndex) ?: return
+        removeMediaItemAtPlayerIndex(player, playerIdx)
+    }
+
+    private fun removeMediaItemAtPlayerIndex(player: Player, playerIdx: Int) {
+        if (playerIdx !in 0 until player.mediaItemCount || player.mediaItemCount <= 1) return
+        val removedId = player.getMediaItemAt(playerIdx).mediaId
+        player.removeMediaItem(playerIdx)
         val stillPresent =
-            (0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == trackId }
-        if (!stillPresent) queueSnapshot.remove(trackId)
+            (0 until player.mediaItemCount).any { player.getMediaItemAt(it).mediaId == removedId }
+        if (!stillPresent) queueSnapshot.remove(removedId)
         refreshFromPlayer(player, queueDirty = true)
     }
 
@@ -646,7 +710,12 @@ class PlaybackCoordinator(
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
-        activePlayer?.setPlaybackSpeed(clamped)
+        val player = activePlayer
+        if (player != null) {
+            player.setPlaybackSpeed(clamped)
+        } else {
+            state.update { it.copy(speed = clamped) }
+        }
         scope.launch { settings.update { it.copy(playbackSpeed = clamped) } }
     }
 
@@ -723,16 +792,17 @@ class PlaybackCoordinator(
             loopDraftStart.value = -1L
             subtitles.load(trackId)
         }
+        val orderedIndices = orderedQueueIndices(player)
         val queueIds =
-            if (queueDirty || state.value.queueIds.size != player.mediaItemCount) {
-                orderedQueueIndices(player).map { player.getMediaItemAt(it).mediaId }
+            if (queueDirty || state.value.queueIds.size != orderedIndices.size) {
+                orderedIndices.map { player.getMediaItemAt(it).mediaId }
             } else {
                 state.value.queueIds
             }
+        val activeQueueIndex = orderedIndices.indexOf(player.currentMediaItemIndex)
         if (trackId != previousTrackId && trackId != null) {
-            val currentPosInQueue = queueIds.indexOf(trackId)
             val nextTrackId =
-                if (currentPosInQueue >= 0) queueIds.getOrNull(currentPosInQueue + 1) else null
+                if (activeQueueIndex >= 0) queueIds.getOrNull(activeQueueIndex + 1) else null
             subtitles.prefetch(nextTrackId)
         }
         val duration = player.duration.takeIf { it > 0 } ?: 0L
@@ -787,6 +857,8 @@ class PlaybackCoordinator(
                 failed = player.playerError != null,
                 errorInfo = errorInfo,
                 queueIds = queueIds,
+                activeQueueIndex = activeQueueIndex,
+                clipStartMs = item?.clippingConfiguration?.startPositionMs?.coerceAtLeast(0L) ?: 0L,
                 hasVideo = hasVideo,
                 videoAspectRatio = aspectRatio,
                 tracksKnown = tracksKnown,
@@ -797,34 +869,61 @@ class PlaybackCoordinator(
         lastClearedLoop.value = activeLoop?.lastClearedBySeek
         if (state.value.copy(positionMs = pos) != nextState) state.value = nextState
         if (queueDirty || queueTracks.value.size != queueIds.size) {
-            reconcileQueueTracks(player, queueIds)
+            reconcileQueueTracks(player, orderedIndices, queueIds)
         }
     }
 
-    private fun reconcileQueueTracks(player: Player, queueIds: List<String>) {
+    private fun computeQueueEntryKeys(player: Player, orderedIndices: List<Int>): List<String> {
+        val seen = HashMap<String, Int>(orderedIndices.size)
+        return orderedIndices.map { index ->
+            val item = player.getMediaItemAt(index)
+            val extras = item.mediaMetadata.extras
+            val baseKey =
+                if (extras != null && extras.containsKey("queueEntryId")) {
+                    "qe:${extras.getLong("queueEntryId")}"
+                } else {
+                    "mi:${item.mediaId}"
+                }
+            val count = seen.getOrDefault(baseKey, 0)
+            seen[baseKey] = count + 1
+            if (count == 0) baseKey else "$baseKey#$count"
+        }
+    }
+
+    private fun reconcileQueueTracks(
+        player: Player,
+        orderedIndices: List<Int>,
+        queueIds: List<String>,
+    ) {
         if (queueIds.isEmpty()) {
             queueTracks.value = emptyList()
+            queueEntryKeys.value = emptyList()
             return
         }
+        val keys = computeQueueEntryKeys(player, orderedIndices)
+        if (queueEntryKeys.value != keys) queueEntryKeys.value = keys
         val missing = queueIds.filter { it !in queueSnapshot }
         if (missing.isEmpty()) {
             val resolved = queueIds.mapNotNull { queueSnapshot[it] }
             if (queueTracks.value != resolved) queueTracks.value = resolved
             return
         }
-        val fallbacks =
-            orderedQueueIndices(player).mapIndexed { position, index ->
-                val item = player.getMediaItemAt(index)
-                queueSnapshot[item.mediaId]
-                    ?: TrackEntity(
-                        id = item.mediaId,
-                        workId = item.mediaMetadata.extras?.getString("workId").orEmpty(),
-                        title = item.mediaMetadata.title?.toString().orEmpty(),
-                        fileName = item.mediaMetadata.title?.toString().orEmpty(),
-                        relativePath = "",
-                        order = position + 1,
-                    )
-            }
+        val fallbacks = orderedIndices.mapIndexed { position, index ->
+            val item = player.getMediaItemAt(index)
+            val displayTitle =
+                item.mediaMetadata.extras?.getString("externalTitle")?.takeIf {
+                    it.isNotBlank()
+                } ?: item.mediaMetadata.title?.toString().orEmpty()
+            queueSnapshot[item.mediaId]
+                ?: TrackEntity(
+                    id = item.mediaId,
+                    workId = item.mediaMetadata.extras?.getString("workId").orEmpty(),
+                    title = displayTitle,
+                    fileName = displayTitle,
+                    relativePath = "",
+                    order = position + 1,
+                )
+        }
         val fallbacksById = fallbacks.associateBy { it.id }
         queueTracks.value = fallbacks
         queueLoadJob?.cancel()
@@ -835,10 +934,10 @@ class PlaybackCoordinator(
                 }
             loaded.forEach { queueSnapshot[it.id] = it }
             val currentPlayer = activePlayer ?: return@launch
-            val currentIds =
-                orderedQueueIndices(currentPlayer).map {
-                    currentPlayer.getMediaItemAt(it).mediaId
-                }
+            val currentOrdered = orderedQueueIndices(currentPlayer)
+            val currentIds = currentOrdered.map { currentPlayer.getMediaItemAt(it).mediaId }
+            val nextKeys = computeQueueEntryKeys(currentPlayer, currentOrdered)
+            if (queueEntryKeys.value != nextKeys) queueEntryKeys.value = nextKeys
             queueTracks.value = currentIds.mapIndexed { idx, id ->
                 queueSnapshot[id]
                     ?: fallbacksById[id]

@@ -39,12 +39,19 @@ class DlsiteLoginActivity : ComponentActivity() {
         const val SOURCE = "dlsite-source"
         private const val BROWSER_STATE = "dlsite-browser-state"
         private const val SESSION_READY = "dlsite-session-ready"
+        private const val LOGIN_URL = "https://play.dlsite.com/login/?to=%2Flibrary"
+        private var activeInstanceId = 0L
+        private var nextInstanceId = 0L
     }
 
+    private var instanceId = 0L
     private var browser: WebView? = null
     private var canGoBack by mutableStateOf(false)
     private var checking by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
+    private var pageLoadError by mutableStateOf(false)
+    private var failedPageUrl: String? = null
+    private var webViewKey by mutableIntStateOf(0)
     private var socialLogin by mutableStateOf(false)
     private var closing = false
     private var ready by mutableStateOf(false)
@@ -68,10 +75,18 @@ class DlsiteLoginActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: DlsiteLoginRequired) {
-                if (showFailure) error = "请先完成官方账号登录"
+                if (showFailure) {
+                    pageLoadError = false
+                    error = "请先完成官方账号登录"
+                }
+            } catch (_: kotlinx.serialization.SerializationException) {
+                pageLoadError = false
+                error = "登录验证失败，请重试"
             } catch (e: IllegalArgumentException) {
+                pageLoadError = false
                 error = e.message?.takeIf(String::isNotBlank) ?: "登录验证失败，请重试"
             } catch (_: Exception) {
+                pageLoadError = false
                 error = "登录验证失败，请重试"
             } finally {
                 checking = false
@@ -98,9 +113,14 @@ class DlsiteLoginActivity : ComponentActivity() {
         )
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        instanceId = ++nextInstanceId
+        activeInstanceId = instanceId
         val restoredBrowser = savedInstanceState?.getBundle(BROWSER_STATE)
         if (savedInstanceState?.getBoolean(SESSION_READY) == true) ready = true
-        else clearWebSession { if (!isFinishing && !isDestroyed) ready = true }
+        else
+            clearWebSession {
+                if (activeInstanceId == instanceId && !isFinishing && !isDestroyed) ready = true
+            }
         val graph = (application as WhispApp).graph
         setContent {
             val userSettings by graph.settings.settings.collectAsStateWithLifecycle()
@@ -167,8 +187,35 @@ class DlsiteLoginActivity : ComponentActivity() {
                                 )
                                 TextButton(
                                     onClick = {
+                                        val reloadPage = pageLoadError
+                                        val targetUrl = failedPageUrl
                                         error = null
-                                        verify(true)
+                                        pageLoadError = false
+                                        failedPageUrl = null
+                                        if (reloadPage) {
+                                            val view = browser
+                                            if (view != null) {
+                                                val safeTarget = targetUrl?.takeIf { url ->
+                                                    val parsed = url.toUri()
+                                                    val host = parsed.host?.lowercase().orEmpty()
+                                                    parsed.scheme.equals("https", true) &&
+                                                        (host == "dlsite.com" ||
+                                                            host.endsWith(".dlsite.com"))
+                                                }
+                                                val loadTarget =
+                                                    safeTarget
+                                                        ?: view.url?.takeIf { it.isNotBlank() }
+                                                        ?: LOGIN_URL
+                                                if (loadTarget == view.url) view.reload()
+                                                else view.loadUrl(loadTarget)
+                                            } else {
+                                                webViewKey++
+                                            }
+                                        } else if (browser == null) {
+                                            webViewKey++
+                                        } else {
+                                            verify(true)
+                                        }
                                     },
                                 ) {
                                     Text("重试")
@@ -176,138 +223,164 @@ class DlsiteLoginActivity : ComponentActivity() {
                             }
                         }
                         if (ready)
-                            AndroidView(
-                                modifier = Modifier.weight(1f),
-                                factory = { context ->
-                                    WebView(context).apply {
-                                        browser = this
-                                        setBackgroundColor(Ink.toArgb())
-                                        with(settings) {
-                                            javaScriptEnabled = true
-                                            domStorageEnabled = true
-                                            setGeolocationEnabled(false)
-                                            cacheMode = WebSettings.LOAD_NO_CACHE
-                                            allowFileAccess = false
-                                            allowContentAccess = false
-                                            if (Build.VERSION.SDK_INT < 30) {
-                                                @Suppress("DEPRECATION")
-                                                allowFileAccessFromFileURLs = false
-                                                @Suppress("DEPRECATION")
-                                                allowUniversalAccessFromFileURLs = false
+                            key(webViewKey) {
+                                AndroidView(
+                                    modifier = Modifier.weight(1f),
+                                    factory = { context ->
+                                        WebView(context).apply {
+                                            browser = this
+                                            setBackgroundColor(Ink.toArgb())
+                                            with(settings) {
+                                                javaScriptEnabled = true
+                                                domStorageEnabled = true
+                                                setGeolocationEnabled(false)
+                                                cacheMode = WebSettings.LOAD_NO_CACHE
+                                                allowFileAccess = false
+                                                allowContentAccess = false
+                                                if (Build.VERSION.SDK_INT < 30) {
+                                                    @Suppress("DEPRECATION")
+                                                    allowFileAccessFromFileURLs = false
+                                                    @Suppress("DEPRECATION")
+                                                    allowUniversalAccessFromFileURLs = false
+                                                }
+                                                mixedContentMode =
+                                                    WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                             }
-                                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        }
-                                        CookieManager.getInstance()
-                                            .setAcceptThirdPartyCookies(this, false)
-                                        webViewClient =
-                                            object : WebViewClient() {
-                                                override fun onReceivedError(
-                                                    view: WebView,
-                                                    request: WebResourceRequest,
-                                                    error: android.webkit.WebResourceError,
-                                                ) {
-                                                    if (request.isForMainFrame) {
-                                                        this@DlsiteLoginActivity.error =
-                                                            "登录页加载失败，请检查网络后重试"
-                                                    }
-                                                }
-
-                                                override fun onRenderProcessGone(
-                                                    view: WebView,
-                                                    detail: android.webkit.RenderProcessGoneDetail,
-                                                ): Boolean {
-                                                    if (browser === view) browser = null
-                                                    view.tag = "destroyed"
-                                                    (view.parent as? ViewGroup)?.removeView(view)
-                                                    try {
-                                                        view.destroy()
-                                                    } catch (_: Exception) {}
-                                                    this@DlsiteLoginActivity.error =
-                                                        "登录页渲染进程异常退出，请关闭后重新进入登录"
-                                                    return true
-                                                }
-
-                                                override fun onReceivedSslError(
-                                                    view: WebView,
-                                                    handler: SslErrorHandler,
-                                                    error: android.net.http.SslError,
-                                                ) {
-                                                    handler.cancel()
-                                                    this@DlsiteLoginActivity.error =
-                                                        "安全连接验证失败，请检查网络环境"
-                                                }
-
-                                                override fun shouldOverrideUrlLoading(
-                                                    view: WebView,
-                                                    request: WebResourceRequest,
-                                                ): Boolean {
-                                                    val uri = request.url
-                                                    val scheme = uri.scheme?.lowercase()
-                                                    val host = uri.host?.lowercase().orEmpty()
-                                                    if (
-                                                        scheme == "https" &&
-                                                            (host == "dlsite.com" ||
-                                                                host.endsWith(".dlsite.com"))
-                                                    )
-                                                        return false
-                                                    if (request.isForMainFrame) socialLogin = true
-                                                    return true
-                                                }
-
-                                                override fun doUpdateVisitedHistory(
-                                                    view: WebView,
-                                                    url: String?,
-                                                    isReload: Boolean,
-                                                ) {
-                                                    canGoBack = view.canGoBack()
-                                                }
-
-                                                override fun onPageFinished(
-                                                    view: WebView,
-                                                    url: String,
-                                                ) {
-                                                    canGoBack = view.canGoBack()
-                                                    val parsed = url.toUri()
-                                                    val path = parsed.path.orEmpty()
-                                                    if (
-                                                        parsed.scheme.equals("https", true) &&
-                                                            parsed.host.equals(
-                                                                "play.dlsite.com",
-                                                                true,
-                                                            ) &&
-                                                            !path.startsWith("/login")
+                                            CookieManager.getInstance()
+                                                .setAcceptThirdPartyCookies(this, false)
+                                            webViewClient =
+                                                object : WebViewClient() {
+                                                    override fun onPageStarted(
+                                                        view: WebView,
+                                                        url: String?,
+                                                        favicon: android.graphics.Bitmap?,
                                                     ) {
-                                                        verify()
+                                                        if (pageLoadError) {
+                                                            pageLoadError = false
+                                                            failedPageUrl = null
+                                                            error = null
+                                                        }
+                                                    }
+
+                                                    override fun onReceivedError(
+                                                        view: WebView,
+                                                        request: WebResourceRequest,
+                                                        error: android.webkit.WebResourceError,
+                                                    ) {
+                                                        if (request.isForMainFrame) {
+                                                            pageLoadError = true
+                                                            failedPageUrl = request.url?.toString()
+                                                            this@DlsiteLoginActivity.error =
+                                                                "登录页加载失败，请检查网络后重试"
+                                                        }
+                                                    }
+
+                                                    override fun onRenderProcessGone(
+                                                        view: WebView,
+                                                        detail:
+                                                            android.webkit.RenderProcessGoneDetail,
+                                                    ): Boolean {
+                                                        if (browser === view) browser = null
+                                                        view.tag = "destroyed"
+                                                        (view.parent as? ViewGroup)?.removeView(
+                                                            view,
+                                                        )
+                                                        try {
+                                                            view.destroy()
+                                                        } catch (_: Exception) {}
+                                                        pageLoadError = false
+                                                        failedPageUrl = null
+                                                        this@DlsiteLoginActivity.error =
+                                                            "登录页渲染进程异常退出，请点击重试重新加载"
+                                                        return true
+                                                    }
+
+                                                    override fun onReceivedSslError(
+                                                        view: WebView,
+                                                        handler: SslErrorHandler,
+                                                        error: android.net.http.SslError,
+                                                    ) {
+                                                        handler.cancel()
+                                                        pageLoadError = true
+                                                        failedPageUrl = error.url
+                                                        this@DlsiteLoginActivity.error =
+                                                            "安全连接验证失败，请检查网络环境"
+                                                    }
+
+                                                    override fun shouldOverrideUrlLoading(
+                                                        view: WebView,
+                                                        request: WebResourceRequest,
+                                                    ): Boolean {
+                                                        val uri = request.url
+                                                        val scheme = uri.scheme?.lowercase()
+                                                        val host = uri.host?.lowercase().orEmpty()
+                                                        if (
+                                                            scheme == "https" &&
+                                                                (host == "dlsite.com" ||
+                                                                    host.endsWith(".dlsite.com"))
+                                                        )
+                                                            return false
+                                                        if (request.isForMainFrame)
+                                                            socialLogin = true
+                                                        return true
+                                                    }
+
+                                                    override fun doUpdateVisitedHistory(
+                                                        view: WebView,
+                                                        url: String?,
+                                                        isReload: Boolean,
+                                                    ) {
+                                                        canGoBack = view.canGoBack()
+                                                    }
+
+                                                    override fun onPageFinished(
+                                                        view: WebView,
+                                                        url: String,
+                                                    ) {
+                                                        canGoBack = view.canGoBack()
+                                                        val parsed = url.toUri()
+                                                        val path = parsed.path.orEmpty()
+                                                        if (
+                                                            parsed.scheme.equals("https", true) &&
+                                                                parsed.host.equals(
+                                                                    "play.dlsite.com",
+                                                                    true,
+                                                                ) &&
+                                                                !path.startsWith("/login")
+                                                        ) {
+                                                            verify()
+                                                        }
                                                     }
                                                 }
-                                            }
-                                        if (
-                                            restoredBrowser == null ||
-                                                restoreState(restoredBrowser) == null
-                                        )
-                                            loadUrl("https://play.dlsite.com/login/?to=%2Flibrary")
-                                    }
-                                },
-                                onRelease = { view ->
-                                    if (browser === view) browser = null
-                                    if (view.tag != "destroyed") {
-                                        view.tag = "destroyed"
-                                        (view.parent as? ViewGroup)?.removeView(view)
-                                        try {
-                                            view.stopLoading()
-                                        } catch (_: Exception) {}
-                                        try {
-                                            view.clearHistory()
-                                        } catch (_: Exception) {}
-                                        try {
-                                            view.clearCache(true)
-                                        } catch (_: Exception) {}
-                                        try {
-                                            view.destroy()
-                                        } catch (_: Exception) {}
-                                    }
-                                },
-                            )
+                                            if (
+                                                webViewKey > 0 ||
+                                                    restoredBrowser == null ||
+                                                    restoreState(restoredBrowser) == null
+                                            )
+                                                loadUrl(LOGIN_URL)
+                                        }
+                                    },
+                                    onRelease = { view ->
+                                        if (browser === view) browser = null
+                                        if (view.tag != "destroyed") {
+                                            view.tag = "destroyed"
+                                            (view.parent as? ViewGroup)?.removeView(view)
+                                            try {
+                                                view.stopLoading()
+                                            } catch (_: Exception) {}
+                                            try {
+                                                view.clearHistory()
+                                            } catch (_: Exception) {}
+                                            try {
+                                                view.clearCache(true)
+                                            } catch (_: Exception) {}
+                                            try {
+                                                view.destroy()
+                                            } catch (_: Exception) {}
+                                        }
+                                    },
+                                )
+                            }
                     }
                 }
                 BackHandler(enabled = canGoBack) { browser?.goBack() }
@@ -359,8 +432,9 @@ class DlsiteLoginActivity : ComponentActivity() {
         closing = true
         browser?.stopLoading()
         // Rotation replaces the view, while the official login session remains active.
-        // Clear browser credentials and storage when the user actually leaves this screen.
-        if (!isChangingConfigurations) clearWebSession()
+        // Clear browser credentials and storage only if this instance still owns the global
+        // WebView session so a delayed destroy never wipes a newly opened login activity.
+        if (!isChangingConfigurations && activeInstanceId == instanceId) clearWebSession()
         super.onDestroy()
     }
 }

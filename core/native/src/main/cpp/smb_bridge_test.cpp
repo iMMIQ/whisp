@@ -309,15 +309,36 @@ int main() {
     assert(g_jni.has_exception);
     assert(g_jni.exception_message.find("加密") != std::string::npos);
 
+    // libsmb2 transport timeout returning -1 (-EPERM) maps to timeout, not permission denied.
+    g_jni.reset();
+    g_smb.connect_status = -1;
+    g_smb.error_msg = "Timeout expired and no connection exists\n";
+    assert(Java_app_whisp_data_SmbNative_connect(&env, nullptr, make_bytes("nas.example:445"),
+                                                 make_bytes("media"), make_bytes("u"),
+                                                 make_bytes(""), make_bytes("pw"), JNI_FALSE) == 0);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("超时") != std::string::npos);
+
+    // Generic libsmb2 transport error returning -1 does not misreport permission denied.
+    g_jni.reset();
+    g_smb.connect_status = -1;
+    g_smb.error_msg = "smb2_service failed";
+    assert(Java_app_whisp_data_SmbNative_connect(&env, nullptr, make_bytes("nas.example:445"),
+                                                 make_bytes("media"), make_bytes("u"),
+                                                 make_bytes(""), make_bytes("pw"), JNI_FALSE) == 0);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("权限") == std::string::npos);
+
     // Connect, directory listing skipping symlinks/dots, open, array & direct read.
     g_jni.reset();
     g_smb.connect_status = 0;
+    g_smb.seal_value = -1;
     g_smb.error_msg.clear();
     const jlong ptr = Java_app_whisp_data_SmbNative_connect(
         &env, nullptr, make_bytes("nas.example"), make_bytes("media"), make_bytes("u"),
         make_bytes("WORKGROUP"), make_bytes("pass"), JNI_FALSE);
     assert(ptr != 0);
-    assert(g_smb.seal_value == 0);
+    assert(g_smb.seal_value == -1);
     assert(!g_smb.password_is_set);
 
     smb2_stat_64 st_file{};

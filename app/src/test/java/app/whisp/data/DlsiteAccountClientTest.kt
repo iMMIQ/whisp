@@ -367,4 +367,26 @@ class DlsiteAccountClientTest {
             }
         }
     }
+
+    @Test
+    fun htmlErrorPageWith200StatusThrowsCleanIoException() = runBlocking {
+        withMockServer { server ->
+            server.enqueue(body("<html><body>Maintenance</body></html>"))
+            val client =
+                DlsiteAccountClient(
+                    DlsiteSession(),
+                    root = server.url("/"),
+                    contentRoot = server.url("/"),
+                    testTransport = true,
+                )
+            try {
+                client.authorize()
+                fail("Expected IOException on non-JSON 200 response")
+            } catch (e: java.io.IOException) {
+                assertEquals("DLsite 响应格式错误", e.message)
+            } finally {
+                client.close()
+            }
+        }
+    }
 }

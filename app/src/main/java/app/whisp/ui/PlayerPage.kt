@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -281,7 +283,7 @@ internal fun PlayerPage(
         val showVideo = video && !audioOnly && (shownTrack != null || opening != null)
         LaunchedEffect(showVideo) { if (!showVideo) fullscreen = false }
         BackHandler(fullscreen && showVideo) { fullscreen = false }
-        BackHandler(sheets.subtitleTune && !fullscreen) { sheets.subtitleTune = false }
+        BackHandler(sheets.subtitleTune) { sheets.subtitleTune = false }
 
         val hasAnySubtitles =
             cues.isNotEmpty() ||
@@ -311,17 +313,21 @@ internal fun PlayerPage(
         // Continuous finger-following pull-down dismiss across ALL player modes.
         var dismissDragY by remember { mutableFloatStateOf(0f) }
         var dismissSettling by remember { mutableStateOf(false) }
+        var dismissSettleJob by remember { mutableStateOf<Job?>(null) }
         val dismissAnimY = remember { Animatable(0f) }
         val dismissThresholdPx = with(density) { 88.dp.toPx() }
         val dismissDragModifier =
             Modifier.pointerInput(back, dismissThresholdPx, reduced, haptics) {
                 val velocityTracker = VelocityTracker()
                 var crossed = false
+                var seededVelocity = false
                 fun settleDismiss() {
                     val start = dismissDragY
-                    dismissSettling = true
-                    scope.launch {
+                    dismissSettleJob?.cancel()
+                    var launched: Job? = null
+                    launched = scope.launch {
                         dismissAnimY.snapTo(start)
+                        dismissSettling = true
                         dismissDragY = 0f
                         dismissAnimY.animateTo(
                             0f,
@@ -332,13 +338,20 @@ internal fun PlayerPage(
                                     stiffness = Spring.StiffnessMedium,
                                 ),
                         )
-                        dismissSettling = false
+                        if (dismissSettleJob === launched) {
+                            dismissSettling = false
+                            dismissSettleJob = null
+                        }
                     }
+                    dismissSettleJob = launched
                 }
                 detectVerticalDragGestures(
                     onDragStart = {
                         velocityTracker.resetTracking()
                         crossed = false
+                        seededVelocity = false
+                        dismissSettleJob?.cancel()
+                        dismissSettleJob = null
                         if (dismissSettling) {
                             dismissDragY = dismissAnimY.value
                             dismissSettling = false
@@ -355,10 +368,18 @@ internal fun PlayerPage(
                     },
                     onDragCancel = ::settleDismiss,
                     onVerticalDrag = { change, delta ->
-                        val next = (dismissDragY + delta).coerceAtLeast(0f)
-                        if (next > 0f || dismissDragY > 0f) {
+                        val prev = dismissDragY
+                        val next = (prev + delta).coerceAtLeast(0f)
+                        if (next > 0f || prev > 0f) {
                             change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (!seededVelocity) {
+                                seededVelocity = true
+                                velocityTracker.addPosition(
+                                    change.previousUptimeMillis,
+                                    Offset(0f, prev),
+                                )
+                            }
+                            velocityTracker.addPosition(change.uptimeMillis, Offset(0f, next))
                             dismissDragY = next
                             val nowCrossed = next >= dismissThresholdPx
                             if (nowCrossed && !crossed) {
@@ -370,229 +391,318 @@ internal fun PlayerPage(
                 )
             }
 
-        if (fullscreen && showVideo) {
-            FullscreenVideoHost(
-                playback = playback,
-                track = track,
-                state = state,
-                shownTrack = shownTrack,
-                markA = markA,
-                fallbackPosition = fallbackPosition,
-                cues = cues,
-                displayCues = displayCues,
-                trackBookmarks = trackBookmarks,
-                trackOffsetMs = trackOffsetMs,
-                embeddedSubtitle = embeddedSubtitle,
-                activePrimarySubId = activePrimarySubId,
-                subtitleSize = settings.subtitleSize,
-                skipSeconds = settings.skipSeconds,
-                hasQueue = queueTracks.isNotEmpty(),
-                onOpenQueue = { sheets.queue = true },
-                onOpenSubtitles = { sheets.subtitleTune = true },
-                onOpenTimer = { sheets.timer = true },
-                onBrightnessChange = { fullscreenBrightness = it },
-                exit = { fullscreen = false },
-            )
-        } else {
-            val dismissRangePx = with(density) { 260.dp.toPx() }
-            BoxWithConstraints(
-                Modifier.fillMaxSize()
-                    .graphicsLayer {
-                        val offsetY = if (dismissSettling) dismissAnimY.value else dismissDragY
-                        val dragFraction = (offsetY / dismissRangePx).coerceIn(0f, 1f)
-                        val dismissScale = 1f - dragFraction * 0.06f
-                        translationY = offsetY
-                        scaleX = dismissScale
-                        scaleY = dismissScale
-                        if (offsetY > 1f) {
-                            val dismissCorner = (dragFraction * 28f).dp
-                            shape =
-                                RoundedCornerShape(
-                                    topStart = dismissCorner,
-                                    topEnd = dismissCorner,
-                                )
-                            clip = true
-                        }
-                    }
-                    .background(bg)
-                    .navigationBarsPadding()
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (keyEvent.key) {
-                            Key.Spacebar,
-                            Key.MediaPlayPause -> {
-                                playback.togglePlay()
-                                true
-                            }
-                            Key.DirectionLeft -> {
-                                if (shownTrack != null) playback.skip(-settings.skipSeconds * 1000L)
-                                true
-                            }
-                            Key.DirectionRight -> {
-                                if (shownTrack != null) playback.skip(settings.skipSeconds * 1000L)
-                                true
-                            }
-                            Key.Escape -> {
-                                back()
-                                true
-                            }
-                            else -> false
-                        }
-                    },
-            ) {
-                Box(
-                    Modifier.matchParentSize().drawWithCache {
-                        val pColor = ambientPrimaryState.value
-                        val sColor = ambientSecondaryState.value
-                        val pAlpha =
-                            when {
-                                amoled -> 0.10f
-                                ext.isDark -> 0.34f
-                                else -> 0.16f
-                            }
-                        val sAlpha =
-                            when {
-                                amoled -> 0.04f
-                                ext.isDark -> 0.18f
-                                else -> 0.08f
-                            }
-                        val wash =
-                            Brush.verticalGradient(
-                                0.0f to pColor.copy(alpha = pAlpha),
-                                0.52f to sColor.copy(alpha = sAlpha),
-                                1.0f to Color.Transparent,
-                            )
-                        onDrawBehind { drawRect(brush = wash) }
-                    },
+        Box(Modifier.fillMaxSize()) {
+            if (fullscreen && showVideo) {
+                FullscreenVideoHost(
+                    playback = playback,
+                    track = track,
+                    state = state,
+                    shownTrack = shownTrack,
+                    markA = markA,
+                    fallbackPosition = fallbackPosition,
+                    cues = cues,
+                    displayCues = displayCues,
+                    trackBookmarks = trackBookmarks,
+                    trackOffsetMs = trackOffsetMs,
+                    embeddedSubtitle = embeddedSubtitle,
+                    activePrimarySubId = activePrimarySubId,
+                    subtitleSize = settings.subtitleSize,
+                    skipSeconds = settings.skipSeconds,
+                    hasQueue = queueTracks.isNotEmpty(),
+                    onOpenQueue = { sheets.queue = true },
+                    onOpenSubtitles = { sheets.subtitleTune = true },
+                    onOpenTimer = { sheets.timer = true },
+                    onBrightnessChange = { fullscreenBrightness = it },
+                    exit = { fullscreen = false },
                 )
-
-                val width = maxWidth
-                val height = maxHeight
-                val isLandscape = width > height
-                val currentDetail by rememberUpdatedState(detail)
-                val currentTrackOffsetMs by rememberUpdatedState(trackOffsetMs)
-                val currentShownTrack by rememberUpdatedState(shownTrack)
-                val currentState by rememberUpdatedState(state)
-                val currentCues by rememberUpdatedState(cues)
-                val currentOpenDetail by rememberUpdatedState(openDetail)
-                val currentOnRefreshOnlineWork by rememberUpdatedState(onRefreshOnlineWork)
-                val canRefreshOnline =
-                    detail.work.originKind == SourceKind.ASMRONE && detail.work.sourceId != null
-                val onOpenWorkDetail: () -> Unit =
-                    remember(detail.work.id) { { currentOpenDetail(detail.work.id) } }
-                val subtitleState =
-                    PlayerSubtitleViewState(
-                        cues = cues,
-                        displayCues = displayCues,
-                        trackOffsetMs = trackOffsetMs,
-                        loading = loading,
-                        error = subtitleError,
-                        embeddedSubtitle = embeddedSubtitle,
-                        followSignal = followSignal,
+            } else {
+                val dismissRangePx = with(density) { 260.dp.toPx() }
+                BoxWithConstraints(
+                    Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            val offsetY = if (dismissSettling) dismissAnimY.value else dismissDragY
+                            val dragFraction = (offsetY / dismissRangePx).coerceIn(0f, 1f)
+                            val dismissScale = 1f - dragFraction * 0.06f
+                            translationY = offsetY
+                            scaleX = dismissScale
+                            scaleY = dismissScale
+                            if (offsetY > 1f) {
+                                val dismissCorner = (dragFraction * 28f).dp
+                                shape =
+                                    RoundedCornerShape(
+                                        topStart = dismissCorner,
+                                        topEnd = dismissCorner,
+                                    )
+                                clip = true
+                            }
+                        }
+                        .background(bg)
+                        .navigationBarsPadding()
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown)
+                                return@onPreviewKeyEvent false
+                            when (keyEvent.key) {
+                                Key.Spacebar,
+                                Key.MediaPlayPause -> {
+                                    playback.togglePlay()
+                                    true
+                                }
+                                Key.DirectionLeft -> {
+                                    if (shownTrack != null)
+                                        playback.skip(-settings.skipSeconds * 1000L)
+                                    true
+                                }
+                                Key.DirectionRight -> {
+                                    if (shownTrack != null)
+                                        playback.skip(settings.skipSeconds * 1000L)
+                                    true
+                                }
+                                Key.Escape -> {
+                                    back()
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                ) {
+                    Box(
+                        Modifier.matchParentSize().drawWithCache {
+                            val pColor = ambientPrimaryState.value
+                            val sColor = ambientSecondaryState.value
+                            val pAlpha =
+                                when {
+                                    amoled -> 0.10f
+                                    ext.isDark -> 0.34f
+                                    else -> 0.16f
+                                }
+                            val sAlpha =
+                                when {
+                                    amoled -> 0.04f
+                                    ext.isDark -> 0.18f
+                                    else -> 0.08f
+                                }
+                            val wash =
+                                Brush.verticalGradient(
+                                    0.0f to pColor.copy(alpha = pAlpha),
+                                    0.52f to sColor.copy(alpha = sAlpha),
+                                    1.0f to Color.Transparent,
+                                )
+                            onDrawBehind { drawRect(brush = wash) }
+                        },
                     )
-                val sheetActions =
-                    remember(detail.work.id, track.id, canRefreshOnline, sheets, playback, graph) {
-                        PlayerSheetActions(
-                            onToggleFavorite = {
-                                scope.launch { graph.library.toggleFavorite(detail.work.id) }
-                            },
-                            onOpenWorkDetail = { currentOpenDetail(detail.work.id) },
-                            onAmbientPalette = { ambientPaletteSeed = it },
-                            onToggleBedsideDim = {
+
+                    val width = maxWidth
+                    val height = maxHeight
+                    val isLandscape = width > height
+                    val currentDetail by rememberUpdatedState(detail)
+                    val currentTrackOffsetMs by rememberUpdatedState(trackOffsetMs)
+                    val currentShownTrack by rememberUpdatedState(shownTrack)
+                    val currentState by rememberUpdatedState(state)
+                    val currentCues by rememberUpdatedState(cues)
+                    val currentHaptics by rememberUpdatedState(haptics)
+                    val currentOnAmbientPalette by
+                        rememberUpdatedState<(AmbientPalette) -> Unit> {
+                            ambientPaletteSeed = it
+                        }
+                    val currentOpenDetail by rememberUpdatedState(openDetail)
+                    val currentOnRefreshOnlineWork by rememberUpdatedState(onRefreshOnlineWork)
+                    val isExternalWork = detail.work.id.startsWith("external|")
+                    val canRefreshOnline =
+                        detail.work.originKind == SourceKind.ASMRONE && detail.work.sourceId != null
+                    val onOpenWorkDetail: (() -> Unit)? =
+                        remember(detail.work.id, isExternalWork) {
+                            if (isExternalWork) null else ({ currentOpenDetail(detail.work.id) })
+                        }
+                    val subtitleState =
+                        PlayerSubtitleViewState(
+                            cues = cues,
+                            displayCues = displayCues,
+                            trackOffsetMs = trackOffsetMs,
+                            loading = loading,
+                            error = subtitleError,
+                            embeddedSubtitle = embeddedSubtitle,
+                            followSignal = followSignal,
+                        )
+                    val sheetActions =
+                        remember(
+                            detail.work.id,
+                            track.id,
+                            isExternalWork,
+                            canRefreshOnline,
+                            sheets,
+                            playback,
+                            graph,
+                        ) {
+                            PlayerSheetActions(
+                                onToggleFavorite = {
+                                    scope.launch { graph.library.toggleFavorite(detail.work.id) }
+                                },
+                                onOpenWorkDetail = onOpenWorkDetail,
+                                onAmbientPalette = { currentOnAmbientPalette(it) },
+                                onToggleBedsideDim = {
+                                    playback.clearSleepAutoStopped()
+                                    updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
+                                },
+                                onExtendTimerQuick = {
+                                    currentHaptics.tick()
+                                    playback.extendTimer(15)
+                                },
+                                onDirectSeekCue = { cue ->
+                                    val rawTargetPos =
+                                        (cue.startMs + currentTrackOffsetMs).coerceAtLeast(0L)
+                                    currentHaptics.tick()
+                                    followSignal++
+                                    if (currentShownTrack != null) {
+                                        playback.seek(
+                                            (rawTargetPos - currentState.clipStartMs).coerceAtLeast(
+                                                0L,
+                                            ),
+                                        )
+                                    } else {
+                                        playback.playWork(
+                                            currentDetail,
+                                            track.id,
+                                            startPosition = rawTargetPos,
+                                        )
+                                    }
+                                },
+                                onLongPressSubtitle = { sheets.subtitleAction = it },
+                                onSaveLoopAsBookmark =
+                                    if (isExternalWork) null
+                                    else {
+                                        {
+                                            sheets.bookmark =
+                                                BookmarkDraft.forCurrentLoop(
+                                                    detail.work.id,
+                                                    track.id,
+                                                    currentState,
+                                                    currentCues,
+                                                    currentTrackOffsetMs,
+                                                )
+                                        }
+                                    },
+                                onToggleInlineAb = { sheets.inlineAbBar = !sheets.inlineAbBar },
+                                onCloseInlineAb = {
+                                    sheets.inlineAbBar = false
+                                    playback.dismissClearedLoop()
+                                },
+                                onOpenQueue = { sheets.queue = true },
+                                onOpenFragments = { sheets.fragments = true },
+                                onOpenTimer = { sheets.timer = true },
+                                onOpenSubtitleTune = { sheets.subtitleTune = true },
+                                onOpenSubtitleSearch = { sheets.subtitleSearch = true },
+                                onOpenPreferences = { sheets.preferences = true },
+                                onOpenMore = { sheets.more = true },
+                                onRefreshOnlineWork =
+                                    if (canRefreshOnline) {
+                                        { currentOnRefreshOnlineWork?.invoke() }
+                                    } else null,
+                            )
+                        }
+                    val toggleBedsideDim =
+                        remember(scope, graph, playback) {
+                            {
                                 playback.clearSleepAutoStopped()
                                 updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
-                            },
-                            onExtendTimerQuick = {
-                                haptics.tick()
-                                playback.extendTimer(15)
-                            },
-                            onDirectSeekCue = { cue ->
-                                val targetPos =
-                                    (cue.startMs + currentTrackOffsetMs).coerceAtLeast(0L)
-                                haptics.tick()
-                                followSignal++
-                                if (currentShownTrack != null) playback.seek(targetPos)
-                                else
-                                    playback.playWork(
-                                        currentDetail,
-                                        track.id,
-                                        startPosition = targetPos,
-                                    )
-                            },
-                            onLongPressSubtitle = { sheets.subtitleAction = it },
-                            onSaveLoopAsBookmark = {
-                                sheets.bookmark =
-                                    BookmarkDraft.forCurrentLoop(
-                                        track.id,
-                                        currentState,
-                                        currentCues,
-                                        currentTrackOffsetMs,
-                                    )
-                            },
-                            onToggleInlineAb = { sheets.inlineAbBar = !sheets.inlineAbBar },
-                            onCloseInlineAb = {
-                                sheets.inlineAbBar = false
-                                playback.dismissClearedLoop()
-                            },
-                            onOpenQueue = { sheets.queue = true },
-                            onOpenFragments = { sheets.fragments = true },
-                            onOpenTimer = { sheets.timer = true },
-                            onOpenSubtitleTune = { sheets.subtitleTune = true },
-                            onOpenSubtitleSearch = { sheets.subtitleSearch = true },
-                            onOpenPreferences = { sheets.preferences = true },
-                            onOpenMore = { sheets.more = true },
-                            onRefreshOnlineWork =
-                                if (canRefreshOnline) {
-                                    { currentOnRefreshOnlineWork?.invoke() }
-                                } else null,
-                        )
-                    }
-                val toggleBedsideDim =
-                    remember(scope, graph, playback) {
-                        {
-                            playback.clearSleepAutoStopped()
-                            updateSettings { it.copy(bedsideDimMode = !it.bedsideDimMode) }
+                            }
                         }
-                    }
-                val controls: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit =
-                    { mod, showTrackHeader, coverFocus, showScriptPane ->
-                        PlayerControls(
-                            detail = detail,
-                            track = track,
-                            coverImage = coverImage,
-                            state = state,
-                            shownTrack = shownTrack,
-                            opening = opening,
-                            subtitles = subtitleState,
-                            trackBookmarks = trackBookmarks,
-                            settings = settings,
-                            markA = markA,
-                            lastClearedLoop = lastClearedLoop,
-                            inlineAbBar = sheets.inlineAbBar,
-                            fallbackPosition = fallbackPosition,
-                            hasQueue = queueTracks.isNotEmpty(),
-                            coverFocusMode = coverFocus,
-                            showTrackHeader = showTrackHeader,
-                            showScript = showScriptPane && scripts.isNotEmpty(),
-                            scripts = scripts,
-                            preferredScriptId = preferredScriptId,
-                            video = video,
-                            refreshingSource = refreshingSource,
-                            graph = graph,
-                            playback = playback,
-                            actions = sheetActions,
-                            modifier = mod,
-                            dismissDragModifier = dismissDragModifier,
-                            hasAnySubtitles = hasAnySubtitles,
-                            onSwitchToSubtitles = {
-                                preferredPortraitMode = PlayerViewMode.SUBTITLES
-                            },
-                        )
-                    }
+                    val controls: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit =
+                        { mod, showTrackHeader, coverFocus, showScriptPane ->
+                            PlayerControls(
+                                detail = detail,
+                                track = track,
+                                coverImage = coverImage,
+                                state = state,
+                                shownTrack = shownTrack,
+                                opening = opening,
+                                subtitles = subtitleState,
+                                trackBookmarks = trackBookmarks,
+                                settings = settings,
+                                markA = markA,
+                                lastClearedLoop = lastClearedLoop,
+                                inlineAbBar = sheets.inlineAbBar,
+                                fallbackPosition = fallbackPosition,
+                                hasQueue = queueTracks.isNotEmpty(),
+                                coverFocusMode = coverFocus,
+                                showTrackHeader = showTrackHeader,
+                                showScript = showScriptPane && scripts.isNotEmpty(),
+                                scripts = scripts,
+                                preferredScriptId = preferredScriptId,
+                                video = video,
+                                refreshingSource = refreshingSource,
+                                graph = graph,
+                                playback = playback,
+                                actions = sheetActions,
+                                modifier = mod,
+                                dismissDragModifier = dismissDragModifier,
+                                hasAnySubtitles = hasAnySubtitles,
+                                onSwitchToSubtitles = {
+                                    preferredPortraitMode = PlayerViewMode.SUBTITLES
+                                },
+                            )
+                        }
 
-                if (isLandscape) {
-                    Row(Modifier.fillMaxSize().displayCutoutPadding()) {
-                        if (showVideo) {
+                    if (isLandscape) {
+                        Row(Modifier.fillMaxSize().displayCutoutPadding()) {
+                            if (showVideo) {
+                                PlayerCover(
+                                    detail = detail,
+                                    coverImage = coverImage,
+                                    track = track,
+                                    state = state,
+                                    shownTrack = shownTrack,
+                                    video = video,
+                                    showVideo = true,
+                                    audioOnly = audioOnly,
+                                    hasScripts = scripts.isNotEmpty(),
+                                    showScript = showScriptLandscape,
+                                    bedsideDimMode = settings.bedsideDimMode,
+                                    playback = playback,
+                                    dismissDragModifier = dismissDragModifier,
+                                    onToggleScript = { showScriptLandscape = !showScriptLandscape },
+                                    onToggleBedsideDim = toggleBedsideDim,
+                                    onOpenWorkDetail = onOpenWorkDetail,
+                                    onAmbientPalette = { ambientPaletteSeed = it },
+                                    back = back,
+                                    onFullscreen = { fullscreen = true },
+                                    modifier = Modifier.fillMaxHeight().width(width * .55f),
+                                )
+                            } else {
+                                LandscapeCoverPane(
+                                    detail = detail,
+                                    coverImage = coverImage,
+                                    video = video,
+                                    audioOnly = audioOnly,
+                                    hasScripts = scripts.isNotEmpty(),
+                                    showScript = showScriptLandscape,
+                                    bedsideDimMode = settings.bedsideDimMode,
+                                    playing = state.playing,
+                                    hasNext = opening == null && state.hasNext,
+                                    hasPrevious =
+                                        opening == null &&
+                                            (state.hasPrevious || shownTrack != null),
+                                    playback = playback,
+                                    dismissDragModifier = dismissDragModifier,
+                                    onToggleScript = { showScriptLandscape = !showScriptLandscape },
+                                    onToggleBedsideDim = toggleBedsideDim,
+                                    onOpenWorkDetail = onOpenWorkDetail,
+                                    onAmbientPalette = { ambientPaletteSeed = it },
+                                    back = back,
+                                    modifier = Modifier.fillMaxHeight().width(width * .40f),
+                                )
+                            }
+                            controls(
+                                Modifier.weight(1f).fillMaxHeight().statusBarsPadding(),
+                                true,
+                                false,
+                                showScriptLandscape,
+                            )
+                        }
+                    } else if (showVideo) {
+                        Column(
+                            Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             PlayerCover(
                                 detail = detail,
                                 coverImage = coverImage,
@@ -603,176 +713,125 @@ internal fun PlayerPage(
                                 showVideo = true,
                                 audioOnly = audioOnly,
                                 hasScripts = scripts.isNotEmpty(),
-                                showScript = showScriptLandscape,
+                                showScript = activePortraitMode == PlayerViewMode.SCRIPT,
                                 bedsideDimMode = settings.bedsideDimMode,
                                 playback = playback,
                                 dismissDragModifier = dismissDragModifier,
-                                onToggleScript = { showScriptLandscape = !showScriptLandscape },
+                                onToggleScript = {
+                                    preferredPortraitMode =
+                                        if (activePortraitMode == PlayerViewMode.SCRIPT)
+                                            PlayerViewMode.SUBTITLES
+                                        else PlayerViewMode.SCRIPT
+                                },
                                 onToggleBedsideDim = toggleBedsideDim,
                                 onOpenWorkDetail = onOpenWorkDetail,
                                 onAmbientPalette = { ambientPaletteSeed = it },
                                 back = back,
                                 onFullscreen = { fullscreen = true },
-                                modifier = Modifier.fillMaxHeight().width(width * .55f),
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .height(
+                                            minOf(
+                                                width / state.videoAspectRatio.coerceIn(.5f, 3f),
+                                                height * .43f,
+                                            ),
+                                        ),
                             )
-                        } else {
-                            LandscapeCoverPane(
-                                detail = detail,
-                                coverImage = coverImage,
+                            controls(
+                                Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(),
+                                true,
+                                false,
+                                activePortraitMode == PlayerViewMode.SCRIPT,
+                            )
+                        }
+                    } else {
+                        // Portrait audio player: unified glass mode switcher (Cover | Subtitles |
+                        // Script)
+                        Column(
+                            Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            PlayerTopBar(
                                 video = video,
                                 audioOnly = audioOnly,
                                 hasScripts = scripts.isNotEmpty(),
-                                showScript = showScriptLandscape,
+                                showScript = activePortraitMode == PlayerViewMode.SCRIPT,
                                 bedsideDimMode = settings.bedsideDimMode,
-                                playing = state.playing,
-                                hasNext = opening == null && state.hasNext,
-                                hasPrevious =
-                                    opening == null && (state.hasPrevious || shownTrack != null),
-                                playback = playback,
-                                dismissDragModifier = dismissDragModifier,
-                                onToggleScript = { showScriptLandscape = !showScriptLandscape },
+                                onToggleAudioOnly = { playback.setAudioOnly(!audioOnly) },
+                                onToggleScript = {
+                                    preferredPortraitMode =
+                                        if (activePortraitMode == PlayerViewMode.SCRIPT)
+                                            PlayerViewMode.COVER
+                                        else PlayerViewMode.SCRIPT
+                                },
                                 onToggleBedsideDim = toggleBedsideDim,
                                 onOpenWorkDetail = onOpenWorkDetail,
-                                onAmbientPalette = { ambientPaletteSeed = it },
                                 back = back,
-                                modifier = Modifier.fillMaxHeight().width(width * .40f),
+                                overlayBackdrop = false,
+                                availableModes = portraitModes,
+                                activeMode = activePortraitMode,
+                                onSelectMode = { mode -> preferredPortraitMode = mode },
+                                modifier = dismissDragModifier,
                             )
-                        }
-                        controls(
-                            Modifier.weight(1f).fillMaxHeight().statusBarsPadding(),
-                            true,
-                            false,
-                            showScriptLandscape,
-                        )
-                    }
-                } else if (showVideo) {
-                    Column(
-                        Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        PlayerCover(
-                            detail = detail,
-                            coverImage = coverImage,
-                            track = track,
-                            state = state,
-                            shownTrack = shownTrack,
-                            video = video,
-                            showVideo = true,
-                            audioOnly = audioOnly,
-                            hasScripts = scripts.isNotEmpty(),
-                            showScript = activePortraitMode == PlayerViewMode.SCRIPT,
-                            bedsideDimMode = settings.bedsideDimMode,
-                            playback = playback,
-                            dismissDragModifier = dismissDragModifier,
-                            onToggleScript = {
-                                preferredPortraitMode =
-                                    if (activePortraitMode == PlayerViewMode.SCRIPT)
-                                        PlayerViewMode.SUBTITLES
-                                    else PlayerViewMode.SCRIPT
-                            },
-                            onToggleBedsideDim = toggleBedsideDim,
-                            onOpenWorkDetail = onOpenWorkDetail,
-                            onAmbientPalette = { ambientPaletteSeed = it },
-                            back = back,
-                            onFullscreen = { fullscreen = true },
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .height(
-                                        minOf(
-                                            width / state.videoAspectRatio.coerceIn(.5f, 3f),
-                                            height * .43f,
-                                        ),
-                                    ),
-                        )
-                        controls(
-                            Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(),
-                            true,
-                            false,
-                            activePortraitMode == PlayerViewMode.SCRIPT,
-                        )
-                    }
-                } else {
-                    // Portrait audio player: unified glass mode switcher (Cover | Subtitles |
-                    // Script)
-                    Column(
-                        Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        PlayerTopBar(
-                            video = video,
-                            audioOnly = audioOnly,
-                            hasScripts = scripts.isNotEmpty(),
-                            showScript = activePortraitMode == PlayerViewMode.SCRIPT,
-                            bedsideDimMode = settings.bedsideDimMode,
-                            onToggleAudioOnly = { playback.setAudioOnly(!audioOnly) },
-                            onToggleScript = {
-                                preferredPortraitMode =
-                                    if (activePortraitMode == PlayerViewMode.SCRIPT)
-                                        PlayerViewMode.COVER
-                                    else PlayerViewMode.SCRIPT
-                            },
-                            onToggleBedsideDim = toggleBedsideDim,
-                            onOpenWorkDetail = onOpenWorkDetail,
-                            back = back,
-                            overlayBackdrop = false,
-                            availableModes = portraitModes,
-                            activeMode = activePortraitMode,
-                            onSelectMode = { mode -> preferredPortraitMode = mode },
-                            modifier = dismissDragModifier,
-                        )
-                        if (activePortraitMode != PlayerViewMode.COVER) {
-                            CompactSubtitleCoverHeader(
-                                detail = detail,
-                                track = track,
-                                coverImage = coverImage,
-                                video = video,
-                                onExpandCover = { preferredPortraitMode = PlayerViewMode.COVER },
-                                onToggleFavorite = sheetActions.onToggleFavorite,
-                                onAmbientPalette = { ambientPaletteSeed = it },
-                                modifier = Modifier.widthIn(max = 600.dp).then(dismissDragModifier),
-                            )
-                        }
-                        controls(
-                            Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(),
-                            false,
-                            activePortraitMode == PlayerViewMode.COVER,
-                            activePortraitMode == PlayerViewMode.SCRIPT,
-                        )
-                    }
-                }
-
-                // Non-occluding live subtitle adjustment bar over bottom controls only.
-                AnimatedVisibility(
-                    visible = sheets.subtitleTune,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    enter =
-                        fadeIn(tween(if (reduced) 0 else 150)) +
-                            slideInVertically(tween(if (reduced) 0 else 180)) { it / 2 },
-                    exit =
-                        fadeOut(tween(if (reduced) 0 else 120)) +
-                            slideOutVertically(tween(if (reduced) 0 else 150)) { it / 2 },
-                ) {
-                    LiveSubtitleTuneOverlay(
-                        settings = settings,
-                        trackOffsetMs = trackOffsetMs,
-                        onTrackOffsetChange = { nextOffset ->
-                            scope.launch {
-                                graph.library.setTrackSubtitleOffset(track.id, nextOffset)
+                            if (activePortraitMode != PlayerViewMode.COVER) {
+                                CompactSubtitleCoverHeader(
+                                    detail = detail,
+                                    track = track,
+                                    coverImage = coverImage,
+                                    video = video,
+                                    onExpandCover = {
+                                        preferredPortraitMode = PlayerViewMode.COVER
+                                    },
+                                    onToggleFavorite = sheetActions.onToggleFavorite,
+                                    onAmbientPalette = { ambientPaletteSeed = it },
+                                    modifier =
+                                        Modifier.widthIn(max = 600.dp).then(dismissDragModifier),
+                                )
                             }
-                        },
-                        onUpdateSettings = ::updateSettings,
-                        hasCandidates = subtitleCandidates.isNotEmpty(),
-                        onOpenPicker = { sheets.subtitlePicker = true },
-                        onOpenSearch = { sheets.subtitleSearch = true },
-                        onClose = { sheets.subtitleTune = false },
-                    )
+                            controls(
+                                Modifier.weight(1f).widthIn(max = 600.dp).fillMaxWidth(),
+                                false,
+                                activePortraitMode == PlayerViewMode.COVER,
+                                activePortraitMode == PlayerViewMode.SCRIPT,
+                            )
+                        }
+                    }
+
+                    if (playerWindow.bedsideDimOverlayVisible) {
+                        Box(
+                            Modifier.matchParentSize()
+                                .background(Color(0xFF140B07).copy(alpha = 0.36f)),
+                        )
+                    }
                 }
-                if (playerWindow.bedsideDimOverlayVisible) {
-                    Box(
-                        Modifier.matchParentSize()
-                            .background(Color(0xFF140B07).copy(alpha = 0.36f)),
-                    )
-                }
+            }
+
+            // Non-occluding live subtitle adjustment bar over bottom controls in both normal and
+            // fullscreen video modes.
+            AnimatedVisibility(
+                visible = sheets.subtitleTune,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter =
+                    fadeIn(tween(if (reduced) 0 else 150)) +
+                        slideInVertically(tween(if (reduced) 0 else 180)) { it / 2 },
+                exit =
+                    fadeOut(tween(if (reduced) 0 else 120)) +
+                        slideOutVertically(tween(if (reduced) 0 else 150)) { it / 2 },
+            ) {
+                LiveSubtitleTuneOverlay(
+                    settings = settings,
+                    trackOffsetMs = trackOffsetMs,
+                    onTrackOffsetChange = { nextOffset ->
+                        scope.launch {
+                            graph.library.setTrackSubtitleOffset(track.id, nextOffset)
+                        }
+                    },
+                    onUpdateSettings = ::updateSettings,
+                    hasCandidates = subtitleCandidates.isNotEmpty(),
+                    onOpenPicker = { sheets.subtitlePicker = true },
+                    onOpenSearch = { sheets.subtitleSearch = true },
+                    onClose = { sheets.subtitleTune = false },
+                )
             }
         }
 
@@ -828,19 +887,23 @@ private fun FullscreenVideoHost(
     exit: () -> Unit,
 ) {
     val timeline = playback.positionMs.collectAsStateWithLifecycle()
+    val clipStartMs = if (state.trackId == track.id) state.clipStartMs else 0L
     val captionPair by
         remember(
             cues,
             displayCues,
             track.id,
             state.trackId,
+            clipStartMs,
             fallbackPosition,
             trackOffsetMs,
             embeddedSubtitle,
             activePrimarySubId,
         ) {
             derivedStateOf {
-                val pos = if (state.trackId == track.id) timeline.value else fallbackPosition
+                val pos =
+                    if (state.trackId == track.id) timeline.value + clipStartMs
+                    else fallbackPosition
                 val current = SubtitleTimeline.current(cues, (pos - trackOffsetMs).coerceAtLeast(0))
                 val matched = displayCues.getOrNull(current)
                 if (matched != null) matched.text to matched.secondaryText
@@ -849,7 +912,8 @@ private fun FullscreenVideoHost(
                     else "") to null
             }
         }
-    val fullscreenPreviewCaption = rememberScrubCaptionProvider(cues, trackBookmarks, trackOffsetMs)
+    val fullscreenPreviewCaption =
+        rememberScrubCaptionProvider(cues, trackBookmarks, trackOffsetMs, clipStartMs)
     FullScreenVideo(
         playback = playback,
         trackId = track.id,

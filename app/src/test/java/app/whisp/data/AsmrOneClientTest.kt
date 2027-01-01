@@ -124,16 +124,16 @@ class AsmrOneClientTest {
             val first = client.index(info, "source")
             val refreshed = client.index(info.copy(title = "更新标题"), "source")
             assertEquals(1, first.works.size)
-            assertEquals(info.workId, first.works.single().id)
+            assertEquals(info.workIdFor("source"), first.works.single().id)
             assertEquals(3, first.tracks.size)
             val mp3 = first.tracks.first { it.relativePath == "MP3/01_示例.mp3" }
             assertEquals(1234L, mp3.durationMs)
             assertNotNull(mp3.subtitleId)
             assertTrue(first.tracks.single { it.relativePath.startsWith("特典") }.bonus)
             assertEquals(first.tracks.map { it.id }, refreshed.tracks.map { it.id })
-            assertEquals(info.coverId, first.works.single().coverId)
+            assertEquals(info.coverIdFor("source"), first.works.single().coverId)
             assertEquals(
-                info.coverId,
+                info.coverIdFor("source"),
                 first.attachments.single { it.relativePath == "_asmr-cover/main.jpg" }.id,
             )
             assertTrue(refreshed.tracks.any { it.uri.endsWith("revision=2") })
@@ -623,6 +623,74 @@ class AsmrOneClientTest {
                 client.bytes(server.url("/media.mp3").toString(), 1024)
                 fail("Expected AsmrOneClient to block cleartext off-origin redirect")
             } catch (_: IOException) {}
+        }
+    }
+
+    @Test
+    fun handlesNullDefaultsObjectErrorsRelativeUrlsAndPerSourceWorkIds() = runBlocking {
+        // Bug #19: default official source preserves legacy ID while custom sources are isolated.
+        assertEquals(stableId("asmr.one|work|42"), asmrWorkId(DEFAULT_ASMR_SOURCE_ID, 42L))
+        assertNotEquals(asmrWorkId("custom-a", 42L), asmrWorkId("custom-b", 42L))
+        assertNotEquals(asmrWorkId(DEFAULT_ASMR_SOURCE_ID, 42L), asmrWorkId("custom-a", 42L))
+
+        withMockServer { server ->
+            // Bug #33: structured JSON object error on 401 maps to AsmrAuthRequiredException, and
+            // on 400 extracts the nested message without throwing IllegalArgumentException.
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(401)
+                    .body("""{"error":{"message":"Token expired"}}""")
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(400)
+                    .body("""{"error":{"message":"Invalid field"}}""")
+                    .build(),
+            )
+            // Bug #34 + #35: explicit JSON nulls on default fields + relative media/cover URLs.
+            server.enqueue(
+                response(
+                    """{"works":[{"id":7,"source_id":null,"title":"相对路径作品","mainCoverUrl":"/api/cover/7.jpg","circle":null,"vas":null}],"pagination":{"totalCount":1}}""",
+                ),
+            )
+            server.enqueue(
+                response(
+                    """[{"type":"audio","title":"01_track.mp3","mediaStreamUrl":"/api/stream/7/01.mp3","mediaDownloadUrl":null,"duration":10}]""",
+                ),
+            )
+            val client = AsmrOneClient(okhttp3.OkHttpClient(), server.url("/"), "token")
+            try {
+                client.submitReview(
+                    7L,
+                    progress = AsmrReviewProgress.MARKED,
+                    rating = null,
+                    reviewText = null,
+                )
+                fail("Expected AsmrAuthRequiredException for structured 401 error")
+            } catch (_: AsmrAuthRequiredException) {}
+            try {
+                client.submitReview(
+                    7L,
+                    progress = AsmrReviewProgress.MARKED,
+                    rating = null,
+                    reviewText = null,
+                )
+                fail("Expected IOException for structured 400 error")
+            } catch (e: IOException) {
+                assertEquals("Invalid field", e.message)
+            }
+
+            val page = client.catalog(1)
+            val item = page.works.single()
+            assertEquals("RJ000007", item.rj)
+            assertEquals(server.url("/api/cover/7.jpg").toString(), item.coverUrl)
+
+            val indexed = client.index(item, "custom-src")
+            assertEquals(
+                server.url("/api/stream/7/01.mp3").toString(),
+                indexed.tracks.single().uri,
+            )
         }
     }
 }

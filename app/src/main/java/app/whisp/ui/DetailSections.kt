@@ -43,11 +43,19 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 internal data class WorkDownloadSummary(
-    val offline: Boolean,
-    val downloading: Boolean,
-    val paused: Boolean,
-    val progress: Float,
-)
+    val offline: Boolean = false,
+    val partialOffline: Boolean = false,
+    val downloading: Boolean = false,
+    val paused: Boolean = false,
+    val failed: Boolean = false,
+    val progress: Float = 0f,
+    val completedCount: Int = 0,
+    val trackedCount: Int = 0,
+    val totalCount: Int = 0,
+) {
+    val hasAnyDownload: Boolean
+        get() = offline || partialOffline || downloading || paused || failed
+}
 
 @Composable
 internal fun DetailLoadingState(
@@ -234,7 +242,12 @@ internal fun DetailHeader(
     val reduced = LocalReducedMotion.current
     val amoled = LocalAmoledBlack.current
     val isPreview = target is WorkDetailTarget.AsmrPreview
-    val (offline, downloading, downloadPaused, downloadProgress) = downloadSummary
+    val offline = downloadSummary.offline
+    val partialOffline = downloadSummary.partialOffline
+    val downloading = downloadSummary.downloading
+    val downloadPaused = downloadSummary.paused
+    val downloadFailed = downloadSummary.failed
+    val downloadProgress = downloadSummary.progress
     var headerAmbient by
         remember(detail.work.coverId) {
             mutableStateOf(cachedAmbientPalette(coverImage?.diskKey)?.primary ?: RoseContainer)
@@ -336,25 +349,30 @@ internal fun DetailHeader(
                             Box(contentAlignment = Alignment.Center) {
                                 IconAction(
                                     when {
-                                        offline -> WhispIcons.Outlined.DownloadDone
+                                        offline || partialOffline ->
+                                            WhispIcons.Outlined.DownloadDone
+                                        downloadFailed -> WhispIcons.Outlined.ErrorOutline
                                         downloadPaused -> WhispIcons.Outlined.PauseCircleOutline
                                         else -> WhispIcons.Outlined.Download
                                     },
                                     when {
                                         offline -> "已离线，管理下载"
+                                        partialOffline -> "已离线保存部分曲目，管理下载"
+                                        downloadFailed -> "下载失败，点击管理"
                                         downloading -> "正在下载，点击管理"
                                         downloadPaused -> "下载已暂停，点击继续"
                                         else -> stringResource(R.string.action_download)
                                     },
                                     when {
-                                        offline -> Sage
+                                        offline || partialOffline -> Sage
+                                        downloadFailed -> MaterialTheme.colorScheme.error
                                         downloading || downloadPaused -> Rose
                                         else -> Cream
                                     },
                                     haptic = HapticKind.Tick,
                                     action = onDownloadClick,
                                 )
-                                if (downloading) {
+                                if (downloading && !downloadFailed) {
                                     CircularProgressIndicator(
                                         progress = { downloadProgress.coerceAtLeast(0.08f) },
                                         modifier = Modifier.size(34.dp),
@@ -502,46 +520,48 @@ internal fun DetailHeader(
         OfficialCircle(official.details, filter)
         if (asmrSourceForReview != null && asmrNumericWorkId != null) {
             val asmrLoggedIn = asmrSourceForReview.secret.isNotBlank()
-            val reviewSummary =
-                remember(asmrReviewState) {
-                    asmrReviewState
-                        ?.let { rev ->
-                            buildList {
-                                    rev.progressLabel?.let(::add)
-                                    rev.rating?.let { add("${it}星") }
-                                }
-                                .joinToString(" · ")
-                                .ifBlank { if (rev.reviewText.isNotBlank()) "已写评价" else "" }
-                        }
-                        .orEmpty()
-                }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (asmrLoggedIn) {
-                    FilterChip(
-                        selected = reviewSummary.isNotBlank(),
-                        onClick = onOpenAsmrReview,
-                        leadingIcon = {
-                            Icon(WhispIcons.Outlined.Bookmarks, null, Modifier.size(16.dp))
-                        },
-                        label = {
-                            Text(
-                                if (reviewSummary.isNotBlank()) "ASMR.ONE · $reviewSummary"
-                                else "标记到 ASMR.ONE 列表",
-                            )
-                        },
-                    )
-                } else if (target is WorkDetailTarget.AsmrPreview) {
-                    AssistChip(
-                        onClick = onOpenPreviewServerSheet,
-                        leadingIcon = {
-                            Icon(WhispIcons.Outlined.AccountCircle, null, Modifier.size(16.dp))
-                        },
-                        label = { Text("登录同步 ASMR.ONE 列表") },
-                    )
+            if (asmrLoggedIn || target is WorkDetailTarget.AsmrPreview) {
+                val reviewSummary =
+                    remember(asmrReviewState) {
+                        asmrReviewState
+                            ?.let { rev ->
+                                buildList {
+                                        rev.progressLabel?.let(::add)
+                                        rev.rating?.let { add("${it}星") }
+                                    }
+                                    .joinToString(" · ")
+                                    .ifBlank { if (rev.reviewText.isNotBlank()) "已写评价" else "" }
+                            }
+                            .orEmpty()
+                    }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (asmrLoggedIn) {
+                        FilterChip(
+                            selected = reviewSummary.isNotBlank(),
+                            onClick = onOpenAsmrReview,
+                            leadingIcon = {
+                                Icon(WhispIcons.Outlined.Bookmarks, null, Modifier.size(16.dp))
+                            },
+                            label = {
+                                Text(
+                                    if (reviewSummary.isNotBlank()) "ASMR.ONE · $reviewSummary"
+                                    else "标记到 ASMR.ONE 列表",
+                                )
+                            },
+                        )
+                    } else {
+                        AssistChip(
+                            onClick = onOpenPreviewServerSheet,
+                            leadingIcon = {
+                                Icon(WhispIcons.Outlined.AccountCircle, null, Modifier.size(16.dp))
+                            },
+                            label = { Text("登录同步 ASMR.ONE 列表") },
+                        )
+                    }
                 }
             }
         }

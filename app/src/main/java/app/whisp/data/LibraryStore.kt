@@ -782,6 +782,14 @@ class LibraryStore(
         rootOverride: String? = null,
     ): AsmrSession = sourceMutations.loginAsmrOne(sourceId, username, password, rootOverride)
 
+    suspend fun addAndLoginAsmrOne(
+        name: String,
+        root: String,
+        username: String,
+        password: String,
+    ): Pair<String, AsmrSession> =
+        sourceMutations.addAndLoginAsmrOne(name, root, username, password)
+
     suspend fun verifyAsmrSession(sourceId: String): AsmrSession =
         sourceMutations.verifyAsmrSession(sourceId)
 

@@ -61,7 +61,7 @@ internal fun PlayerTopBar(
     showScript: Boolean,
     onToggleAudioOnly: () -> Unit,
     onToggleScript: () -> Unit,
-    onOpenWorkDetail: () -> Unit,
+    onOpenWorkDetail: (() -> Unit)?,
     back: () -> Unit,
     overlayBackdrop: Boolean,
     modifier: Modifier = Modifier,
@@ -178,13 +178,15 @@ internal fun PlayerTopBar(
                         action = onToggleAudioOnly,
                     )
                 }
-                IconAction(
-                    WhispIcons.Outlined.Info,
-                    "作品详情",
-                    tint = defaultTint,
-                    haptic = HapticKind.Tick,
-                    action = onOpenWorkDetail,
-                )
+                onOpenWorkDetail?.let { openDetail ->
+                    IconAction(
+                        WhispIcons.Outlined.Info,
+                        "作品详情",
+                        tint = defaultTint,
+                        haptic = HapticKind.Tick,
+                        action = openDetail,
+                    )
+                }
             }
         }
     }
@@ -273,7 +275,7 @@ internal fun CoverTitleMeta(
     work: WorkEntity,
     titleStyle: TextStyle,
     artistStyle: TextStyle,
-    onOpenWorkDetail: () -> Unit,
+    onOpenWorkDetail: (() -> Unit)?,
 ) {
     val ext = whispColors
     Text(
@@ -285,10 +287,14 @@ internal fun CoverTitleMeta(
         overflow = TextOverflow.Ellipsis,
         modifier =
             Modifier.clip(RoundedCornerShape(10.dp))
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "查看作品详情",
-                    onClick = onOpenWorkDetail,
+                .then(
+                    if (onOpenWorkDetail != null) {
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = "查看作品详情",
+                            onClick = onOpenWorkDetail,
+                        )
+                    } else Modifier,
                 )
                 .padding(horizontal = 4.dp, vertical = 2.dp),
     )
@@ -460,7 +466,7 @@ internal fun LandscapeCoverPane(
     playback: PlaybackCoordinator,
     onToggleScript: () -> Unit,
     onToggleBedsideDim: () -> Unit,
-    onOpenWorkDetail: () -> Unit,
+    onOpenWorkDetail: (() -> Unit)?,
     onAmbientPalette: (AmbientPalette) -> Unit,
     back: () -> Unit,
     modifier: Modifier,
@@ -536,7 +542,7 @@ internal fun PlayerCover(
     playback: PlaybackCoordinator,
     onToggleScript: () -> Unit,
     onToggleBedsideDim: (() -> Unit)? = null,
-    onOpenWorkDetail: () -> Unit,
+    onOpenWorkDetail: (() -> Unit)?,
     onAmbientPalette: (AmbientPalette) -> Unit,
     back: () -> Unit,
     onFullscreen: () -> Unit,
@@ -545,7 +551,8 @@ internal fun PlayerCover(
 ) {
     val bg = MaterialTheme.colorScheme.background
     var videoOverlayVisible by remember(track.id, showVideo) { mutableStateOf(true) }
-    LaunchedEffect(showVideo, videoOverlayVisible, state.playing) {
+    val currentOnFullscreen by rememberUpdatedState(onFullscreen)
+    LaunchedEffect(track.id, showVideo, videoOverlayVisible, state.playing) {
         if (showVideo && videoOverlayVisible && state.playing) {
             kotlinx.coroutines.delay(3_500L)
             videoOverlayVisible = false
@@ -558,10 +565,10 @@ internal fun PlayerCover(
             .then(dismissDragModifier)
             .then(
                 if (showVideo) {
-                    Modifier.pointerInput(shownTrack != null) {
+                    Modifier.pointerInput(track.id, showVideo, shownTrack != null) {
                         detectTapGestures(
                             onTap = { videoOverlayVisible = !videoOverlayVisible },
-                            onDoubleTap = { if (shownTrack != null) onFullscreen() },
+                            onDoubleTap = { if (shownTrack != null) currentOnFullscreen() },
                         )
                     }
                 } else Modifier,
@@ -631,10 +638,14 @@ internal fun PlayerCover(
                                 bottom = 10.dp,
                             )
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = "查看作品详情",
-                                onClick = onOpenWorkDetail,
+                            .then(
+                                if (onOpenWorkDetail != null) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = "查看作品详情",
+                                        onClick = onOpenWorkDetail,
+                                    )
+                                } else Modifier,
                             ),
                 )
                 if (showVideo) {
@@ -711,7 +722,7 @@ internal fun CoverFocusPane(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onOpenWorkDetail: () -> Unit,
+    onOpenWorkDetail: (() -> Unit)?,
     onAmbientPalette: (AmbientPalette) -> Unit,
     modifier: Modifier,
     dismissDragModifier: Modifier,

@@ -154,7 +154,11 @@ internal class LibraryWorkMerger(
         val oldTracksById = old?.tracks.orEmpty().associateBy { it.id }
         val changedTracks = plan.tracks.filter { oldTracksById[it.id] != it }
         if (changedTracks.isNotEmpty()) library.dao.putTracks(changedTracks)
-        plan.staleAttachments.chunked(500).forEach { library.dao.deleteAttachments(it) }
+        plan.staleAttachments.chunked(500).forEach { chunk ->
+            library.dao.clearPrimarySubtitleRefs(chunk)
+            library.dao.clearSecondarySubtitleRefs(chunk)
+            library.dao.deleteAttachments(chunk)
+        }
         val oldAttachmentsById = old?.attachments.orEmpty().associateBy { it.id }
         val changedAttachments = plan.attachments.filter { oldAttachmentsById[it.id] != it }
         if (changedAttachments.isNotEmpty()) library.dao.putAttachments(changedAttachments)

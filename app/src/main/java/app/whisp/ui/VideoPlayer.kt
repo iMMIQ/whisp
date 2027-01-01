@@ -196,6 +196,7 @@ internal fun FullScreenVideo(
     val activity = LocalActivity.current
     val context = LocalContext.current
     val haptics = rememberWhispHaptics()
+    val currentHaptics by rememberUpdatedState(haptics)
     val scope = rememberCoroutineScope()
     val originalOrientation = rememberSaveable {
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -347,7 +348,7 @@ internal fun FullScreenVideo(
             Modifier.matchParentSize()
                 // Drag & 2x-speed hold runs BEFORE detectTapGestures so consuming UP on release
                 // cancels tap handling instead of toggling fullscreen controls.
-                .pointerInput(locked, active) {
+                .pointerInput(trackId, locked, active) {
                     if (locked) return@pointerInput
                     val slopPx = viewConfiguration.touchSlop
                     val audioManager =
@@ -391,7 +392,7 @@ internal fun FullScreenVideo(
                                         mode = FullscreenDragMode.Speed2x
                                         draggingHud = true
                                         playback.setTemporarySpeed(2.0f)
-                                        haptics.tick()
+                                        currentHaptics.tick()
                                         hudState.value = FullscreenHudData("2.0x 倍速播放中", "松手恢复原速")
                                     }
                                 }
@@ -429,7 +430,7 @@ internal fun FullScreenVideo(
                                         if (active && durationMs > 0L) {
                                             mode = FullscreenDragMode.Seek
                                             draggingHud = true
-                                            haptics.tick()
+                                            currentHaptics.tick()
                                         }
                                     } else if (
                                         abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx) * 1.2f
@@ -511,7 +512,7 @@ internal fun FullScreenVideo(
                         }
                     }
                 }
-                .pointerInput(locked, active, skipSeconds) {
+                .pointerInput(trackId, locked, active, skipSeconds) {
                     detectTapGestures(
                         onTap = {
                             if (locked) {
@@ -527,18 +528,18 @@ internal fun FullScreenVideo(
                             when {
                                 offset.x < width * 0.34f -> {
                                     playback.skip(-skipSeconds * 1000L)
-                                    haptics.tick()
+                                    currentHaptics.tick()
                                     flashHud("−${skipSeconds} 秒")
                                 }
                                 offset.x > width * 0.66f -> {
                                     playback.skip(skipSeconds * 1000L)
-                                    haptics.tick()
+                                    currentHaptics.tick()
                                     flashHud("+${skipSeconds} 秒")
                                 }
                                 else -> {
                                     val wasPlaying = currentState.playWhenReady
                                     playback.togglePlay()
-                                    haptics.confirm()
+                                    currentHaptics.confirm()
                                     flashHud(if (wasPlaying) "已暂停" else "继续播放")
                                 }
                             }

@@ -54,6 +54,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM works ORDER BY addedAt DESC") fun observeWorks(): Flow<List<WorkEntity>>
 
+    @Query("SELECT * FROM works WHERE id IN (:ids) ORDER BY addedAt DESC")
+    fun observeWorksByIds(ids: List<String>): Flow<List<WorkEntity>>
+
     @Query("SELECT EXISTS(SELECT 1 FROM orphan_offline_cache LIMIT 1)")
     suspend fun hasOrphanOfflineCache(): Boolean
 
@@ -579,6 +582,16 @@ interface LibraryDao {
 
     @Query("DELETE FROM attachments WHERE id IN (:ids)")
     suspend fun deleteAttachments(ids: List<String>)
+
+    @Query(
+        "UPDATE track_state SET primarySubtitleId = NULL WHERE primarySubtitleId IN (:attachmentIds)",
+    )
+    suspend fun clearPrimarySubtitleRefs(attachmentIds: List<String>)
+
+    @Query(
+        "UPDATE track_state SET secondarySubtitleId = NULL WHERE secondarySubtitleId IN (:attachmentIds)",
+    )
+    suspend fun clearSecondarySubtitleRefs(attachmentIds: List<String>)
 
     @Query("DELETE FROM tracks WHERE workId = :workId") suspend fun deleteWorkTracks(workId: String)
 

@@ -251,4 +251,19 @@ class LibraryBackupTest {
         assertEquals(NetworkType.NOT_REQUIRED, local.requiredNetworkType)
         assertTrue(local.requiresStorageNotLow())
     }
+
+    @Test
+    fun encodeAlwaysWritesVersionAndDecodeRejectsUnversionedJson() {
+        val encoded = LibraryBackup.encode(WhispBackupSnapshot())
+        assertTrue(
+            "Encoded backup must always include explicit version",
+            encoded.contains("\"version\":2"),
+        )
+        assertEquals(2, LibraryBackup.decode(encoded).version)
+
+        for (invalid in
+            listOf("{}", """{"foo":1}""", """{"version":1}""", """{"version":"2"}""", "[]")) {
+            assertThrows(IllegalArgumentException::class.java) { LibraryBackup.decode(invalid) }
+        }
+    }
 }

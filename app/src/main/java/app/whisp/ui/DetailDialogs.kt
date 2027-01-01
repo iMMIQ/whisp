@@ -204,12 +204,26 @@ internal fun InfoDialog(
 ) {
     var title by rememberSaveable(detail.work.id) { mutableStateOf(detail.work.title) }
     var artist by rememberSaveable(detail.work.id) { mutableStateOf(detail.work.artist) }
+    var syncedTitle by remember(detail.work.id) { mutableStateOf(detail.work.title) }
+    var syncedArtist by remember(detail.work.id) { mutableStateOf(detail.work.artist) }
     var userTags by rememberSaveable(detail.work.id) { mutableStateOf(detail.work.userTags) }
     var volumeDb by
         rememberSaveable(detail.work.id) { mutableFloatStateOf(detail.work.volumeOffsetDb) }
-    var confirmingRemoval by rememberSaveable(detail.work.id) { mutableStateOf(false) }
+    var confirmingRemoval by remember(detail.work.id) { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val currentDismiss by rememberUpdatedState(dismiss)
+    val currentOnRemoved by rememberUpdatedState(onRemoved)
+    LaunchedEffect(detail.work.title, detail.work.artist) {
+        if (detail.work.title != syncedTitle) {
+            if (title == syncedTitle) title = detail.work.title
+            syncedTitle = detail.work.title
+        }
+        if (detail.work.artist != syncedArtist) {
+            if (artist == syncedArtist) artist = detail.work.artist
+            syncedArtist = detail.work.artist
+        }
+    }
     val cover =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             uri?.let {
@@ -229,13 +243,24 @@ internal fun InfoDialog(
             confirmLabel = if (loading) "删除中" else "删除",
             busy = loading,
             onConfirm = {
-                scope.launchGuarded(
-                    onBusy = { loading = it },
-                    onError = { graph.messages.tryEmit(it.message ?: "删除失败") },
-                ) {
-                    graph.sync.removeOnlineWork(detail.work.id)
-                    dismiss()
-                    onRemoved()
+                if (!loading) {
+                    loading = true
+                    val workId = detail.work.id
+                    graph.scope.launch {
+                        val result = runCatching { graph.sync.removeOnlineWork(workId) }
+                        withContext(Dispatchers.Main.immediate) {
+                            loading = false
+                            result
+                                .onSuccess {
+                                    confirmingRemoval = false
+                                    currentDismiss()
+                                    currentOnRemoved()
+                                }
+                                .onFailure {
+                                    graph.messages.tryEmit(it.message ?: "删除失败")
+                                }
+                        }
+                    }
                 }
             },
             onDismiss = { confirmingRemoval = false },
@@ -307,6 +332,16 @@ internal fun InfoDialog(
                             onError = { graph.messages.tryEmit(it.message ?: "元数据更新失败") },
                         ) {
                             graph.sync.updateDlsiteMetadata(detail.work.id)
+                            val refreshed =
+                                withContext(Dispatchers.IO) {
+                                    graph.library.workDetails(detail.work.id)?.work
+                                }
+                            if (refreshed != null) {
+                                title = refreshed.title
+                                artist = refreshed.artist
+                                syncedTitle = refreshed.title
+                                syncedArtist = refreshed.artist
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -331,11 +366,19 @@ internal fun InfoDialog(
                 onConfirm = {
                     val nextTitle = title.ifBlank { detail.work.title }
                     val nextArtist = artist
+                    val identityChanged =
+                        nextTitle != detail.work.title || nextArtist != detail.work.artist
                     val nextTags = userTags
                     val nextDb = volumeDb
                     graph.scope.launch {
                         runCatching {
-                            graph.library.editWorkIdentity(detail.work.id, nextTitle, nextArtist)
+                            if (identityChanged) {
+                                graph.library.editWorkIdentity(
+                                    detail.work.id,
+                                    nextTitle,
+                                    nextArtist,
+                                )
+                            }
                             graph.library.updateWorkTags(detail.work.id, nextTags)
                             graph.library.updateWorkVolumeOffset(detail.work.id, nextDb)
                         }

@@ -267,9 +267,11 @@ class CombinationRegressionTest {
                 runCurrent()
                 assertNull("Offline track should play without error", env.playback.error.value)
                 assertEquals(1, env.fakePlayer.mediaItemCount)
-                assertEquals(offlineTrack.id, env.fakePlayer.currentMediaItem?.mediaId)
-                assertEquals(5_000L, env.runtime.loop.startMs)
-                assertEquals(15_000L, env.runtime.loop.endMs)
+                val item = env.fakePlayer.currentMediaItem!!
+                assertEquals(offlineTrack.id, item.mediaId)
+                assertEquals(5_000L, item.clippingConfiguration.startPositionMs)
+                assertEquals(15_000L, item.clippingConfiguration.endPositionMs)
+                assertEquals(-1L, env.runtime.loop.startMs)
             } finally {
                 env.close()
             }

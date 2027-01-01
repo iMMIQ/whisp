@@ -6,6 +6,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
@@ -108,17 +109,25 @@ internal fun PlayerSheetsHost(
     val haptics = rememberWhispHaptics()
     val scope = rememberCoroutineScope()
     val importSubtitleLauncher = rememberSubtitleImporter(graph, detail.work.id, track.id)
+    val queueEntryKeys by playback.queueEntryKeys.collectAsStateWithLifecycle()
+    val effectiveSpeed = if (shownTrack != null) state.speed else settings.playbackSpeed
+    val isExternalWork = detail.work.id.startsWith("external|")
 
     if (sheets.queue) {
         PlayerQueueSheet(
             queueTracks = queueTracks,
             activeTrackId = state.trackId,
+            queueEntryKeys = queueEntryKeys,
+            activeQueueIndex = state.activeQueueIndex,
             playing = state.playing,
             shuffleEnabled = state.shuffleEnabled,
             onToggleShuffle = playback::toggleShuffle,
             onMoveTrack = playback::moveQueuedTrack,
             onRemoveTrack = playback::removeQueuedTrack,
             onSelect = playback::selectQueuedTrack,
+            onMoveIndex = playback::moveQueuedItemAt,
+            onRemoveIndex = playback::removeQueuedItemAt,
+            onSelectIndex = playback::selectQueuedItemAt,
             onDismiss = { sheets.queue = false },
             detail = detail,
             onSwitchSectionTrack = { targetTrackId ->
@@ -155,7 +164,7 @@ internal fun PlayerSheetsHost(
             onAddBookmarkToPlaylist = { item ->
                 sheets.playlistRequest =
                     PlaylistAddRequest(
-                        workId = detail.work.id,
+                        workId = item.workId,
                         trackIds = listOf(item.trackId),
                         startMs = item.positionMs,
                         endMs = item.endMs,
@@ -204,17 +213,24 @@ internal fun PlayerSheetsHost(
             draft = draft,
             haptics = haptics,
             onSave = { title ->
+                if (draft.workId.startsWith("external|")) {
+                    graph.messages.tryEmit("外部文件不支持保存片段")
+                    return@SaveBookmarkDialog
+                }
                 scope.launch {
-                    graph.library.saveBookmark(
-                        BookmarkEntity(
-                            id = UUID.randomUUID().toString(),
-                            workId = detail.work.id,
-                            trackId = draft.trackId,
-                            positionMs = draft.position,
-                            title = title.ifBlank { clock(draft.position) },
-                            endMs = draft.end,
-                        ),
-                    )
+                    runCatching {
+                        graph.library.saveBookmark(
+                            BookmarkEntity(
+                                id = UUID.randomUUID().toString(),
+                                workId = draft.workId,
+                                trackId = draft.trackId,
+                                positionMs = draft.position,
+                                title = title.ifBlank { clock(draft.position) },
+                                endMs = draft.end,
+                            ),
+                        )
+                    }
+                        .onFailure { graph.messages.tryEmit("保存片段失败，作品可能已移除") }
                 }
             },
             onDismiss = { sheets.bookmark = null },
@@ -233,9 +249,20 @@ internal fun PlayerSheetsHost(
             canSeek = shownTrack != null,
             onPlayFromHere = {
                 onFollowSignal()
-                playback.playWork(detail, track.id, startPosition = cueStart)
+                if (shownTrack != null) {
+                    playback.seekAndPlay((cueStart - state.clipStartMs).coerceAtLeast(0L))
+                } else {
+                    playback.playWork(detail, track.id, startPosition = cueStart)
+                }
             },
-            onSaveCue = { sheets.bookmark = BookmarkDraft.fromCue(track.id, cue, trackOffsetMs) },
+            onSaveCue = {
+                if (isExternalWork) {
+                    graph.messages.tryEmit("外部文件不支持保存片段")
+                } else {
+                    sheets.bookmark =
+                        BookmarkDraft.fromCue(detail.work.id, track.id, cue, trackOffsetMs)
+                }
+            },
             onMarkLoopStart = {
                 playback.setLoopDraftStart(cueStart)
                 sheets.inlineAbBar = true
@@ -317,7 +344,7 @@ internal fun PlayerSheetsHost(
     if (sheets.more) {
         PlayerMoreSheet(
             context = context,
-            currentSpeed = state.speed,
+            currentSpeed = effectiveSpeed,
             audioOutputLabel = audioOutputLabel,
             bedsideDimMode = settings.bedsideDimMode,
             nightDynamics = settings.nightDynamics,
@@ -331,7 +358,7 @@ internal fun PlayerSheetsHost(
             onToggleNightDynamics = {
                 onUpdateSettings { it.copy(nightDynamics = !it.nightDynamics) }
             },
-            onOpenDetail = { onOpenDetail(detail.work.id) },
+            onOpenDetail = if (isExternalWork) null else ({ onOpenDetail(detail.work.id) }),
             onSubtitleTune = { sheets.subtitleTune = true },
             onSubtitlePicker = { sheets.subtitlePicker = true },
             onSubtitleSearch = { sheets.subtitleSearch = true },
@@ -354,7 +381,7 @@ internal fun PlayerSheetsHost(
     if (sheets.preferences) {
         PlaybackPreferencesDialog(
             settings = settings,
-            currentSpeed = state.speed,
+            currentSpeed = effectiveSpeed,
             trackOffsetMs = trackOffsetMs,
             workVolumeDb = detail.work.volumeOffsetDb,
             onWorkVolumeDbChange = { nextDb ->

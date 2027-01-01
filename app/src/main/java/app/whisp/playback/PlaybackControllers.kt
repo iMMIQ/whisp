@@ -748,7 +748,9 @@ internal class AbLoopController(
 
     private var cancelEndMessage: (() -> Unit)? = null
     private var scheduledWindowIndex: Int = C.INDEX_UNSET
-    private var pendingLoopSeekTo: Pair<String?, Long>? = null
+    private var scheduledWindowUid: Any? = null
+    private val timelineWindow = androidx.media3.common.Timeline.Window()
+    private var pendingLoopSeekTo: Triple<String?, Int, Long>? = null
 
     private fun resetTracking() {
         cancelMessage()
@@ -802,10 +804,16 @@ internal class AbLoopController(
         }
     }
 
-    fun onTimelineChanged() {
+    fun onTimelineChanged(reason: Int = Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
         if (!active) return
         val currentIdx = player.currentMediaItemIndex
-        if (cancelEndMessage != null && currentIdx != scheduledWindowIndex) {
+        val currentUid = currentWindowUid(currentIdx)
+        if (
+            cancelEndMessage == null ||
+                currentIdx != scheduledWindowIndex ||
+                currentUid != scheduledWindowUid ||
+                reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED
+        ) {
             cancelMessage()
             scheduleMessage()
         }
@@ -854,10 +862,17 @@ internal class AbLoopController(
     ): Boolean {
         val loopSeek =
             reason == Player.DISCONTINUITY_REASON_SEEK &&
-                pendingLoopSeekTo == (newPosition.mediaItem?.mediaId to newPosition.positionMs)
+                pendingLoopSeekTo ==
+                    Triple(
+                        newPosition.mediaItem?.mediaId,
+                        newPosition.mediaItemIndex,
+                        newPosition.positionMs,
+                    )
         pendingLoopSeekTo = null
         if (!loopSeek) suppressAutoProgress = false
-        val sameTrack = oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId
+        val sameTrack =
+            oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId &&
+                oldPosition.mediaItemIndex == newPosition.mediaItemIndex
         // Seeking compressed audio/video often snaps backward to the nearest keyframe/frame
         // boundary via SEEK_ADJUSTMENT; keep the active loop intact while playback enters [A, B].
         val keyframeSnapBeforeStart =
@@ -876,12 +891,19 @@ internal class AbLoopController(
 
     fun release() = resetTracking()
 
+    private fun currentWindowUid(index: Int): Any? {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty || index < 0 || index >= timeline.windowCount) return null
+        return runCatching { timeline.getWindow(index, timelineWindow).uid }.getOrNull()
+    }
+
     private fun scheduleMessage() {
         if (!active || player.currentTimeline.isEmpty) return
         val index = player.currentMediaItemIndex
         if (index < 0 || index >= player.currentTimeline.windowCount) return
         val targetEnd = endMs
         scheduledWindowIndex = index
+        scheduledWindowUid = currentWindowUid(index)
         cancelEndMessage = messageScheduler.scheduleAt(index, targetEnd) { onBoundaryReached() }
     }
 
@@ -892,7 +914,8 @@ internal class AbLoopController(
 
     private fun seekToLoopStart() {
         suppressAutoProgress = true
-        pendingLoopSeekTo = player.currentMediaItem?.mediaId to startMs
+        pendingLoopSeekTo =
+            Triple(player.currentMediaItem?.mediaId, player.currentMediaItemIndex, startMs)
         player.seekTo(startMs)
     }
 
@@ -900,5 +923,6 @@ internal class AbLoopController(
         cancelEndMessage?.invoke()
         cancelEndMessage = null
         scheduledWindowIndex = C.INDEX_UNSET
+        scheduledWindowUid = null
     }
 }

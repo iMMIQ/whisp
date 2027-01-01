@@ -31,6 +31,18 @@ class AsmrCatalogController(
     private var appendJob: Job? = null
     private val knownFacets = LinkedHashSet<AsmrFacet>()
 
+    fun cancelPending(clearState: Boolean = false) {
+        refreshJob?.cancel()
+        refreshJob = null
+        appendJob?.cancel()
+        appendJob = null
+        if (clearState) {
+            state.value = AsmrCatalogState()
+        } else {
+            state.update { it.copy(refreshing = false, appending = false) }
+        }
+    }
+
     fun submit(next: AsmrQuery) {
         val previous = query.value
         query.value = next
@@ -38,6 +50,16 @@ class AsmrCatalogController(
             scope.launch { rememberSearch(next.text) }
         }
         refresh(clearItems = previous != next)
+    }
+
+    /** Switches the active query without starting a request and cancels any in-flight work. */
+    fun selectWithoutLoad(next: AsmrQuery) {
+        refreshJob?.cancel()
+        refreshJob = null
+        appendJob?.cancel()
+        appendJob = null
+        query.value = next
+        state.value = AsmrCatalogState(hasMore = false)
     }
 
     fun refresh(clearItems: Boolean = false) {
@@ -104,9 +126,9 @@ class AsmrCatalogController(
                 if (appendJob !== currentJob) return@launch
                 recordFacets(page.works)
                 state.update { prev ->
-                    val seen = prev.items.mapTo(HashSet()) { it.workId }
+                    val seen = prev.items.mapTo(HashSet()) { it.id }
                     prev.copy(
-                        items = prev.items + page.works.filter { it.workId !in seen },
+                        items = prev.items + page.works.filter { it.id !in seen },
                         page = nextPage,
                         hasMore = page.hasMore,
                         totalCount = page.totalCount ?: prev.totalCount,
@@ -168,10 +190,15 @@ class AsmrCatalogController(
     }
 }
 
-internal fun AsmrQuery.forCatalog(text: String = this.text, order: String = this.order) =
+internal fun AsmrQuery.forCatalog(
+    text: String = this.text,
+    order: String = this.order,
+    facets: List<AsmrFacet> = this.facets,
+) =
     copy(
         text = text,
         order = order,
+        facets = facets,
         mode = AsmrQueryMode.CATALOG,
         playlistId = "",
         playlistName = "",

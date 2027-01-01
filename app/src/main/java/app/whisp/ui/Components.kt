@@ -40,7 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -803,7 +803,9 @@ internal fun WhispTextField(
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     if (password) {
-        val state = rememberTextFieldState(initialText = value)
+        // Keep password/token state strictly in memory (non-saveable) so plaintext credentials
+        // are never serialized into savedInstanceState.
+        val state = remember { TextFieldState(initialText = value) }
         val latestOnValueChange by rememberUpdatedState(onValueChange)
         var lastSyncedValue by remember { mutableStateOf(value) }
         val pendingLocalValues = remember { ArrayDeque<String>() }

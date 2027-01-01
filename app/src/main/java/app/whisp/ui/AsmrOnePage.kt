@@ -80,8 +80,7 @@ internal fun AsmrOnePage(
         focus.clearFocus()
         editing = false
         if ((next.isReviews || next.isPlaylist) && !isLoggedIn) {
-            catalog.query.value = next
-            catalog.state.value = AsmrCatalogState(hasMore = false)
+            catalog.selectWithoutLoad(next)
         } else if (query == next) {
             catalog.refresh(clearItems = false)
         } else {
@@ -539,9 +538,11 @@ internal fun AsmrOnePage(
                     focus.clearFocus()
                     editing = false
                 },
-                onSelectHistory = { value -> submit(query.copy(text = value)) },
+                onSelectHistory = { value -> submit(query.forCatalog(text = value)) },
                 onSelectFacet = { facet ->
-                    submit(query.copy(text = "", facets = (query.facets + facet).distinct()))
+                    submit(
+                        query.forCatalog(text = "", facets = (query.facets + facet).distinct()),
+                    )
                 },
                 onClearHistory = { scope.launch { graph.settings.clearAsmrSearchHistory() } },
             )

@@ -13,7 +13,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -262,13 +264,19 @@ internal constructor(
 
     // No placeholder value: background resumption and privacy hooks read persisted preferences.
     val settingsUpdates: Flow<Settings> =
-        preferencesFlow
-            .map { it.settings.normalized() }
-            .onEach { loadedFlag.set(true) }
-            .distinctUntilChanged()
+        preferencesFlow.map { it.settings.normalized() }.distinctUntilChanged()
 
-    val settings: StateFlow<Settings> =
-        settingsUpdates.stateIn(scope, SharingStarted.Eagerly, Settings())
+    private val _settings = MutableStateFlow(Settings())
+    val settings: StateFlow<Settings> = _settings.asStateFlow()
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            settingsUpdates.collect { value ->
+                _settings.value = value
+                loadedFlag.set(true)
+            }
+        }
+    }
 
     val streamingCacheMiBUpdates: Flow<Int> =
         settingsUpdates.map { it.streamingCacheMiB }.distinctUntilChanged()

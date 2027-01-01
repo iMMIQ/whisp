@@ -14,12 +14,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.whisp.data.*
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 private val SubtitleAlignOptions = listOf(true to "左对齐", false to "居中")
@@ -101,6 +105,8 @@ internal fun LiveSubtitleTuneOverlay(
     Column(
         modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = false) { isTraversalGroup = true }
+            .pointerInput(Unit) {}
             .whispGlassSurface(
                 shape = shape,
                 tint =
@@ -367,13 +373,17 @@ internal fun SubtitleSearchSheet(
         searchingWork = true
         workSearchError = null
         delay(220L)
-        val result = runCatching { searchFn(q) }
-        workMatches = result.getOrDefault(emptyList())
-        workSearchError =
-            result.exceptionOrNull()?.let {
-                it.message?.takeIf(String::isNotBlank) ?: "跨曲检索失败，请检查来源连接"
-            }
-        searchingWork = false
+        try {
+            workMatches = searchFn(q)
+            workSearchError = null
+            searchingWork = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            workMatches = emptyList()
+            workSearchError = e.message?.takeIf(String::isNotBlank) ?: "跨曲检索失败，请检查来源连接"
+            searchingWork = false
+        }
     }
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Column(

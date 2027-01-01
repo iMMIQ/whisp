@@ -295,7 +295,7 @@ class AsmrOneIntegrationTest {
             }
             ui.onNodeWithTag("asmr-results").assertExists()
 
-            val workId = stableId("asmr.one|work|1")
+            val workId = asmrWorkId(sourceId, 1)
             runBlocking { graph.sync.importAsmrWork(sourceId, 1, metadataClient) }
             waitFor { graph.library.works.value.any { it.title == "官方示例作品1" } }
             val detail = runBlocking { graph.library.dao.details(workId)!! }

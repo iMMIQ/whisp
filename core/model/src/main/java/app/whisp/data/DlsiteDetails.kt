@@ -76,22 +76,41 @@ data class DlsiteDetails(
     fun preserving(previous: DlsiteDetails?): DlsiteDetails {
         if (previous == null || previous.rj != rj) return this
         val base =
-            if (completeProduct && productFetchedAt >= previous.productFetchedAt)
+            if (completeProduct && productFetchedAt >= previous.productFetchedAt) {
+                val hasTranslation = "translation_info" in availableFields
+                val mergedOriginal =
+                    if (hasTranslation) originalRj else originalRj ?: previous.originalRj
+                val mergedParent =
+                    if (hasTranslation) translationParentRj
+                    else translationParentRj ?: previous.translationParentRj
+                val mergedTranslated =
+                    if (hasTranslation) translated || mergedOriginal != null
+                    else translated || previous.translated || mergedOriginal != null
+                val mergedTranslationLang =
+                    if (hasTranslation) translationLanguage
+                    else translationLanguage ?: previous.translationLanguage
                 copy(
                     circleId = circleId ?: previous.circleId,
                     circle = circle ?: previous.circle,
                     released = released ?: previous.released,
                     ageRating = ageRating ?: previous.ageRating,
                     workType = workType ?: previous.workType,
+                    formats = formats.ifEmpty { previous.formats },
                     packageBytes = packageBytes ?: previous.packageBytes,
                     credits = if ("creaters" in availableFields) credits else previous.credits,
                     genres = if ("genres" in availableFields) genres else previous.genres,
+                    seriesId = seriesId ?: previous.seriesId,
+                    series = series ?: previous.series,
                     images = if ("image_samples" in availableFields) images else previous.images,
                     seriesWorks =
                         if ("editions" in availableFields) seriesWorks else previous.seriesWorks,
                     relatedEditions =
                         if ("editions" in availableFields) relatedEditions
                         else previous.relatedEditions,
+                    originalRj = mergedOriginal,
+                    translationParentRj = mergedParent,
+                    translated = mergedTranslated,
+                    translationLanguage = mergedTranslationLang,
                     languageEditions =
                         if (
                             "language_editions" in availableFields ||
@@ -100,14 +119,82 @@ data class DlsiteDetails(
                             languageEditions
                         else previous.languageEditions,
                     summary = summary ?: previous.summary,
+                    availableFields = previous.availableFields + availableFields,
                 )
-            else
-                previous.copy(
+            } else if (
+                !completeProduct &&
+                    !previous.completeProduct &&
+                    productFetchedAt > 0 &&
+                    productFetchedAt >= previous.productFetchedAt
+            ) {
+                val mergedOriginal = originalRj ?: previous.originalRj
+                val mergedParent = translationParentRj ?: previous.translationParentRj
+                copy(
+                    circleId = circleId ?: previous.circleId,
                     circle = circle ?: previous.circle,
+                    released = released ?: previous.released,
+                    ageRating = ageRating ?: previous.ageRating,
+                    workType = workType ?: previous.workType,
+                    formats = formats.ifEmpty { previous.formats },
+                    packageBytes = packageBytes ?: previous.packageBytes,
+                    credits =
+                        if ("creaters" in availableFields) credits
+                        else credits.ifEmpty { previous.credits },
+                    genres =
+                        if ("genres" in availableFields) genres
+                        else genres.ifEmpty { previous.genres },
+                    seriesId = seriesId ?: previous.seriesId,
                     series = series ?: previous.series,
-                    originalRj = originalRj ?: previous.originalRj,
-                    translationParentRj = translationParentRj ?: previous.translationParentRj,
+                    seriesWorks =
+                        if ("editions" in availableFields) seriesWorks
+                        else seriesWorks.ifEmpty { previous.seriesWorks },
+                    relatedEditions =
+                        if ("editions" in availableFields) relatedEditions
+                        else relatedEditions.ifEmpty { previous.relatedEditions },
+                    originalRj = mergedOriginal,
+                    translationParentRj = mergedParent,
+                    translated = translated || previous.translated || mergedOriginal != null,
+                    translationLanguage = translationLanguage ?: previous.translationLanguage,
+                    languageEditions =
+                        if (
+                            "language_editions" in availableFields ||
+                                "translation_info" in availableFields
+                        )
+                            languageEditions
+                        else languageEditions.ifEmpty { previous.languageEditions },
+                    summary = summary ?: previous.summary,
+                    images =
+                        if ("image_samples" in availableFields) images
+                        else images.ifEmpty { previous.images },
+                    availableFields = previous.availableFields + availableFields,
                 )
+            } else {
+                val mergedOriginal = previous.originalRj ?: originalRj
+                val mergedParent = previous.translationParentRj ?: translationParentRj
+                previous.copy(
+                    circleId = previous.circleId ?: circleId,
+                    circle = circle ?: previous.circle,
+                    released = previous.released ?: released,
+                    ageRating = previous.ageRating ?: ageRating,
+                    workType = previous.workType ?: workType,
+                    formats = previous.formats.ifEmpty { formats },
+                    packageBytes = previous.packageBytes ?: packageBytes,
+                    credits = previous.credits.ifEmpty { credits },
+                    genres = previous.genres.ifEmpty { genres },
+                    seriesId = previous.seriesId ?: seriesId,
+                    series = series ?: previous.series,
+                    seriesWorks = previous.seriesWorks.ifEmpty { seriesWorks },
+                    relatedEditions = previous.relatedEditions.ifEmpty { relatedEditions },
+                    originalRj = mergedOriginal,
+                    translationParentRj = mergedParent,
+                    translated = previous.translated || translated || mergedOriginal != null,
+                    translationLanguage = previous.translationLanguage ?: translationLanguage,
+                    languageEditions = previous.languageEditions.ifEmpty { languageEditions },
+                    summary = previous.summary ?: summary,
+                    images = previous.images.ifEmpty { images },
+                    availableFields = previous.availableFields + availableFields,
+                )
+            }
         val latestStats =
             if ((statistics?.fetchedAt ?: 0) >= (previous.statistics?.fetchedAt ?: 0))
                 statistics ?: previous.statistics

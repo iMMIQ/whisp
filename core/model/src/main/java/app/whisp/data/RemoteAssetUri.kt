@@ -20,6 +20,7 @@ object RemoteAssetUri {
                 sourceId,
                 "/" + safeSegments(relative, forbidBackslash).joinToString("/"),
                 null,
+                null,
             )
             .toASCIIString()
     }

@@ -21,8 +21,10 @@ import app.whisp.data.*
 import app.whisp.system.ExternalLaunchAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Per-tab navigation back-stack controller and system-back fallback coordinator. */
@@ -71,6 +73,7 @@ internal class WhispNavigator(
     }
 
     fun openDetailFromPlayer(workId: String) {
+        if (workId.startsWith("external|")) return
         if (stack.lastOrNull() is WhispRoute.Player && stack.size > 1) {
             stack.removeAt(stack.lastIndex)
         }
@@ -263,9 +266,15 @@ internal fun WhispRootSideEffects(
 
     var handledPlayerRequest by rememberSaveable { mutableIntStateOf(0) }
     var handledLaunchCounter by rememberSaveable { mutableIntStateOf(0) }
-    suspend fun ensureAsmrSourceId(): String? =
-        sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
-            ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+    val actionScope = rememberCoroutineScope()
+    var activeLaunchJob by remember { mutableStateOf<Job?>(null) }
+    suspend fun ensureAsmrSourceId(): String? {
+        val existing =
+            withContext(Dispatchers.IO) {
+                graph.library.dao.sources().firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
+            }
+        return existing ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+    }
 
     LaunchedEffect(playerRequest, current?.work?.id) {
         if (playerRequest > handledPlayerRequest && current != null) {
@@ -308,36 +317,45 @@ internal fun WhispRootSideEffects(
             }
             is ExternalLaunchAction.OpenWorkCode -> {
                 markConsumed()
-                val existing =
-                    withContext(Dispatchers.IO) { graph.library.dao.workByRj(action.code) }
-                if (existing != null) {
-                    navigator.pushToTab(0, WhispRoute.Detail(existing.id))
-                } else if (action.asmrId != null) {
-                    val sourceId = ensureAsmrSourceId()
-                    if (sourceId != null) {
-                        navigator.pushToTab(1, WhispRoute.AsmrPreview(sourceId, action.asmrId))
+                activeLaunchJob?.cancel()
+                activeLaunchJob = actionScope.launch {
+                    val existing =
+                        withContext(Dispatchers.IO) { graph.library.dao.workByRj(action.code) }
+                    if (existing != null) {
+                        navigator.pushToTab(0, WhispRoute.Detail(existing.id))
+                    } else if (action.asmrId != null) {
+                        val sourceId = ensureAsmrSourceId()
+                        if (sourceId != null) {
+                            navigator.pushToTab(
+                                1,
+                                WhispRoute.AsmrPreview(sourceId, action.asmrId),
+                            )
+                        } else {
+                            graph.messages.tryEmit("未找到 ${action.code}")
+                        }
                     } else {
-                        graph.messages.tryEmit("未找到 ${action.code}")
+                        graph.messages.tryEmit("作品库中未找到 ${action.code}")
                     }
-                } else {
-                    graph.messages.tryEmit("作品库中未找到 ${action.code}")
                 }
             }
             is ExternalLaunchAction.SearchQuery -> {
                 markConsumed()
-                val matches =
-                    withContext(Dispatchers.IO) { graph.library.searchWorkIds(action.query) }
-                if (matches.size == 1) {
-                    navigator.pushToTab(0, WhispRoute.Detail(matches.first()))
-                } else {
-                    val sourceId = ensureAsmrSourceId()
-                    if (sourceId != null) {
-                        graph.asmrCatalog.submit(
-                            AsmrQuery(sourceId = sourceId, text = action.query),
-                        )
-                        navigator.pushToTab(1, WhispRoute.AsmrOne(sourceId))
+                activeLaunchJob?.cancel()
+                activeLaunchJob = actionScope.launch {
+                    val matches =
+                        withContext(Dispatchers.IO) { graph.library.searchWorkIds(action.query) }
+                    if (matches.size == 1) {
+                        navigator.pushToTab(0, WhispRoute.Detail(matches.first()))
                     } else {
-                        graph.messages.tryEmit("已收到关键词：${action.query}")
+                        val sourceId = ensureAsmrSourceId()
+                        if (sourceId != null) {
+                            graph.asmrCatalog.submit(
+                                AsmrQuery(sourceId = sourceId, text = action.query),
+                            )
+                            navigator.pushToTab(1, WhispRoute.AsmrOne(sourceId))
+                        } else {
+                            graph.messages.tryEmit("已收到关键词：${action.query}")
+                        }
                     }
                 }
             }

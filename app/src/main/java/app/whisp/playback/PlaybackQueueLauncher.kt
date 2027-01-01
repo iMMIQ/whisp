@@ -31,6 +31,9 @@ internal class PlaybackQueueLauncher(
     private val appendJobs = mutableSetOf<Job>()
     private var queueEpoch = 0L
     private var pendingStartPlaying = true
+    private val queueEntryIdSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun nextQueueEntryId(): Long = queueEntryIdSeq.incrementAndGet()
 
     fun isOpening(): Boolean = openJob?.isActive == true
 
@@ -318,7 +321,7 @@ internal class PlaybackQueueLauncher(
                     val playerDeferred = async { coordinator.ensurePlayer() }
                     val itemsDeferred =
                         async(ioDispatcher) {
-                            mediaItemsForEntries(resolved.map { it.second to it.third })
+                            mediaItemsForPlaylistEntries(resolved)
                         }
                     playerDeferred.await() to itemsDeferred.await()
                 }
@@ -329,12 +332,9 @@ internal class PlaybackQueueLauncher(
                 tracks = resolved.map { it.second },
                 items = items,
                 startIndex = startIndex,
-                startPositionMs = firstEntry.first.startMs?.coerceAtLeast(0L) ?: 0L,
+                startPositionMs = 0L,
                 shuffledIndices = shuffledIndices,
             )
-            val endMs = firstEntry.first.endMs
-            val startMs = firstEntry.first.startMs ?: 0L
-            if (!shuffle && endMs != null && endMs > startMs) coordinator.setLoop(startMs, endMs)
         }
     }
 
@@ -420,7 +420,11 @@ internal class PlaybackQueueLauncher(
                     ?: "外部媒体"
             val player = coordinator.ensurePlayer()
             val hide = settings.settingsUpdates.first().isPrivateExternalMetadata
-            val extras = Bundle().apply { putString("externalTitle", displayName) }
+            val extras =
+                Bundle().apply {
+                    putString("externalTitle", displayName)
+                    putLong("queueEntryId", nextQueueEntryId())
+                }
             val metadata =
                 MediaMetadata.Builder()
                     .setTitle(if (hide) "正在收听" else displayName)
@@ -505,8 +509,13 @@ internal class PlaybackQueueLauncher(
         work: WorkEntity,
         hide: Boolean,
         artworkBytes: ByteArray? = if (hide) null else images.thumbnailBytes(work.coverId),
+        queueEntryId: Long? = null,
     ): MediaMetadata {
-        val extras = Bundle().apply { putString("workId", work.id) }
+        val extras =
+            Bundle().apply {
+                putString("workId", work.id)
+                if (queueEntryId != null) putLong("queueEntryId", queueEntryId)
+            }
         val builder =
             MediaMetadata.Builder()
                 .setIsBrowsable(false)
@@ -564,9 +573,37 @@ internal class PlaybackQueueLauncher(
                 .setMimeType(MediaFormats.videoMimeType(track.fileName))
                 .setCustomCacheKey(track.id)
                 .setMediaMetadata(
-                    mediaMetadata(track, work, hide, work.coverId?.let(artworkByCover::get)),
+                    mediaMetadata(
+                        track,
+                        work,
+                        hide,
+                        work.coverId?.let(artworkByCover::get),
+                        queueEntryId = nextQueueEntryId(),
+                    ),
                 )
                 .build()
+        }
+    }
+
+    private suspend fun mediaItemsForPlaylistEntries(
+        entries: List<Triple<PlaylistItemEntity, TrackEntity, WorkEntity>>,
+    ): List<MediaItem> {
+        if (entries.isEmpty()) return emptyList()
+        val baseItems = mediaItemsForEntries(entries.map { it.second to it.third })
+        return baseItems.mapIndexed { index, base ->
+            val playlistItem = entries[index].first
+            val clipStart = (playlistItem.startMs ?: 0L).coerceAtLeast(0L)
+            val clipEnd = playlistItem.endMs?.takeIf { it > clipStart }
+            if (clipStart > 0L || clipEnd != null) {
+                val clip =
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clipStart)
+                        .apply { if (clipEnd != null) setEndPositionMs(clipEnd) }
+                        .build()
+                base.buildUpon().setClippingConfiguration(clip).build()
+            } else {
+                base
+            }
         }
     }
 }

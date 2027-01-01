@@ -41,7 +41,10 @@ internal fun AsmrReviewSheet(
     var serverBaseline by remember(sourceId, workId) { mutableStateOf(initialReview) }
     var progress by
         rememberSaveable(sourceId, workId) {
-            mutableStateOf(initialReview?.progress ?: AsmrReviewProgress.MARKED)
+            mutableStateOf(
+                if (initialReview?.hasAny == true) initialReview.progress.orEmpty()
+                else AsmrReviewProgress.MARKED,
+            )
         }
     var rating by rememberSaveable(sourceId, workId) { mutableStateOf(initialReview?.rating) }
     var reviewText by

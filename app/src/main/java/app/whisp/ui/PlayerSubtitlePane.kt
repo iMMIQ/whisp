@@ -165,6 +165,7 @@ internal fun PlayerSubtitles(
     onLongPress: (Cue) -> Unit,
     modifier: Modifier,
     alignLeft: Boolean = true,
+    clipStartMs: Long = 0L,
     onOpenSearch: (() -> Unit)? = null,
     onOpenTune: (() -> Unit)? = null,
 ) {
@@ -201,14 +202,16 @@ internal fun PlayerSubtitles(
                 subtitles.cues,
                 track.id,
                 activeTrackId,
+                clipStartMs,
                 fallbackPosition,
                 subtitles.trackOffsetMs,
                 scrubPreviewState,
             ) {
                 derivedStateOf(structuralEqualityPolicy()) {
                     val pos =
-                        scrubPreviewState.value
-                            ?: if (activeTrackId == track.id) timeline.value else fallbackPosition
+                        scrubPreviewState.value?.let { it + clipStartMs }
+                            ?: if (activeTrackId == track.id) timeline.value + clipStartMs
+                            else fallbackPosition
                     val position = (pos - subtitles.trackOffsetMs).coerceAtLeast(0)
                     SubtitleTimeline.anchor(subtitles.cues, position) to
                         SubtitleTimeline.current(subtitles.cues, position)

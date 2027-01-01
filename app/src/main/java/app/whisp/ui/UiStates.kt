@@ -30,6 +30,8 @@ data class PlaybackState(
     val failed: Boolean = false,
     val errorInfo: PlaybackErrorInfo? = null,
     val queueIds: List<String> = emptyList(),
+    val activeQueueIndex: Int = -1,
+    val clipStartMs: Long = 0,
     val hasVideo: Boolean = false,
     val videoAspectRatio: Float = 16f / 9f,
     val tracksKnown: Boolean = false,

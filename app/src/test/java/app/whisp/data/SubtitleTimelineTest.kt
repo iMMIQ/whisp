@@ -208,4 +208,29 @@ class SubtitleTimelineTest {
         assertEquals("また明日", bilingual[1].text)
         assertEquals("明天见", bilingual[1].secondaryText)
     }
+
+    @Test
+    fun assCoalescesSimultaneousDialogueLinesSoBackwardCueJumpNeverLoops() {
+        val raw =
+            """
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,第一句
+            Dialogue: 0,0:00:05.00,0:00:08.00,JP,,0,0,0,,おやすみ
+            Dialogue: 0,0:00:05.00,0:00:09.00,ZH,,0,0,0,,晚安
+            Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,下一句
+            """
+                .trimIndent()
+        val cues = SubtitleTimeline.parse(raw, "ass")
+        assertEquals(3, cues.size)
+        assertEquals(Cue(5_000L, 9_000L, "おやすみ\n晚安"), cues[1])
+        assertEquals(1, SubtitleTimeline.current(cues, 6_000L))
+        // Jumping backward from index 2 -> 1 -> 0 must make monotonic progress.
+        val idxAtLast = SubtitleTimeline.anchor(cues, 10_000L)
+        assertEquals(2, idxAtLast)
+        val idxAfterStep1 = SubtitleTimeline.anchor(cues, cues[idxAtLast - 1].startMs)
+        assertEquals(1, idxAfterStep1)
+        val idxAfterStep2 = SubtitleTimeline.anchor(cues, cues[idxAfterStep1 - 1].startMs)
+        assertEquals(0, idxAfterStep2)
+    }
 }

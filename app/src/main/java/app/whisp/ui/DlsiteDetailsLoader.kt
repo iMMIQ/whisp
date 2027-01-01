@@ -96,10 +96,11 @@ class DlsiteDetailsLoader(
                                 else -> client.work(rj).details
                             }
                         }
-                    val combined = fetched.preserving(cache[workId]?.details ?: mergedSeed)
-                    library.saveDlsiteDetails(workId, combined)
-                    updateIfCurrent(workId, key, currentCoroutineContext()[Job]) {
-                        it.copy(details = combined)
+                    val initialCombined = fetched.preserving(cache[workId]?.details ?: mergedSeed)
+                    library.saveDlsiteDetails(workId, initialCombined)
+                    updateIfCurrent(workId, key, currentCoroutineContext()[Job]) { current ->
+                        val latest = fetched.preserving(current.details ?: mergedSeed)
+                        current.copy(details = latest)
                     }
                 } catch (e: CancellationException) {
                     throw e

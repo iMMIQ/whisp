@@ -143,11 +143,16 @@ class DlsiteAccountClient(
             request.post(body.toRequestBody("application/json".toMediaType()))
         }
         return try {
-            Json.parseToJsonElement(
-                http.onlineBytes(request.build(), 8 * 1024 * 1024).toString(Charsets.UTF_8),
-            )
+            val raw = http.onlineBytes(request.build(), 8 * 1024 * 1024).toString(Charsets.UTF_8)
+            val parsed = Json.parseToJsonElement(raw)
+            if (parsed !is JsonObject && parsed !is JsonArray) {
+                throw IOException("DLsite 响应格式错误")
+            }
+            parsed
         } catch (e: OnlineHttpException) {
             if (e.code in setOf(401, 403)) throw DlsiteLoginRequired() else throw e
+        } catch (e: kotlinx.serialization.SerializationException) {
+            throw IOException("DLsite 响应格式错误", e)
         }
     }
 

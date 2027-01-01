@@ -208,6 +208,49 @@ internal class LibrarySourceMutations(
         return session
     }
 
+    /**
+     * Authenticates against [root] BEFORE persisting a new ASMR.ONE / Kikoeru source so failed
+     * logins never create orphan sources or mutate the database.
+     */
+    suspend fun addAndLoginAsmrOne(
+        name: String,
+        root: String,
+        username: String,
+        password: String,
+    ): Pair<String, AsmrSession> {
+        val targetUrl = AsmrOneClient.normalizeRootUrl(root)
+        val normalized = targetUrl.toString()
+        val session =
+            withContext(Dispatchers.IO) {
+                AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
+            }
+        val encrypted = sources.secrets.encrypt(session.token)
+        val isDefault = normalized == AsmrOneClient.API_ROOT
+        val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
+        database.withTransaction {
+            val existing = dao.source(id)
+            dao.putSource(
+                (existing
+                        ?: SourceEntity(
+                            id = id,
+                            name = name.trim().ifBlank { targetUrl.host },
+                            kind = SourceKind.ASMRONE.raw,
+                            root = normalized,
+                        ))
+                    .copy(
+                        name = name.trim().ifBlank { targetUrl.host },
+                        root = normalized,
+                        username = session.username,
+                        secret = encrypted,
+                        error = null,
+                    ),
+            )
+        }
+        sources.secrets.evict(id)
+        sources.evictAsmrClient(id)
+        return id to session
+    }
+
     suspend fun verifyAsmrSession(sourceId: String): AsmrSession {
         val existing = requireAsmrSource(sourceId)
         val session = withContext(Dispatchers.IO) { sources.asmrClient(existing).verifySession() }
