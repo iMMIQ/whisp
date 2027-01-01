@@ -140,16 +140,16 @@ internal data class BookmarkDraft(
             cues: List<Cue>,
             offsetMs: Long,
         ): BookmarkDraft {
-            val cueIndex =
-                SubtitleTimeline.anchor(cues, (state.loopStart - offsetMs).coerceAtLeast(0L))
+            val clipStart = state.clipStartMs.coerceAtLeast(0L)
+            val absStart = clipStart + state.loopStart.coerceAtLeast(0L)
+            val absEnd = clipStart + state.loopEnd.coerceAtLeast(0L)
+            val cueIndex = SubtitleTimeline.anchor(cues, (absStart - offsetMs).coerceAtLeast(0L))
             return forLoop(
                 workId = workId,
                 trackId = trackId,
-                start = state.loopStart,
-                end = state.loopEnd,
-                title =
-                    cues.getOrNull(cueIndex)?.text
-                        ?: "${clock(state.loopStart)}–${clock(state.loopEnd)}",
+                start = absStart,
+                end = absEnd,
+                title = cues.getOrNull(cueIndex)?.text ?: "${clock(absStart)}–${clock(absEnd)}",
             )
         }
     }
@@ -557,7 +557,9 @@ internal fun PlayerFragmentsSheet(
                     if (canSaveBookmarks) {
                         FilledTonalButton(
                             onClick = {
-                                val position = playback.currentPosition()
+                                val position =
+                                    state.clipStartMs.coerceAtLeast(0L) +
+                                        playback.currentPosition().coerceAtLeast(0L)
                                 val cueIndex =
                                     SubtitleTimeline.anchor(
                                         cues,
@@ -1498,7 +1500,14 @@ internal fun PreciseSeekDialog(
                 style = MaterialTheme.typography.headlineLarge.tnum,
                 color = ext.accent,
             )
-            SyncedSlider(target.toFloat(), start.toFloat()..end.toFloat()) { target = it.toLong() }
+            SyncedSlider(
+                value = target.toFloat(),
+                range = start.toFloat()..end.toFloat(),
+                onPreview = { target = it.toLong() },
+                debounceCommitMs = 0L,
+            ) {
+                target = it.toLong()
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PreciseSeekSteps.forEach { (delta, label) ->
                     FilledTonalButton(

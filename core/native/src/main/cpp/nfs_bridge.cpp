@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include <fcntl.h>
-#include <nfsc/libnfs.h>
 #include <sys/stat.h>
+
+// clang-format off
+#include <nfsc/libnfs.h>
+#include <nfsc/libnfs-raw.h>
+// clang-format on
 
 #include "native_fs_bridge.hpp"
 
@@ -15,6 +19,7 @@ struct NfsOps {
     using Fh = nfsfh;
     using Conn = whisp_fs::FsConnection<Ctx, Fh>;
     static constexpr const char *kOomMessage = "NFS buffer allocation failed";
+    static constexpr bool kSkipIoOnBroken = false;
 
     static void fail(JNIEnv *env, int code, Ctx *ctx) {
         const char *err = ctx ? nfs_get_error(ctx) : nullptr;
@@ -68,16 +73,20 @@ struct NfsOps {
         return nfs_pread(ctx, file, buf, static_cast<size_t>(count), pos);
     }
 
-    static void prepare_close(Ctx *ctx) {
+    static void disable_reconnect(Ctx *ctx) {
         nfs_set_autoreconnect(ctx, 0);
         nfs_set_timeout(ctx, 1000);
+        if (struct rpc_context *rpc = nfs_get_rpc_context(ctx)) {
+            rpc_set_resiliency(rpc, 0, 1000, 0);
+        }
     }
+
+    static void prepare_close(Ctx *ctx) { disable_reconnect(ctx); }
 
     static void close_file(Ctx *ctx, Fh *file) { nfs_close(ctx, file); }
 
-    static void destroy_context(Ctx *ctx) {
-        nfs_set_autoreconnect(ctx, 0);
-        nfs_set_timeout(ctx, 1000);
+    static void destroy_context(Ctx *ctx, bool) {
+        disable_reconnect(ctx);
         nfs_umount(ctx);
         nfs_destroy_context(ctx);
     }
@@ -125,7 +134,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_whisp_data_NfsNative_connect(
     }
     auto *result = static_cast<NfsOps::Conn *>(calloc(1, sizeof(NfsOps::Conn)));
     if (!result) {
-        NfsOps::destroy_context(nfs);
+        NfsOps::destroy_context(nfs, false);
         whisp_fs::throw_oom(env, NfsOps::kOomMessage);
         return 0;
     }

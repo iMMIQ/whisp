@@ -452,11 +452,11 @@ internal fun PdfViewerDialog(
                                                 remainingY -= take
                                             }
                                             if (abs(remainingY) > 0.01f) {
-                                                val unscaledScroll = remainingY / nextZoom
+                                                val unscaledScroll = -remainingY / nextZoom
                                                 val consumedUnscaled =
                                                     listState.dispatchRawDelta(unscaledScroll)
                                                 val leftoverScreen =
-                                                    remainingY - consumedUnscaled * nextZoom
+                                                    remainingY + consumedUnscaled * nextZoom
                                                 if (abs(leftoverScreen) > 0.01f) {
                                                     panYState.floatValue =
                                                         (panYState.floatValue + leftoverScreen)

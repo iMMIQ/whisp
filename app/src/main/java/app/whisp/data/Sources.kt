@@ -53,22 +53,42 @@ class LocalDirectory(private val context: Context) {
                             else return@walkTreeConcurrent emptyList()
                     val batch = mutableListOf<Pair<FileEntry, String?>>()
                     cursor.use {
+                        val docIdCol =
+                            it.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameCol =
+                            it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        val sizeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                        val modifiedCol =
+                            it.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                        if (docIdCol < 0 || nameCol < 0) return@use
                         while (it.moveToNext()) {
                             currentCoroutineContext().ensureActive()
                             check(batch.size < 100_000) { "目录过大" }
-                            val docId = it.getString(0)?.takeIf(String::isNotBlank) ?: continue
-                            val name = it.getString(1)?.takeIf(String::isNotBlank) ?: continue
+                            val docId =
+                                if (it.isNull(docIdCol)) null
+                                else it.getString(docIdCol)?.takeIf(String::isNotBlank)
+                            if (docId == null) continue
+                            val name =
+                                if (it.isNull(nameCol)) null
+                                else it.getString(nameCol)?.takeIf(String::isNotBlank)
+                            if (name == null) continue
                             val path = if (prefix.isBlank()) name else "$prefix/$name"
-                            val directory =
-                                it.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+                            val mime =
+                                if (mimeCol >= 0 && !it.isNull(mimeCol)) it.getString(mimeCol)
+                                else null
+                            val directory = mime == DocumentsContract.Document.MIME_TYPE_DIR
                             val entry =
                                 FileEntry(
                                     path,
                                     DocumentsContract.buildDocumentUriUsingTree(tree, docId)
                                         .toString(),
                                     directory,
-                                    if (it.isNull(3)) 0 else it.getLong(3),
-                                    if (it.isNull(4)) 0 else it.getLong(4),
+                                    if (sizeCol >= 0 && !it.isNull(sizeCol)) it.getLong(sizeCol)
+                                    else 0L,
+                                    if (modifiedCol >= 0 && !it.isNull(modifiedCol))
+                                        it.getLong(modifiedCol)
+                                    else 0L,
                                 )
                             batch += entry to if (directory && depth < 32) docId else null
                         }

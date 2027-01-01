@@ -608,4 +608,61 @@ class LibraryDatabaseTest {
             db.close()
         }
     }
+
+    @Test
+    fun cjkAsciiContiguousSearchMatchesAndShortZeroPosTrackNotFinished() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val dao = db.library()
+            dao.putSource(SourceEntity("src1", "Local", "local", "content://root"))
+            dao.putWorks(
+                listOf(
+                    WorkEntity("w-cjk", null, "耳かきASMR作品", "耳かきASMR作品", "VA", sourceId = "src1"),
+                    WorkEntity("w-short", null, "Short", "Short", "VA", sourceId = "src1"),
+                ),
+            )
+            dao.putTracks(
+                listOf(
+                    TrackEntity("t-cjk", "w-cjk", "Track", "01.mp3", "01.mp3", 1, 60_000L),
+                    TrackEntity("t-short", "w-short", "Short", "01.mp3", "01.mp3", 1, 300L),
+                ),
+            )
+            dao.saveProgress(ProgressEntity("w-short", "t-short", 0L, 100L))
+
+            val searchPage =
+                dao.pagingWorksWithoutProgress(
+                        hasOrphanOffline = false,
+                        orphanOfflineIds = listOf(""),
+                        favoriteOnly = false,
+                        offlineOnly = false,
+                        series = null,
+                        ftsQuery = buildFtsQueryOrNull("asmr"),
+                        likePattern = escapeLikePattern("asmr"),
+                        sort = LibrarySort.ADDED_DESC,
+                    )
+                    .load(androidx.paging.PagingSource.LoadParams.Refresh(null, 20, false))
+                    as androidx.paging.PagingSource.LoadResult.Page
+            assertEquals(listOf("w-cjk"), searchPage.data.map { it.id })
+
+            val finishedPage =
+                dao.pagingWorks(
+                        hasOrphanOffline = false,
+                        orphanOfflineIds = listOf(""),
+                        favoriteOnly = false,
+                        offlineOnly = false,
+                        series = null,
+                        listenFilter = ListenFilter.FINISHED,
+                        sort = LibrarySort.ADDED_DESC,
+                    )
+                    .load(androidx.paging.PagingSource.LoadParams.Refresh(null, 20, false))
+                    as androidx.paging.PagingSource.LoadResult.Page
+            assertTrue(
+                "Track with duration <= 500ms at positionMs == 0 must not be classified as finished",
+                finishedPage.data.none { it.id == "w-short" },
+            )
+        } finally {
+            db.close()
+        }
+    }
 }

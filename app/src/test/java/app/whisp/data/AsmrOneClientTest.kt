@@ -503,7 +503,12 @@ class AsmrOneClientTest {
                 val finalClearReq = server.takeRequest()
                 assertEquals("false", finalClearReq.url.queryParameter("starOnly"))
                 assertEquals("false", finalClearReq.url.queryParameter("progressOnly"))
-                assertTrue(finalClearReq.body?.utf8().orEmpty().contains("\"review_text\":\"\""))
+                val finalBody = finalClearReq.body?.utf8().orEmpty()
+                assertTrue(finalBody.contains("\"review_text\":\"\""))
+                assertTrue(
+                    "Clearing progress must send explicit null to clear server status",
+                    finalBody.contains("\"progress\":null"),
+                )
             }
         }
 

@@ -187,7 +187,7 @@ class LibraryStore(
         }
     }
 
-    private val pagedWorksCache =
+    private val pagedWorksCache: LinkedHashMap<PagedWorksKey, CachedPagedWorks> =
         object : LinkedHashMap<PagedWorksKey, CachedPagedWorks>(8, 0.75f, true) {
             override fun removeEldestEntry(
                 eldest: MutableMap.MutableEntry<PagedWorksKey, CachedPagedWorks>?,
@@ -202,7 +202,11 @@ class LibraryStore(
                             // start collecting before the evicted scope is torn down.
                             entry.idleJob = scope.launch {
                                 delay(5_000L)
-                                if (entry.activeCollectors.get() == 0 && entry.evicted.get()) {
+                                val shouldCancel =
+                                    synchronized(pagedWorksCache) {
+                                        entry.activeCollectors.get() == 0 && entry.evicted.get()
+                                    }
+                                if (shouldCancel) {
                                     entry.cacheScope.cancel()
                                 }
                             }
@@ -265,6 +269,9 @@ class LibraryStore(
             if (existing != null && existing.cacheScope.isActive && !existing.evicted.get()) {
                 existing.idleJob?.cancel()
                 existing.idleJob = null
+                if (existing.activeCollectors.get() == 0) {
+                    scheduleIdleEviction(key, existing)
+                }
                 return@synchronized existing.flow
             }
             pagedWorksCache.remove(key)
@@ -283,10 +290,7 @@ class LibraryStore(
                         val (hasOrphan, orphanList) = prepareOrphanQueryArgs(orphanIds)
                         val trimmed = filter.query.trim()
                         val fts = if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
-                        val like =
-                            if (trimmed.isNotEmpty() && fts == null) {
-                                escapeLikePattern(trimmed)
-                            } else null
+                        val like = if (trimmed.isNotEmpty()) escapeLikePattern(trimmed) else null
                         val artistLike =
                             filter.artist?.trim()?.takeIf(String::isNotEmpty)?.let {
                                 escapeLikePattern(it)
@@ -371,21 +375,31 @@ class LibraryStore(
                     .cachedIn(cacheScope)
             lateinit var entry: CachedPagedWorks
             val onSubscribe = {
-                everCollected.set(true)
-                activeCollectors.incrementAndGet()
                 synchronized(pagedWorksCache) {
+                    everCollected.set(true)
+                    activeCollectors.incrementAndGet()
                     entry.idleJob?.cancel()
                     entry.idleJob = null
                 }
             }
             val onUnsubscribe = {
-                if (activeCollectors.decrementAndGet() == 0) {
-                    if (evicted.get()) {
-                        cacheScope.cancel()
-                    } else {
-                        synchronized(pagedWorksCache) { scheduleIdleEviction(key, entry) }
+                val shouldCancel =
+                    synchronized(pagedWorksCache) {
+                        val remaining = activeCollectors.decrementAndGet()
+                        if (remaining == 0) {
+                            if (evicted.get()) {
+                                entry.idleJob?.cancel()
+                                entry.idleJob = null
+                                true
+                            } else {
+                                scheduleIdleEviction(key, entry)
+                                false
+                            }
+                        } else {
+                            false
+                        }
                     }
-                }
+                if (shouldCancel) cacheScope.cancel()
             }
             val trackedFlow: Flow<PagingData<WorkEntity>> =
                 if (cached is SharedFlow<PagingData<WorkEntity>>) {
@@ -452,6 +466,9 @@ class LibraryStore(
     suspend fun <T> withWorkLock(workId: String, block: suspend () -> T): T =
         workLocks.withLock(workId, block)
 
+    suspend fun <T> withWorkLocks(workIds: Collection<String>, block: suspend () -> T): T =
+        workLocks.withLocks(workIds, naturalOrder(), block)
+
     fun offlineFile(id: String): File? = File(offlineDir, id).takeIf { it.isFile }
 
     fun savePlaybackProgress(entity: ProgressEntity) = progressWriter.save(entity)
@@ -503,12 +520,20 @@ class LibraryStore(
             if (trimmed.isEmpty()) return@withContext emptySet()
             val ftsQuery = buildFtsQueryOrNull(trimmed)
             val likePattern = escapeLikePattern(trimmed)
-            if (ftsQuery != null) {
-                runCatching { dao.searchWorkIdsFts(ftsQuery).toSet() }
-                    .getOrElse { dao.searchWorkIds(likePattern).toSet() }
-            } else {
-                dao.searchWorkIds(likePattern).toSet()
-            }
+            val ftsMatches =
+                if (ftsQuery != null) {
+                    try {
+                        dao.searchWorkIdsFts(ftsQuery).toSet()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptySet()
+                    }
+                } else {
+                    emptySet()
+                }
+            val likeMatches = dao.searchWorkIds(likePattern).toSet()
+            if (ftsMatches.isEmpty()) likeMatches else ftsMatches + likeMatches
         }
 
     suspend fun loadSubtitleOffset(trackId: String): Long =

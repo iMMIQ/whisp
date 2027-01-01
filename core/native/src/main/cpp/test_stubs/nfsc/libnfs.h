@@ -9,6 +9,7 @@
 struct nfs_context;
 struct nfsdir;
 struct nfsfh;
+struct rpc_context;
 
 struct nfsdirent {
     const char *name;
@@ -30,6 +31,7 @@ void nfs_destroy_context(nfs_context *nfs);
 void nfs_set_timeout(nfs_context *nfs, int timeout);
 void nfs_set_retrans(nfs_context *nfs, int retrans);
 void nfs_set_autoreconnect(nfs_context *nfs, int count);
+void rpc_set_resiliency(rpc_context *rpc, int num_tcp_reconnect, int timeout_msecs, int retrans);
 void nfs_set_uid(nfs_context *nfs, int uid);
 void nfs_set_gid(nfs_context *nfs, int gid);
 void nfs_set_auxiliary_gids(nfs_context *nfs, uint32_t len, uint32_t *gids);

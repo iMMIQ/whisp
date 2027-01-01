@@ -254,7 +254,8 @@ class LibraryQueryOracleTest {
             val p = progressByWork[w.id] ?: return false
             val wTracks = tracksByWork[w.id].orEmpty()
             val cur = wTracks.firstOrNull { it.id == p.trackId } ?: return false
-            if (cur.durationMs <= 0L || p.positionMs < cur.durationMs - 500L) return false
+            if (cur.durationMs <= 0L || p.positionMs <= 0L || p.positionMs < cur.durationMs - 500L)
+                return false
             val curDir = cur.relativePath.removeSuffix(cur.fileName)
             return wTracks.none { nt ->
                 nt.bonus == cur.bonus &&

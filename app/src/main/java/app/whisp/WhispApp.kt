@@ -167,6 +167,8 @@ class AppGraph(val context: Context) {
     fun playbackOrNull(): PlaybackCoordinator? =
         if (playbackLazy.isInitialized()) playbackLazy.value else null
 
+    fun hasActiveUi(): Boolean = uiStartedCounter.get() > 0
+
     fun markUiStarted() {
         uiStartedCounter.incrementAndGet()
         playbackOrNull()?.onUiStarted()
@@ -206,7 +208,13 @@ class AppGraph(val context: Context) {
         object : LinkedHashMap<String, app.whisp.ui.AsmrCatalogController>(8, 0.75f, true) {
             override fun removeEldestEntry(
                 eldest: MutableMap.MutableEntry<String, app.whisp.ui.AsmrCatalogController>?,
-            ): Boolean = size > 6
+            ): Boolean {
+                if (size > 6) {
+                    eldest?.value?.cancelPending()
+                    return true
+                }
+                return false
+            }
         }
 
     fun asmrCatalogFor(scopeKey: String?): app.whisp.ui.AsmrCatalogController {
@@ -220,6 +228,17 @@ class AppGraph(val context: Context) {
                 )
             }
         }
+    }
+
+    fun updateAsmrWorkReview(sourceId: String, workId: Long, review: AsmrReviewState?) {
+        if (asmrCatalog.query.value?.sourceId == sourceId) {
+            asmrCatalog.updateWorkReview(workId, review)
+        }
+        val matchingScoped =
+            synchronized(scopedAsmrCatalogs) {
+                scopedAsmrCatalogs.values.filter { it.query.value?.sourceId == sourceId }
+            }
+        matchingScoped.forEach { it.updateWorkReview(workId, review) }
     }
 }
 

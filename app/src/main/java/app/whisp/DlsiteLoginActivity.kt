@@ -4,6 +4,7 @@ package app.whisp
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.*
@@ -25,12 +26,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.whisp.data.DlsiteLoginRequired
 import app.whisp.data.DlsiteSession
+import app.whisp.system.AppLockAuthenticator
 import app.whisp.ui.Cream
 import app.whisp.ui.Ink
 import app.whisp.ui.Muted
 import app.whisp.ui.WhispIcons
 import app.whisp.ui.WhispTheme
+import app.whisp.ui.WindowExperiencePolicy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Official pages own the login form; the app receives only the completed session. */
@@ -39,6 +43,8 @@ class DlsiteLoginActivity : ComponentActivity() {
         const val SOURCE = "dlsite-source"
         private const val BROWSER_STATE = "dlsite-browser-state"
         private const val SESSION_READY = "dlsite-session-ready"
+        private const val PROCESS_SESSION = "dlsite-process-session"
+        private const val BACKGROUNDED_AT_ELAPSED = "dlsite-backgrounded-at-elapsed"
         private const val LOGIN_URL = "https://play.dlsite.com/login/?to=%2Flibrary"
         private var activeInstanceId = 0L
         private var nextInstanceId = 0L
@@ -55,6 +61,34 @@ class DlsiteLoginActivity : ComponentActivity() {
     private var socialLogin by mutableStateOf(false)
     private var closing = false
     private var ready by mutableStateOf(false)
+    private var backgroundedAtElapsedMs = 0L
+    private var relocked by mutableStateOf(false)
+
+    private fun shouldRelockAfterBackground(): Boolean {
+        val graph = (application as WhispApp).graph
+        if (!graph.settings.hasLoadedSettings) return false
+        return WindowExperiencePolicy.shouldRelockOnResume(
+            appLockEnabled = graph.settings.settings.value.appLockEnabled,
+            appLocked = false,
+            backgroundedAtElapsedMs = backgroundedAtElapsedMs,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            deviceSecure = AppLockAuthenticator.isDeviceSecure(this),
+        )
+    }
+
+    private fun enforceRelockAndClose() {
+        if (relocked || closing) return
+        relocked = true
+        closing = true
+        ready = false
+        browser?.stopLoading()
+        val graph = (application as WhispApp).graph
+        graph.secrets.clearCache()
+        graph.sources.clearSensitiveCaches()
+        clearWebSession()
+        setResult(RESULT_CANCELED)
+        finish()
+    }
 
     private fun verify(showFailure: Boolean = false) {
         if (checking || closing) return
@@ -115,13 +149,47 @@ class DlsiteLoginActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         instanceId = ++nextInstanceId
         activeInstanceId = instanceId
-        val restoredBrowser = savedInstanceState?.getBundle(BROWSER_STATE)
-        if (savedInstanceState?.getBoolean(SESSION_READY) == true) ready = true
-        else
-            clearWebSession {
-                if (activeInstanceId == instanceId && !isFinishing && !isDestroyed) ready = true
-            }
         val graph = (application as WhispApp).graph
+        val sameProcess =
+            savedInstanceState != null &&
+                savedInstanceState.getString(PROCESS_SESSION) == WhispApp.processSessionId
+        val recreatedAcrossProcess = savedInstanceState != null && !sameProcess
+        backgroundedAtElapsedMs =
+            if (sameProcess) savedInstanceState.getLong(BACKGROUNDED_AT_ELAPSED, 0L) else 0L
+        if (shouldRelockAfterBackground()) {
+            enforceRelockAndClose()
+            return
+        }
+        val restoredBrowser = if (sameProcess) savedInstanceState.getBundle(BROWSER_STATE) else null
+        if (recreatedAcrossProcess) {
+            lifecycleScope.launch {
+                val appLockEnabled = graph.settings.settingsUpdates.first().appLockEnabled
+                if (
+                    appLockEnabled && AppLockAuthenticator.isDeviceSecure(this@DlsiteLoginActivity)
+                ) {
+                    enforceRelockAndClose()
+                } else {
+                    clearWebSession {
+                        if (
+                            activeInstanceId == instanceId &&
+                                !isFinishing &&
+                                !isDestroyed &&
+                                !relocked
+                        ) {
+                            ready = true
+                        }
+                    }
+                }
+            }
+        } else if (sameProcess && savedInstanceState.getBoolean(SESSION_READY)) {
+            ready = true
+        } else {
+            clearWebSession {
+                if (activeInstanceId == instanceId && !isFinishing && !isDestroyed && !relocked) {
+                    ready = true
+                }
+            }
+        }
         setContent {
             val userSettings by graph.settings.settings.collectAsStateWithLifecycle()
             WhispTheme(
@@ -222,7 +290,7 @@ class DlsiteLoginActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        if (ready)
+                        if (ready && !relocked)
                             key(webViewKey) {
                                 AndroidView(
                                     modifier = Modifier.weight(1f),
@@ -415,11 +483,43 @@ class DlsiteLoginActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (shouldRelockAfterBackground()) {
+            enforceRelockAndClose()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (shouldRelockAfterBackground()) {
+            enforceRelockAndClose()
+        } else {
+            backgroundedAtElapsedMs = 0L
+        }
+    }
+
+    override fun onPause() {
+        if (!isChangingConfigurations && !closing && backgroundedAtElapsedMs == 0L) {
+            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+        }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations && !closing && backgroundedAtElapsedMs == 0L) {
+            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+        }
+        super.onStop()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean(SESSION_READY, ready)
+        outState.putString(PROCESS_SESSION, WhispApp.processSessionId)
+        outState.putLong(BACKGROUNDED_AT_ELAPSED, backgroundedAtElapsedMs)
+        outState.putBoolean(SESSION_READY, ready && !relocked)
         // Only preserve WebView navigation state across in-process configuration changes (e.g.
         // rotation), never across process death where Android persists Activity Bundles to disk.
-        if (isChangingConfigurations) {
+        if (isChangingConfigurations && !relocked) {
             browser?.let { view ->
                 val state = Bundle()
                 if (view.saveState(state) != null) outState.putBundle(BROWSER_STATE, state)

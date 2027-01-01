@@ -91,6 +91,8 @@ internal fun VideoOutput(
     val view = LocalView.current
     val reportBounds = LocalVideoBoundsReporter.current
     val suppressedByPip = LocalPipMode.current && !pipOverlay
+    val currentSuppressedByPip by rememberUpdatedState(suppressedByPip)
+    val currentPipOverlay by rememberUpdatedState(pipOverlay)
     val effectiveActive = active && !suppressedByPip && !LocalAppLocked.current
     var started by remember { mutableStateOf(false) }
     val owner = remember { Any() }
@@ -101,7 +103,7 @@ internal fun VideoOutput(
         onStopOrDispose {
             started = false
             playback.videoVisibility(owner, false)
-            if (!suppressedByPip) reportBounds(null)
+            if (!currentPipOverlay && !currentSuppressedByPip) reportBounds(null)
         }
     }
     if (manageKeepScreenOn) {
@@ -346,8 +348,44 @@ internal fun FullScreenVideo(
         )
         Box(
             Modifier.matchParentSize()
-                // Drag & 2x-speed hold runs BEFORE detectTapGestures so consuming UP on release
-                // cancels tap handling instead of toggling fullscreen controls.
+                // Compose dispatches PointerEventPass.Main inner-to-outer on a single node, so
+                // detectTapGestures must sit OUTER (first) and drag/2x-hold INNER (second) in order
+                // for consuming UP on 2x release to suppress onTap/onDoubleTap.
+                .pointerInput(trackId, locked, active, skipSeconds) {
+                    detectTapGestures(
+                        onTap = {
+                            if (locked) {
+                                showUnlockHint = !showUnlockHint
+                            } else {
+                                controls = !controls
+                                interaction++
+                            }
+                        },
+                        onDoubleTap = { offset ->
+                            if (locked || !active) return@detectTapGestures
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                offset.x < width * 0.34f -> {
+                                    playback.skip(-skipSeconds * 1000L)
+                                    currentHaptics.tick()
+                                    flashHud("−${skipSeconds} 秒")
+                                }
+                                offset.x > width * 0.66f -> {
+                                    playback.skip(skipSeconds * 1000L)
+                                    currentHaptics.tick()
+                                    flashHud("+${skipSeconds} 秒")
+                                }
+                                else -> {
+                                    val wasPlaying = currentState.playWhenReady
+                                    playback.togglePlay()
+                                    currentHaptics.confirm()
+                                    flashHud(if (wasPlaying) "已暂停" else "继续播放")
+                                }
+                            }
+                            interaction++
+                        },
+                    )
+                }
                 .pointerInput(trackId, locked, active) {
                     if (locked) return@pointerInput
                     val slopPx = viewConfiguration.touchSlop
@@ -511,41 +549,6 @@ internal fun FullScreenVideo(
                             }
                         }
                     }
-                }
-                .pointerInput(trackId, locked, active, skipSeconds) {
-                    detectTapGestures(
-                        onTap = {
-                            if (locked) {
-                                showUnlockHint = !showUnlockHint
-                            } else {
-                                controls = !controls
-                                interaction++
-                            }
-                        },
-                        onDoubleTap = { offset ->
-                            if (locked || !active) return@detectTapGestures
-                            val width = size.width.toFloat().coerceAtLeast(1f)
-                            when {
-                                offset.x < width * 0.34f -> {
-                                    playback.skip(-skipSeconds * 1000L)
-                                    currentHaptics.tick()
-                                    flashHud("−${skipSeconds} 秒")
-                                }
-                                offset.x > width * 0.66f -> {
-                                    playback.skip(skipSeconds * 1000L)
-                                    currentHaptics.tick()
-                                    flashHud("+${skipSeconds} 秒")
-                                }
-                                else -> {
-                                    val wasPlaying = currentState.playWhenReady
-                                    playback.togglePlay()
-                                    currentHaptics.confirm()
-                                    flashHud(if (wasPlaying) "已暂停" else "继续播放")
-                                }
-                            }
-                            interaction++
-                        },
-                    )
                 },
         )
         FullscreenGestureHud(

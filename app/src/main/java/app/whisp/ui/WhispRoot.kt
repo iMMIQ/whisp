@@ -80,14 +80,21 @@ private fun WhispRouteFrame(
     host: RootEntryHostState,
     content: @Composable () -> Unit,
 ) {
-    var bottom by remember { mutableStateOf(host.bottomPadding) }
-    if (
-        destination == host.activeRoute &&
-            destination !is WhispRoute.Player &&
-            !host.sharedTransitionActive
-    ) {
-        SideEffect { bottom = host.bottomPadding }
+    val liveBottom =
+        if (
+            destination == host.activeRoute &&
+                destination !is WhispRoute.Player &&
+                !host.sharedTransitionActive
+        ) {
+            host.bottomPadding
+        } else null
+    val lastBottomRef = remember {
+        object {
+            var value = liveBottom ?: 0.dp
+        }
     }
+    if (liveBottom != null) lastBottomRef.value = liveBottom
+    val bottom = liveBottom ?: lastBottomRef.value
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val effectiveBottomChrome =
         when {

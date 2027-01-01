@@ -266,4 +266,69 @@ class LibraryBackupTest {
             assertThrows(IllegalArgumentException::class.java) { LibraryBackup.decode(invalid) }
         }
     }
+
+    @Test
+    fun restoreDoesNotHijackExistingPlaylistItemOwnedByAnotherPlaylist() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val dao = env.library.dao
+                dao.putSource(SourceEntity("s1", "Local", "local", "content://root"))
+                dao.putWorks(
+                    listOf(WorkEntity("w1", "RJ101", "Work 1", "Work 1", "VA", sourceId = "s1")),
+                )
+                dao.putTracks(
+                    listOf(TrackEntity("t1", "w1", "Track 1", "01.mp3", "01.mp3", 1, 60_000L)),
+                )
+                dao.putPlaylist(PlaylistEntity("pl-local", "Local Playlist", 10L, 10L))
+                dao.putPlaylistItems(
+                    listOf(
+                        PlaylistItemEntity(
+                            id = "shared-item-id",
+                            playlistId = "pl-local",
+                            workId = "w1",
+                            trackId = "t1",
+                            position = 0,
+                            addedAt = 10L,
+                        ),
+                    ),
+                )
+                val backup =
+                    WhispBackupSnapshot(
+                        version = 2,
+                        exportedAt = 20L,
+                        playlists =
+                            listOf(
+                                BackupPlaylist(
+                                    id = "pl-imported",
+                                    name = "Imported Playlist",
+                                    createdAt = 20L,
+                                    updatedAt = 20L,
+                                    items =
+                                        listOf(
+                                            BackupPlaylistItem(
+                                                id = "shared-item-id",
+                                                workId = "w1",
+                                                rj = "RJ101",
+                                                trackId = "t1",
+                                                trackRelativePath = "01.mp3",
+                                                position = 0,
+                                                addedAt = 20L,
+                                            ),
+                                        ),
+                                ),
+                            ),
+                    )
+                LibraryBackup.importSnapshot(backup, env.library, env.settings)
+
+                val localItems = dao.playlistItems("pl-local")
+                val importedItems = dao.playlistItems("pl-imported")
+                assertEquals(1, localItems.size)
+                assertEquals("shared-item-id", localItems.single().id)
+                assertEquals(1, importedItems.size)
+                assertNotEquals("shared-item-id", importedItems.single().id)
+            } finally {
+                env.close()
+            }
+        }
 }

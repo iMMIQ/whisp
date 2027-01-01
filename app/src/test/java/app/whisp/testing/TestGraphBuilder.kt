@@ -152,7 +152,15 @@ internal class TestWhispEnv(
                 detachedBatches += ids
                 playback.detachTracks(ids)
             }
-            val offline = OfflineStore(context, library, media, images, detach)
+            val offline =
+                OfflineStore(
+                    context = context,
+                    library = library,
+                    media = media,
+                    images = images,
+                    ioDispatcher = ioDispatcher,
+                    detachTracks = detach,
+                )
             val sync =
                 LibrarySync(
                     context = context,

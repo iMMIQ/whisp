@@ -390,7 +390,7 @@ internal fun DetailSheetsHost(
             initialReview = asmrReviewState,
             onUpdated = { updated ->
                 onAsmrReviewUpdated(updated)
-                graph.asmrCatalog.updateWorkReview(asmrNumericWorkId, updated)
+                graph.updateAsmrWorkReview(asmrSourceForReview.id, asmrNumericWorkId, updated)
             },
             onRequestLogin = onOpenPreviewServerSheet,
             onDismiss = onDismissAsmrReviewSheet,

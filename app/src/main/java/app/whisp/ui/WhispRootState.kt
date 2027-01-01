@@ -199,7 +199,10 @@ internal fun rememberActivePlaybackSession(
                                         if (detail == null) null
                                         else {
                                             val track =
-                                                resolvedTrack
+                                                detail.tracks.firstOrNull {
+                                                    it.id == resolvedTrack?.id
+                                                }
+                                                    ?: resolvedTrack
                                                     ?: detail.tracks.firstOrNull {
                                                         it.id == fallback?.second
                                                     }
@@ -293,6 +296,25 @@ internal fun WhispRootSideEffects(
             ExternalLaunchAction.OpenPlayer -> {
                 if (current != null) {
                     markConsumed()
+                    navigator.push(WhispRoute.Player)
+                } else {
+                    val hasAnyResume =
+                        graph.playback.state.value.trackId != null ||
+                            withContext(Dispatchers.IO) {
+                                graph.library.dao.latestProgress() != null
+                            }
+                    if (!hasAnyResume) {
+                        markConsumed()
+                        graph.messages.tryEmit("暂无可继续收听的作品")
+                    }
+                }
+            }
+            ExternalLaunchAction.ResumePlayback -> {
+                if (current != null) {
+                    markConsumed()
+                    if (!graph.playback.state.value.playWhenReady) {
+                        graph.playback.togglePlay()
+                    }
                     navigator.push(WhispRoute.Player)
                 } else {
                     val hasAnyResume =

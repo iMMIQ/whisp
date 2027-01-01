@@ -71,4 +71,33 @@ class DlsiteSessionTest {
             )
         assertNotNull(DlsiteSession(encoded))
     }
+
+    @Test
+    fun concurrentSaveFromResponseNeverEmitsStaleSnapshotLast() {
+        val url = "https://play.dlsite.com/api/me".toHttpUrl()
+        val snapshots = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val session = DlsiteSession("[]") { snapshots += it }
+        val threads =
+            (1..20).map { idx ->
+                Thread {
+                    val cookie =
+                        Cookie.Builder()
+                            .name("c$idx")
+                            .value("v$idx")
+                            .hostOnlyDomain("play.dlsite.com")
+                            .path("/")
+                            .expiresAt(System.currentTimeMillis() + 3_600_000L)
+                            .build()
+                    session.saveFromResponse(url, listOf(cookie))
+                }
+            }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(5_000L) }
+        assertTrue(snapshots.isNotEmpty())
+        val finalRestored =
+            DlsiteSession(snapshots.last()).loadForRequest(url).map { it.name }.toSet()
+        for (idx in 1..20) {
+            assertTrue("Final snapshot missing cookie c$idx", "c$idx" in finalRestored)
+        }
+    }
 }

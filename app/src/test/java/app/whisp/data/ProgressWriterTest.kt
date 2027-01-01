@@ -136,4 +136,41 @@ class ProgressWriterTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun saveImmediateBypassesFiveSecondErrorBackoff() = runBlocking {
+        val firstFailureEntered = CompletableDeferred<Unit>()
+        val allowFailureReturn = CompletableDeferred<Unit>()
+        val persisted = CompletableDeferred<ProgressEntity>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        var failOnce = true
+        try {
+            val writer =
+                ProgressWriter(
+                    scope = scope,
+                    write = { entity ->
+                        if (failOnce) {
+                            failOnce = false
+                            firstFailureEntered.complete(Unit)
+                            allowFailureReturn.await()
+                            throw IOException("transient failure")
+                        }
+                        persisted.complete(entity)
+                    },
+                )
+            writer.saveImmediate(ProgressEntity("w1", "t1", 1000L, 1L))
+            withTimeout(1_000) { firstFailureEntered.await() }
+            // Enqueue an immediate save while the first write is failing so immediateRequested is
+            // already true when the catch block enters backoff logic.
+            val start = System.nanoTime()
+            writer.saveImmediate(ProgressEntity("w1", "t1", 2500L, 2L))
+            allowFailureReturn.complete(Unit)
+            val result = withTimeout(1_000) { persisted.await() }
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+            assertEquals(2500L, result.positionMs)
+            assertTrue("Expected immediate retry (<500ms), took ${elapsedMs}ms", elapsedMs < 500)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

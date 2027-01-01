@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.playback
 
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import app.whisp.data.BookmarkEntity
 import app.whisp.data.LibraryStore
@@ -9,9 +10,11 @@ import app.whisp.data.SubtitleTimeline
 import app.whisp.ui.clock
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -28,15 +31,36 @@ internal class PlaybackLoopControls(
 
     fun startSleepTimerFromSystem(minutes: Int): kotlinx.coroutines.Job {
         pendingTimerJob?.cancel()
+        val targetMinutes = minutes.coerceAtLeast(0)
+        val active = coordinator.activeTimer
+        if (active != null) {
+            coordinator.pendingTimerDeadlineMs = 0L
+            active.setMinutes(targetMinutes)
+            pendingTimerJob = null
+            return CompletableDeferred(Unit)
+        }
+        val optimisticDeadline =
+            if (targetMinutes > 0) System.currentTimeMillis() + targetMinutes * 60_000L else 0L
+        coordinator.pendingTimerDeadlineMs = optimisticDeadline
+        coordinator.state.update { it.copy(timerEnd = optimisticDeadline) }
+        if (targetMinutes == 0) {
+            pendingTimerJob = null
+            return CompletableDeferred(Unit)
+        }
         val job = scope.launch {
             try {
                 coordinator.ensurePlayer()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                coordinator.pendingTimerDeadlineMs = 0L
+                coordinator.state.update {
+                    it.copy(timerEnd = coordinator.activeTimer?.deadlineMs ?: 0L)
+                }
                 return@launch
             }
-            coordinator.activeTimer?.setMinutes(minutes.coerceAtLeast(0))
+            coordinator.pendingTimerDeadlineMs = 0L
+            coordinator.activeTimer?.setMinutes(targetMinutes)
         }
         pendingTimerJob = job
         return job
@@ -47,7 +71,8 @@ internal class PlaybackLoopControls(
         val item = player.currentMediaItem ?: return
         val trackId = item.mediaId
         val workId = item.mediaMetadata.extras?.getString("workId") ?: return
-        val pos = player.currentPosition.coerceAtLeast(0L)
+        val clipStartMs = item.clippingConfiguration.startPositionMs.coerceAtLeast(0L)
+        val pos = clipStartMs + player.currentPosition.coerceAtLeast(0L)
         val cues = coordinator.subtitles.cues.value
         val fallbackTitle =
             coordinator.queueSnapshot[trackId]?.title?.takeIf { it.isNotBlank() }
@@ -81,21 +106,34 @@ internal class PlaybackLoopControls(
                 ?: return
         val player = coordinator.activePlayer
         val index = player?.let { coordinator.indexOfTrack(it, anchor.trackId) }
-        if (player != null && index != null) {
-            player.seekTo(index, anchor.positionMs)
+        val clip =
+            if (player != null && index != null) player.getMediaItemAt(index).clippingConfiguration
+            else null
+        val clipStart = clip?.startPositionMs?.coerceAtLeast(0L) ?: 0L
+        val clipEnd = clip?.endPositionMs ?: C.TIME_END_OF_SOURCE
+        val fitsInClip =
+            clip != null &&
+                anchor.positionMs >= clipStart &&
+                (clipEnd == C.TIME_END_OF_SOURCE || anchor.positionMs <= clipEnd)
+        if (player != null && index != null && fitsInClip) {
+            player.seekTo(index, (anchor.positionMs - clipStart).coerceAtLeast(0L))
             coordinator.activeTimer?.clearStartAnchor()
             scope.launch { settings.saveSleepStartAnchor(null) }
         } else if (anchor.workId.isNotBlank()) {
             scope.launch {
                 val detail = withContext(Dispatchers.IO) { library.workDetails(anchor.workId) }
+                coordinator.activeTimer?.clearStartAnchor()
+                settings.saveSleepStartAnchor(null)
                 if (detail != null) {
-                    coordinator.activeTimer?.clearStartAnchor()
-                    settings.saveSleepStartAnchor(null)
                     coordinator.playWork(detail, anchor.trackId, startPosition = anchor.positionMs)
                 } else {
                     messages.tryEmit("原作品已移除，无法回到定时起点")
                 }
             }
+        } else {
+            coordinator.activeTimer?.clearStartAnchor()
+            scope.launch { settings.saveSleepStartAnchor(null) }
+            messages.tryEmit("外部媒体已离开队列，无法回到定时起点")
         }
     }
 
@@ -104,10 +142,15 @@ internal class PlaybackLoopControls(
         pendingTimerJob = null
         val active = coordinator.activeTimer
         if (active != null) {
+            coordinator.pendingTimerDeadlineMs = 0L
             active.setMinutes(minutes)
             return
         }
-        if (minutes <= 0) return
+        if (minutes <= 0) {
+            coordinator.pendingTimerDeadlineMs = 0L
+            coordinator.state.update { it.copy(timerEnd = 0L) }
+            return
+        }
         startSleepTimerFromSystem(minutes)
     }
 
@@ -116,19 +159,35 @@ internal class PlaybackLoopControls(
         pendingTimerJob = null
         val active = coordinator.activeTimer
         if (active != null) {
+            coordinator.pendingTimerDeadlineMs = 0L
             active.extendMinutes(deltaMinutes)
             return
         }
-        if (deltaMinutes <= 0) return
+        val now = System.currentTimeMillis()
+        val base = coordinator.pendingTimerDeadlineMs.takeIf { it > now } ?: now
+        val nextDeadline = base + deltaMinutes * 60_000L
+        if (nextDeadline <= now) {
+            coordinator.pendingTimerDeadlineMs = 0L
+            coordinator.state.update { it.copy(timerEnd = 0L) }
+            return
+        }
+        coordinator.pendingTimerDeadlineMs = nextDeadline
+        coordinator.state.update { it.copy(timerEnd = nextDeadline) }
+        val targetMinutes = SleepTimer.remainingMinutes(nextDeadline).coerceAtLeast(1)
         pendingTimerJob = scope.launch {
             try {
                 coordinator.ensurePlayer()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                coordinator.pendingTimerDeadlineMs = 0L
+                coordinator.state.update {
+                    it.copy(timerEnd = coordinator.activeTimer?.deadlineMs ?: 0L)
+                }
                 return@launch
             }
-            coordinator.activeTimer?.extendMinutes(deltaMinutes)
+            coordinator.pendingTimerDeadlineMs = 0L
+            coordinator.activeTimer?.setMinutes(targetMinutes)
         }
     }
 
@@ -137,9 +196,12 @@ internal class PlaybackLoopControls(
         pendingTimerJob = null
         val active = coordinator.activeTimer
         if (active != null) {
+            coordinator.pendingStopAfterTrack = false
             active.setStopAfterTrack(enabled)
             return
         }
+        coordinator.pendingStopAfterTrack = enabled
+        coordinator.state.update { it.copy(timerStopAfterTrack = enabled) }
         if (!enabled) return
         pendingTimerJob = scope.launch {
             try {
@@ -147,8 +209,13 @@ internal class PlaybackLoopControls(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                coordinator.pendingStopAfterTrack = false
+                coordinator.state.update {
+                    it.copy(timerStopAfterTrack = coordinator.activeTimer?.stopAfterTrack == true)
+                }
                 return@launch
             }
+            coordinator.pendingStopAfterTrack = false
             coordinator.activeTimer?.setStopAfterTrack(true)
         }
     }

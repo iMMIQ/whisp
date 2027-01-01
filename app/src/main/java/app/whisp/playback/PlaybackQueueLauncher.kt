@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -92,6 +93,10 @@ internal class PlaybackQueueLauncher(
         return launched
     }
 
+    private fun MediaItem.isClipped(): Boolean =
+        clippingConfiguration.startPositionMs > 0L ||
+            clippingConfiguration.endPositionMs != C.TIME_END_OF_SOURCE
+
     private fun applyQueueAndStart(
         player: Player,
         tracks: List<TrackEntity>,
@@ -102,6 +107,8 @@ internal class PlaybackQueueLauncher(
     ) {
         if (coordinator.activePlayer !== player) return
         cancelPendingAppends()
+        coordinator.loopDraftStart.value = -1L
+        coordinator.activeLoop?.clear()
         coordinator.queueSnapshot.clear()
         tracks.forEach { coordinator.queueSnapshot[it.id] = it }
         coordinator.clearActiveErrorInfo()
@@ -185,10 +192,12 @@ internal class PlaybackQueueLauncher(
             coordinator.reportError("音轨文件不可用，请检查来源或重新下载")
             return
         }
-        val shuffledIndices = if (shuffle) ordered.indices.shuffled().toIntArray() else null
+        val effectiveShuffle = shuffle && ordered.size > 1
+        val shuffledIndices =
+            if (effectiveShuffle) ordered.indices.shuffled().toIntArray() else null
         val resume =
             when {
-                shuffle -> QueuePosition(shuffledIndices!![0], 0L)
+                effectiveShuffle -> QueuePosition(shuffledIndices!![0], 0L)
                 restart -> QueuePosition(0, 0L)
                 trackId != null ->
                     QueuePosition(
@@ -211,13 +220,17 @@ internal class PlaybackQueueLauncher(
                     (0 until resolvedPlayer.mediaItemCount).map {
                         resolvedPlayer.getMediaItemAt(it).mediaId
                     }
+                val hasClippedItems =
+                    (0 until resolvedPlayer.mediaItemCount).any {
+                        resolvedPlayer.getMediaItemAt(it).isClipped()
+                    }
                 val same =
                     !restart &&
-                        !shuffle &&
+                        !effectiveShuffle &&
                         startPosition == null &&
                         resolvedPlayer.playerError == null &&
                         resolvedPlayer.currentMediaItem?.mediaId == selectedTrack.id
-                if (same && currentQueueIds == ordered.map { it.id }) {
+                if (same && !hasClippedItems && currentQueueIds == ordered.map { it.id }) {
                     itemsDeferred.cancel()
                     Triple(resolvedPlayer, null, true)
                 } else {
@@ -238,11 +251,21 @@ internal class PlaybackQueueLauncher(
             loopAfterStart?.let { coordinator.setLoop(it.startMs, it.endMs) }
             return
         }
+        val liveCurrent = player.currentMediaItem
+        val stillSameTrack =
+            continuingSame && player.playerError == null && liveCurrent?.mediaId == selectedTrack.id
         val resumePosition =
-            if (continuingSame) {
-                if (player.playbackState == Player.STATE_ENDED) 0L
-                else player.currentPosition.coerceAtLeast(0L)
-            } else resume.positionMs
+            if (stillSameTrack) {
+                if (player.playbackState == Player.STATE_ENDED) {
+                    0L
+                } else {
+                    val clipStart =
+                        liveCurrent.clippingConfiguration.startPositionMs.coerceAtLeast(0L)
+                    clipStart + player.currentPosition.coerceAtLeast(0L)
+                }
+            } else {
+                resume.positionMs
+            }
         applyQueueAndStart(
             player = player,
             tracks = ordered,

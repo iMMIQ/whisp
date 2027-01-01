@@ -233,35 +233,40 @@ internal fun WhispImageLightbox(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
+                        fun settleDismissToOrigin() {
+                            val start = liveDismissY
+                            dismissJob?.cancel()
+                            var launched: Job? = null
+                            launched = scope.launch {
+                                dismissYAnim.snapTo(start)
+                                settlingDismiss = true
+                                liveDismissY = 0f
+                                dismissYAnim.animateTo(
+                                    0f,
+                                    if (reduced) snap()
+                                    else
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium,
+                                        ),
+                                )
+                                if (dismissJob === launched) {
+                                    settlingDismiss = false
+                                    dismissJob = null
+                                }
+                            }
+                            dismissJob = launched
+                        }
                         if (dismissing) {
                             val velocityY = velocityTracker.calculateVelocity().y
                             if (abs(liveDismissY) >= thresholdPx || abs(velocityY) > 1200f) {
                                 liveDismissY = 0f
                                 onDismiss()
                             } else {
-                                val start = liveDismissY
-                                dismissJob?.cancel()
-                                var launched: Job? = null
-                                launched = scope.launch {
-                                    dismissYAnim.snapTo(start)
-                                    settlingDismiss = true
-                                    liveDismissY = 0f
-                                    dismissYAnim.animateTo(
-                                        0f,
-                                        if (reduced) snap()
-                                        else
-                                            spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium,
-                                            ),
-                                    )
-                                    if (dismissJob === launched) {
-                                        settlingDismiss = false
-                                        dismissJob = null
-                                    }
-                                }
-                                dismissJob = launched
+                                settleDismissToOrigin()
                             }
+                        } else if (abs(liveDismissY) > 0.5f && liveScale <= 1.02f) {
+                            settleDismissToOrigin()
                         }
                     }
                 },

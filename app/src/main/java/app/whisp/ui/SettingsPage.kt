@@ -192,8 +192,12 @@ internal fun SettingsPage(
         )
     }
 
+    var handledReselectTick by rememberSaveable { mutableIntStateOf(reselectTick) }
     LaunchedEffect(reselectTick) {
-        if (reselectTick > 0) listState.animateScrollToItem(0)
+        if (reselectTick > handledReselectTick) {
+            handledReselectTick = reselectTick
+            listState.animateScrollToItem(0)
+        }
     }
 
     val totalBytes = usage?.let {
@@ -613,15 +617,15 @@ internal fun SettingsPage(
                     expanded = expandedSection == "privacy",
                     onToggle = { toggleSection("privacy") },
                 ) {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        WhispToggleRow(
-                            label = "隐藏最近任务预览",
-                            subtitle = "切换多任务卡片时隐藏应用画面",
-                            checked = settings.hideRecents,
-                            tag = "settings-recents-privacy",
-                            onCheckedChange = { v -> updateSettings { it.copy(hideRecents = v) } },
-                        )
-                    }
+                    WhispToggleRow(
+                        label = "隐藏最近任务预览",
+                        subtitle =
+                            if (Build.VERSION.SDK_INT >= 33) "切换多任务卡片时隐藏应用画面"
+                            else "隐藏多任务预览并禁止截屏与录屏",
+                        checked = settings.hideRecents,
+                        tag = "settings-recents-privacy",
+                        onCheckedChange = { v -> updateSettings { it.copy(hideRecents = v) } },
+                    )
                     WhispToggleRow(
                         label = "应用锁（生物识别 / 锁屏密码）",
                         subtitle = "启动或切后台超过 30 秒后验证解锁，不影响后台播放",

@@ -139,6 +139,8 @@ class PlaybackCoordinator(
     internal var activePlayer: Player? = null
     internal var activeLoop: AbLoopController? = null
     internal var activeTimer: SleepTimerController? = null
+    internal var pendingTimerDeadlineMs: Long = 0L
+    internal var pendingStopAfterTrack: Boolean = false
     internal var shuffleOrderSetter: ((IntArray) -> Unit)? = null
     private var videoToggle: ((Boolean) -> Unit)? = null
     private var textToggle: ((Boolean) -> Unit)? = null
@@ -275,6 +277,8 @@ class PlaybackCoordinator(
         activePlayer = null
         activeLoop = null
         activeTimer = null
+        pendingTimerDeadlineMs = 0L
+        pendingStopAfterTrack = false
         shuffleOrderSetter = null
         videoToggle = null
         textToggle = null
@@ -490,7 +494,14 @@ class PlaybackCoordinator(
 
     private fun resumeReadyPlayer(player: Player) {
         activeErrorInfo = null
-        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
+        if (player.playbackState == Player.STATE_ENDED) {
+            val loop = activeLoop
+            if (loop != null && loop.active && loop.startMs >= 0L) {
+                player.seekTo(loop.startMs)
+            } else {
+                player.seekTo(0, 0)
+            }
+        }
         if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
         player.play()
     }
@@ -647,8 +658,8 @@ class PlaybackCoordinator(
 
     fun toggleShuffle() {
         val player = activePlayer ?: return
-        if (player.mediaItemCount <= 1) return
         val next = !player.shuffleModeEnabled
+        if (next && player.mediaItemCount <= 1) return
         if (next) {
             val currentIdx = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
             val rest = (0 until player.mediaItemCount).filter { it != currentIdx }.shuffled()
@@ -841,8 +852,8 @@ class PlaybackCoordinator(
                 positionMs = pos,
                 durationMs = duration,
                 buffering = player.playbackState == Player.STATE_BUFFERING,
-                timerEnd = activeTimer?.deadlineMs ?: 0L,
-                timerStopAfterTrack = activeTimer?.stopAfterTrack == true,
+                timerEnd = activeTimer?.deadlineMs?.takeIf { it > 0L } ?: pendingTimerDeadlineMs,
+                timerStopAfterTrack = activeTimer?.stopAfterTrack == true || pendingStopAfterTrack,
                 timerStartAnchor =
                     activeTimer?.lastStartAnchor
                         ?: settings.sleepStartAnchor.value?.let {

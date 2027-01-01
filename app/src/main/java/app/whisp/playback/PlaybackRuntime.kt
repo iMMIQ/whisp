@@ -154,6 +154,22 @@ internal class PlaybackRuntime(
 
     private var currentTrackId: String? = null
     private var currentMediaItemIndex: Int = C.INDEX_UNSET
+    private var currentQueueEntryId: Long? = null
+    private var currentWindowUid: Any? = null
+    private val runtimeTimelineWindow = Timeline.Window()
+
+    private fun entryIdOf(item: MediaItem?): Long? {
+        val extras = item?.mediaMetadata?.extras ?: return null
+        return if (extras.containsKey("queueEntryId")) extras.getLong("queueEntryId") else null
+    }
+
+    private fun currentTimelineWindowUid(): Any? {
+        val timeline = player.currentTimeline
+        val index = player.currentMediaItemIndex
+        if (timeline.isEmpty || index < 0 || index >= timeline.windowCount) return null
+        return runCatching { timeline.getWindow(index, runtimeTimelineWindow).uid }.getOrNull()
+    }
+
     private var checkpointJob: Job? = null
     private var idleCloseJob: Job? = null
     private var idleServiceStopJob: Job? = null
@@ -242,9 +258,19 @@ internal class PlaybackRuntime(
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val nextIndex = player.currentMediaItemIndex
-                if (mediaItem?.mediaId != currentTrackId || nextIndex != currentMediaItemIndex) {
+                val nextEntryId = entryIdOf(mediaItem)
+                val nextWindowUid = currentTimelineWindowUid()
+                if (
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED ||
+                        mediaItem?.mediaId != currentTrackId ||
+                        nextIndex != currentMediaItemIndex ||
+                        nextEntryId != currentQueueEntryId ||
+                        nextWindowUid != currentWindowUid
+                ) {
                     currentTrackId = mediaItem?.mediaId
                     currentMediaItemIndex = nextIndex
+                    currentQueueEntryId = nextEntryId
+                    currentWindowUid = nextWindowUid
                     pausedAtElapsedMs = 0L
                     setSleepAutoStopped(false)
                     loop.onTrackTransition()
@@ -283,7 +309,18 @@ internal class PlaybackRuntime(
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                currentMediaItemIndex = player.currentMediaItemIndex
+                val item = player.currentMediaItem
+                val nextEntryId = entryIdOf(item)
+                val nextWindowUid = currentTimelineWindowUid()
+                val sameActiveItem =
+                    item != null &&
+                        item.mediaId == currentTrackId &&
+                        nextEntryId == currentQueueEntryId &&
+                        (currentWindowUid == null || nextWindowUid == currentWindowUid)
+                if (sameActiveItem) {
+                    currentMediaItemIndex = player.currentMediaItemIndex
+                    if (currentWindowUid == null) currentWindowUid = nextWindowUid
+                }
                 loop.onTimelineChanged(reason)
             }
 
@@ -304,8 +341,10 @@ internal class PlaybackRuntime(
                     setSleepAutoStopped(false)
                 }
                 if (
-                    oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId ||
-                        oldPosition.mediaItemIndex != newPosition.mediaItemIndex
+                    reason == Player.DISCONTINUITY_REASON_REMOVE ||
+                        oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId ||
+                        oldPosition.mediaItemIndex != newPosition.mediaItemIndex ||
+                        entryIdOf(oldPosition.mediaItem) != entryIdOf(newPosition.mediaItem)
                 ) {
                     val oldItem = oldPosition.mediaItem
                     val oldClipStart =
@@ -374,9 +413,11 @@ internal class PlaybackRuntime(
                     setVolume = { player.volume = it },
                     captureStartAnchor = {
                         player.currentMediaItem?.let { item ->
+                            val clipStart =
+                                item.clippingConfiguration.startPositionMs.coerceAtLeast(0L)
                             TimerStartAnchor(
                                 trackId = item.mediaId,
-                                positionMs = player.currentPosition.coerceAtLeast(0L),
+                                positionMs = clipStart + player.currentPosition.coerceAtLeast(0L),
                                 workId = item.mediaMetadata.extras?.getString("workId").orEmpty(),
                             )
                         }
@@ -385,13 +426,15 @@ internal class PlaybackRuntime(
                     onStartAnchorChanged = { anchor ->
                         ioScope.launch {
                             settingsStore.saveSleepStartAnchor(
-                                anchor?.let {
-                                    PersistedSleepAnchor(
-                                        workId = it.workId,
-                                        trackId = it.trackId,
-                                        positionMs = it.positionMs,
-                                    )
-                                },
+                                anchor
+                                    ?.takeIf { it.workId.isNotBlank() }
+                                    ?.let {
+                                        PersistedSleepAnchor(
+                                            workId = it.workId,
+                                            trackId = it.trackId,
+                                            positionMs = it.positionMs,
+                                        )
+                                    },
                             )
                         }
                     },

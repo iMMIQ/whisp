@@ -383,12 +383,25 @@ internal fun WorkDetailScreen(
         }
 
     val coverImage: WhispImage? =
-        remember(detail.work.coverId, detail.work.coverUrl, target, inLibrary) {
+        remember(
+            detail.work.coverId,
+            detail.work.coverUrl,
+            preview?.work?.coverUrl,
+            detail.attachments,
+            target,
+            inLibrary,
+        ) {
             val coverId = detail.work.coverId ?: return@remember null
-            if (
-                !inLibrary && detail.work.coverUrl != null && target is WorkDetailTarget.AsmrPreview
-            ) {
-                WhispImage.Official(coverId, detail.work.coverUrl)
+            if (!inLibrary && target is WorkDetailTarget.AsmrPreview) {
+                val officialUrl = detail.work.coverUrl
+                val catalogUrl =
+                    preview?.work?.coverUrl
+                        ?: detail.attachments.firstOrNull { it.id == coverId }?.uri
+                when {
+                    officialUrl != null -> WhispImage.Official(coverId, officialUrl)
+                    catalogUrl != null -> WhispImage.Catalog(coverId, catalogUrl, target.sourceId)
+                    else -> WhispImage.Asset(coverId)
+                }
             } else {
                 WhispImage.Asset(coverId)
             }
@@ -457,10 +470,7 @@ internal fun WorkDetailScreen(
 
     val onPlayNextTrack: ((TrackEntity) -> Unit)? =
         if (inLibrary) {
-            { track ->
-                graph.playback.appendToQueue(detail.work, listOf(track), playNext = true)
-                graph.messages.tryEmit("已将「${track.title}」加入下一首播放")
-            }
+            { track -> graph.playback.appendToQueue(detail.work, listOf(track), playNext = true) }
         } else null
 
     BoxWithConstraints(Modifier.fillMaxSize()) {

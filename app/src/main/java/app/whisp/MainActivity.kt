@@ -200,7 +200,8 @@ class MainActivity : ComponentActivity() {
     private fun enqueueLaunchIntent(intent: Intent?) {
         val action = ExternalIntentParser.parse(intent) ?: return
         when (action) {
-            ExternalLaunchAction.OpenPlayer ->
+            ExternalLaunchAction.OpenPlayer,
+            ExternalLaunchAction.ResumePlayback ->
                 WhispShortcuts.reportUsed(this, WhispShortcuts.ID_RESUME)
             ExternalLaunchAction.OpenStorage ->
                 WhispShortcuts.reportUsed(this, WhispShortcuts.ID_STORAGE)
@@ -214,6 +215,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        inPipMode = isInPictureInPictureMode
         val sameProcess =
             savedInstanceState != null &&
                 savedInstanceState.getString("process-session") == WhispApp.processSessionId
@@ -253,6 +255,16 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Keep cold-start previews private until persisted preferences are available; once
+            // settings are already loaded in memory, honor the resolved policy immediately so a
+            // synchronous settingsUpdates emission is never overwritten back to false.
+            setRecentsScreenshotEnabled(
+                if (loadedSettings != null) resolveActivityWindow(graph).recentsScreenshotEnabled
+                else false,
+            )
+        }
+        updateBackgroundProtection()
         var initialLockChecked = lockStateResolved
         var firstSettingsEmission = true
         lifecycleScope.launch {
@@ -317,11 +329,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
         }
-        if (Build.VERSION.SDK_INT >= 33) {
-            // Keep cold-start previews private until the persisted preference is available.
-            setRecentsScreenshotEnabled(false)
-        }
-        updateBackgroundProtection()
         if (Build.VERSION.SDK_INT >= 31) {
             lifecycleScope.launch {
                 // Keep PlaybackCoordinator lazily instantiated until playback actually starts.

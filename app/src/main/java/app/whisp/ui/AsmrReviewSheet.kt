@@ -49,6 +49,7 @@ internal fun AsmrReviewSheet(
     var rating by rememberSaveable(sourceId, workId) { mutableStateOf(initialReview?.rating) }
     var reviewText by
         rememberSaveable(sourceId, workId) { mutableStateOf(initialReview?.reviewText.orEmpty()) }
+    var userEdited by rememberSaveable(sourceId, workId) { mutableStateOf(false) }
     var playlists by remember(sourceId) { mutableStateOf<List<AsmrPlaylist>>(emptyList()) }
     var saving by remember { mutableStateOf(false) }
     var authRequired by remember { mutableStateOf(false) }
@@ -85,7 +86,7 @@ internal fun AsmrReviewSheet(
             try {
                 val fetched = graph.sync.asmrWorkReviewState(sourceId, workId)
                 serverBaseline = fetched.takeIf { it.hasAny }
-                if (fetched.hasAny) {
+                if (fetched.hasAny && !userEdited) {
                     progress = fetched.progress ?: ""
                     rating = fetched.rating
                     reviewText = fetched.reviewText
@@ -164,6 +165,7 @@ internal fun AsmrReviewSheet(
                         enabled = !saving,
                         onClick = {
                             haptics.tick()
+                            userEdited = true
                             progress = if (selected) "" else key
                         },
                         label = { Text(label) },
@@ -182,7 +184,10 @@ internal fun AsmrReviewSheet(
                 if (rating != null) {
                     TextButton(
                         enabled = !saving,
-                        onClick = { rating = null },
+                        onClick = {
+                            userEdited = true
+                            rating = null
+                        },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
                         Text("清除评分", fontSize = 13.sp)
@@ -203,6 +208,7 @@ internal fun AsmrReviewSheet(
                         enabled = !saving,
                         haptic = HapticKind.Tick,
                     ) {
+                        userEdited = true
                         rating = if (rating == star) null else star
                     }
                 }
@@ -218,7 +224,10 @@ internal fun AsmrReviewSheet(
 
             WhispTextField(
                 value = reviewText,
-                onValueChange = { reviewText = it.take(500) },
+                onValueChange = {
+                    userEdited = true
+                    reviewText = it.take(500)
+                },
                 label = "评价备注（可选）",
                 enabled = !saving,
                 singleLine = false,
@@ -237,7 +246,7 @@ internal fun AsmrReviewSheet(
                         AssistChip(
                             enabled = !saving,
                             onClick = {
-                                runSave("加入云端歌单失败") {
+                                runSave("加入云端歌单失败", handleAuth = true) {
                                     graph.sync.addWorkToAsmrPlaylist(sourceId, pl.id, rjCode)
                                     graph.messages.tryEmit("已加入云端歌单「${pl.displayName}」")
                                 }
@@ -255,7 +264,7 @@ internal fun AsmrReviewSheet(
                 OutlinedButton(
                     enabled = !saving,
                     onClick = {
-                        runSave("移出云端歌单失败") {
+                        runSave("移出云端歌单失败", handleAuth = true) {
                             graph.sync.removeWorkFromAsmrPlaylist(
                                 sourceId,
                                 activePlaylistId,

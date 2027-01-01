@@ -25,6 +25,8 @@ struct FakeNfsState {
     uint64_t file_size = 64;
     int pread_calls = 0;
     int last_autoreconnect = -1;
+    int last_rpc_autoreconnect = -1;
+    int last_rpc_timeout = -1;
     int close_file_calls = 0;
     int umount_calls = 0;
     int destroy_calls = 0;
@@ -238,6 +240,12 @@ struct nfsfh {
     int dummy;
 };
 
+struct rpc_context {
+    int dummy;
+};
+
+static rpc_context g_rpc{1};
+
 nfs_context *nfs_init_context() { return new nfs_context{1}; }
 void nfs_destroy_context(nfs_context *nfs) {
     g_nfs.destroy_calls++;
@@ -246,6 +254,11 @@ void nfs_destroy_context(nfs_context *nfs) {
 void nfs_set_timeout(nfs_context *, int) {}
 void nfs_set_retrans(nfs_context *, int) {}
 void nfs_set_autoreconnect(nfs_context *, int val) { g_nfs.last_autoreconnect = val; }
+rpc_context *nfs_get_rpc_context(nfs_context *) { return &g_rpc; }
+void rpc_set_resiliency(rpc_context *, int num_tcp_reconnect, int timeout_msecs, int) {
+    g_nfs.last_rpc_autoreconnect = num_tcp_reconnect;
+    g_nfs.last_rpc_timeout = timeout_msecs;
+}
 void nfs_set_uid(nfs_context *, int) {}
 void nfs_set_gid(nfs_context *, int) {}
 void nfs_set_auxiliary_gids(nfs_context *, uint32_t, uint32_t *) {}
@@ -462,6 +475,8 @@ int main() {
     Java_app_whisp_data_NfsNative_closeFile(&env, nullptr, ptr, file_handle);
     Java_app_whisp_data_NfsNative_close(&env, nullptr, ptr);
     assert(g_nfs.last_autoreconnect == 0);
+    assert(g_nfs.last_rpc_autoreconnect == 0);
+    assert(g_nfs.last_rpc_timeout == 1000);
     assert(g_nfs.umount_calls == 1);
     assert(g_nfs.destroy_calls == 4);
     assert(g_jni.calls_while_exception_pending == 0);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-#include <cctype>
+#include <ctype.h>
 #include <fcntl.h>
 
 #include "native_fs_bridge.hpp"
@@ -17,6 +17,7 @@ struct SmbOps {
     using Fh = smb2fh;
     using Conn = whisp_fs::FsConnection<Ctx, Fh>;
     static constexpr const char *kOomMessage = "SMB buffer allocation failed";
+    static constexpr bool kSkipIoOnBroken = true;
 
     static bool contains_ci(const char *haystack, const char *needle) {
         if (!haystack || !needle || !*needle)
@@ -99,9 +100,11 @@ struct SmbOps {
 
     static void close_file(Ctx *ctx, Fh *file) { smb2_close(ctx, file); }
 
-    static void destroy_context(Ctx *ctx) {
-        smb2_set_timeout(ctx, 1);
-        smb2_disconnect_share(ctx);
+    static void destroy_context(Ctx *ctx, bool transport_broken) {
+        if (!transport_broken) {
+            smb2_set_timeout(ctx, 1);
+            smb2_disconnect_share(ctx);
+        }
         smb2_destroy_context(ctx);
     }
 };
@@ -155,7 +158,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_app_whisp_data_SmbNative_connect(
     }
     auto *result = static_cast<SmbOps::Conn *>(calloc(1, sizeof(SmbOps::Conn)));
     if (!result) {
-        SmbOps::destroy_context(smb2);
+        SmbOps::destroy_context(smb2, false);
         whisp_fs::throw_oom(env, SmbOps::kOomMessage);
         return 0;
     }

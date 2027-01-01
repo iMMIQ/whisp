@@ -340,4 +340,55 @@ class RemoteTransportTest {
             assertFalse("Sink was written after close/cancellation", wroteAfterClose.get())
         }
     }
+
+    @Test
+    fun unpooledClientWithZeroIdleTimeoutReconnectsAfterEvict() {
+        val source = SourceEntity("smb-unpooled", "NAS", "smb", "smb://nas.example/share/", "user")
+        val uri = SmbAddress.assetUri(source.id, "01.wav")
+        var connects = 0
+        var failOnce = true
+        val client =
+            SmbClient(
+                idleTimeoutMs = 0L,
+                connect = { _, _, _ ->
+                    val id = ++connects
+                    object : SmbSession {
+                        override fun list(path: String) = emptyList<SmbEntry>()
+
+                        override fun open(path: String) =
+                            object : RemoteReadHandle {
+                                override val length: Long = 4L
+
+                                override fun read(
+                                    buffer: ByteArray,
+                                    offset: Long,
+                                    bufferOffset: Int,
+                                    count: Int,
+                                ): Int {
+                                    if (id == 1 && failOnce) {
+                                        failOnce = false
+                                        throw IOException("transient reset")
+                                    }
+                                    val data = byteArrayOf(7, 8, 9, 10)
+                                    val n = minOf(count, data.size - offset.toInt())
+                                    System.arraycopy(data, offset.toInt(), buffer, bufferOffset, n)
+                                    return n
+                                }
+
+                                override fun close() = Unit
+                            }
+
+                        override fun close() = Unit
+                    }
+                },
+            )
+        // Evict increments generations[source.id] from 0 to 1 before borrowing.
+        client.evict(source.id)
+        client.open(source, "", uri).use { handle ->
+            val out = ByteArray(4)
+            assertEquals(4, handle.read(out, 0L, 0, 4))
+            assertArrayEquals(byteArrayOf(7, 8, 9, 10), out)
+        }
+        assertEquals(2, connects)
+    }
 }

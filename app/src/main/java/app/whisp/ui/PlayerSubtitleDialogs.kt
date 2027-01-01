@@ -337,6 +337,7 @@ private val SearchScopeOptions = listOf(false to "当前曲目", true to "整部
 internal fun SubtitleSearchSheet(
     cues: List<DisplayCue>,
     offsetMs: Long,
+    workId: String = "",
     onJump: (Cue) -> Unit,
     onSearchWork: (suspend (String) -> List<WorkSubtitleMatch>)? = null,
     onJumpTrack: ((TrackEntity, Cue) -> Unit)? = null,
@@ -345,9 +346,9 @@ internal fun SubtitleSearchSheet(
     val ext = whispColors
     var query by remember { mutableStateOf("") }
     var searchAllTracks by remember { mutableStateOf(false) }
-    var workMatches by remember { mutableStateOf<List<WorkSubtitleMatch>>(emptyList()) }
-    var workSearchError by remember { mutableStateOf<String?>(null) }
-    var searchingWork by remember { mutableStateOf(false) }
+    var workMatches by remember(workId) { mutableStateOf<List<WorkSubtitleMatch>>(emptyList()) }
+    var workSearchError by remember(workId) { mutableStateOf<String?>(null) }
+    var searchingWork by remember(workId) { mutableStateOf(false) }
     val haptics = rememberWhispHaptics()
     val matches =
         remember(cues, query) {
@@ -361,7 +362,7 @@ internal fun SubtitleSearchSheet(
         }
     val currentOnSearchWork by rememberUpdatedState(onSearchWork)
     val hasWorkSearch = onSearchWork != null
-    LaunchedEffect(searchAllTracks, query, hasWorkSearch) {
+    LaunchedEffect(workId, searchAllTracks, query, hasWorkSearch) {
         val q = query.trim()
         val searchFn = currentOnSearchWork
         if (!searchAllTracks || searchFn == null || q.isEmpty()) {

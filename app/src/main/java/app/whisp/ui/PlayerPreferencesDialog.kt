@@ -671,14 +671,13 @@ internal fun PlaybackPreferencesDialog(
                     tag = "notification-privacy",
                     onCheckedChange = { v -> onUpdateSettings { it.copy(hideArtwork = v) } },
                 )
-                if (Build.VERSION.SDK_INT >= 33) {
-                    WhispToggleRow(
-                        label = "隐藏最近任务预览",
-                        checked = settings.hideRecents,
-                        tag = "recents-privacy",
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(hideRecents = v) } },
-                    )
-                }
+                WhispToggleRow(
+                    label = "隐藏最近任务预览",
+                    subtitle = if (Build.VERSION.SDK_INT >= 33) null else "同时禁止截屏与录屏",
+                    checked = settings.hideRecents,
+                    tag = "recents-privacy",
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(hideRecents = v) } },
+                )
                 WhispToggleRow(
                     label = "触觉反馈",
                     checked = settings.touchFeedback,

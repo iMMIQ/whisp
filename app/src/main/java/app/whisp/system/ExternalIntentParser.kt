@@ -11,6 +11,8 @@ import app.whisp.data.normalizedAsmrInput
 sealed interface ExternalLaunchAction {
     data object OpenPlayer : ExternalLaunchAction
 
+    data object ResumePlayback : ExternalLaunchAction
+
     data object OpenStorage : ExternalLaunchAction
 
     data class StartSleepTimer(val minutes: Int) : ExternalLaunchAction
@@ -28,6 +30,7 @@ sealed interface ExternalLaunchAction {
  */
 object ExternalIntentParser {
     const val ACTION_OPEN_PLAYER = "app.whisp.OPEN_PLAYER"
+    const val ACTION_RESUME_PLAYBACK = "app.whisp.RESUME_PLAYBACK"
     const val ACTION_OPEN_STORAGE = "app.whisp.OPEN_STORAGE"
     const val ACTION_START_SLEEP_TIMER = "app.whisp.START_SLEEP_TIMER"
     const val EXTRA_MINUTES = "minutes"
@@ -40,6 +43,7 @@ object ExternalIntentParser {
         return try {
             when (intent.action) {
                 ACTION_OPEN_PLAYER -> ExternalLaunchAction.OpenPlayer
+                ACTION_RESUME_PLAYBACK -> ExternalLaunchAction.ResumePlayback
                 ACTION_OPEN_STORAGE -> ExternalLaunchAction.OpenStorage
                 ACTION_START_SLEEP_TIMER ->
                     ExternalLaunchAction.StartSleepTimer(
@@ -114,6 +118,8 @@ object ExternalIntentParser {
         }
         when (action) {
             ExternalLaunchAction.OpenPlayer -> outState.putString("$prefix:kind", "open-player")
+            ExternalLaunchAction.ResumePlayback ->
+                outState.putString("$prefix:kind", "resume-playback")
             ExternalLaunchAction.OpenStorage -> outState.putString("$prefix:kind", "open-storage")
             is ExternalLaunchAction.StartSleepTimer -> {
                 outState.putString("$prefix:kind", "sleep-timer")
@@ -140,6 +146,7 @@ object ExternalIntentParser {
         if (savedState == null) return null
         return when (savedState.getString("$prefix:kind")) {
             "open-player" -> ExternalLaunchAction.OpenPlayer
+            "resume-playback" -> ExternalLaunchAction.ResumePlayback
             "open-storage" -> ExternalLaunchAction.OpenStorage
             "sleep-timer" ->
                 ExternalLaunchAction.StartSleepTimer(

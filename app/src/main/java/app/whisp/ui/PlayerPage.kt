@@ -58,12 +58,21 @@ internal fun PlayerPage(
     val amoled = LocalAmoledBlack.current
     val playback = graph.playback
     val state by playback.state.collectAsStateWithLifecycle()
-    val cues by playback.subtitles.cues.collectAsStateWithLifecycle()
-    val displayCues by playback.subtitles.displayCues.collectAsStateWithLifecycle()
-    val activePrimarySubId by playback.subtitles.activePrimaryId.collectAsStateWithLifecycle()
-    val activeSecondarySubId by playback.subtitles.activeSecondaryId.collectAsStateWithLifecycle()
-    val loading by playback.subtitles.loading.collectAsStateWithLifecycle()
-    val subtitleError by playback.subtitles.error.collectAsStateWithLifecycle()
+    val rawCues by playback.subtitles.cues.collectAsStateWithLifecycle()
+    val rawDisplayCues by playback.subtitles.displayCues.collectAsStateWithLifecycle()
+    val rawActivePrimarySubId by playback.subtitles.activePrimaryId.collectAsStateWithLifecycle()
+    val rawActiveSecondarySubId by
+        playback.subtitles.activeSecondaryId.collectAsStateWithLifecycle()
+    val rawLoading by playback.subtitles.loading.collectAsStateWithLifecycle()
+    val rawSubtitleError by playback.subtitles.error.collectAsStateWithLifecycle()
+    val loadedSubTrackId by playback.subtitles.loadedTrackId.collectAsStateWithLifecycle()
+    val subsMatchTrack = track != null && loadedSubTrackId == track.id
+    val cues = if (subsMatchTrack) rawCues else emptyList()
+    val displayCues = if (subsMatchTrack) rawDisplayCues else emptyList()
+    val activePrimarySubId = if (subsMatchTrack) rawActivePrimarySubId else null
+    val activeSecondarySubId = if (subsMatchTrack) rawActiveSecondarySubId else null
+    val loading = if (subsMatchTrack) rawLoading else false
+    val subtitleError = if (subsMatchTrack) rawSubtitleError else null
     val queueTracks by playback.queueTracks.collectAsStateWithLifecycle()
     val opening by playback.openingTrackId.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
@@ -162,7 +171,10 @@ internal fun PlayerPage(
             workProgress?.takeIf { it.trackId == track?.id }?.positionMs ?: 0L
         }
     LaunchedEffect(track?.id, state.trackId) {
-        if (state.trackId == null) playback.subtitles.load(track?.id)
+        val targetId = track?.id
+        if (targetId != playback.subtitles.currentTrackId) {
+            playback.subtitles.load(targetId)
+        }
     }
     if (detail == null || track == null) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -316,11 +328,21 @@ internal fun PlayerPage(
         var dismissSettleJob by remember { mutableStateOf<Job?>(null) }
         val dismissAnimY = remember { Animatable(0f) }
         val dismissThresholdPx = with(density) { 88.dp.toPx() }
+        LaunchedEffect(fullscreen, showVideo) {
+            if (dismissDragY > 0f || dismissSettling) {
+                dismissSettleJob?.cancel()
+                dismissSettleJob = null
+                dismissDragY = 0f
+                dismissSettling = false
+                dismissAnimY.snapTo(0f)
+            }
+        }
         val dismissDragModifier =
             Modifier.pointerInput(back, dismissThresholdPx, reduced, haptics) {
                 val velocityTracker = VelocityTracker()
                 var crossed = false
                 var seededVelocity = false
+                var dragActive = false
                 fun settleDismiss() {
                     val start = dismissDragY
                     dismissSettleJob?.cancel()
@@ -345,50 +367,62 @@ internal fun PlayerPage(
                     }
                     dismissSettleJob = launched
                 }
-                detectVerticalDragGestures(
-                    onDragStart = {
-                        velocityTracker.resetTracking()
-                        crossed = false
-                        seededVelocity = false
-                        dismissSettleJob?.cancel()
-                        dismissSettleJob = null
-                        if (dismissSettling) {
-                            dismissDragY = dismissAnimY.value
-                            dismissSettling = false
-                        }
-                    },
-                    onDragEnd = {
-                        if (
-                            dismissDragY >= dismissThresholdPx ||
-                                velocityTracker.calculateVelocity().y > 1100f
-                        ) {
-                            dismissDragY = 0f
-                            back()
-                        } else settleDismiss()
-                    },
-                    onDragCancel = ::settleDismiss,
-                    onVerticalDrag = { change, delta ->
-                        val prev = dismissDragY
-                        val next = (prev + delta).coerceAtLeast(0f)
-                        if (next > 0f || prev > 0f) {
-                            change.consume()
-                            if (!seededVelocity) {
-                                seededVelocity = true
-                                velocityTracker.addPosition(
-                                    change.previousUptimeMillis,
-                                    Offset(0f, prev),
-                                )
+                try {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragActive = true
+                            velocityTracker.resetTracking()
+                            crossed = false
+                            seededVelocity = false
+                            dismissSettleJob?.cancel()
+                            dismissSettleJob = null
+                            if (dismissSettling) {
+                                dismissDragY = dismissAnimY.value
+                                dismissSettling = false
                             }
-                            velocityTracker.addPosition(change.uptimeMillis, Offset(0f, next))
-                            dismissDragY = next
-                            val nowCrossed = next >= dismissThresholdPx
-                            if (nowCrossed && !crossed) {
-                                crossed = true
-                                haptics.tick()
-                            } else if (!nowCrossed) crossed = false
-                        }
-                    },
-                )
+                        },
+                        onDragEnd = {
+                            dragActive = false
+                            if (
+                                dismissDragY >= dismissThresholdPx ||
+                                    velocityTracker.calculateVelocity().y > 1100f
+                            ) {
+                                dismissDragY = 0f
+                                back()
+                            } else settleDismiss()
+                        },
+                        onDragCancel = {
+                            dragActive = false
+                            settleDismiss()
+                        },
+                        onVerticalDrag = { change, delta ->
+                            val prev = dismissDragY
+                            val next = (prev + delta).coerceAtLeast(0f)
+                            if (next > 0f || prev > 0f) {
+                                change.consume()
+                                if (!seededVelocity) {
+                                    seededVelocity = true
+                                    velocityTracker.addPosition(
+                                        change.previousUptimeMillis,
+                                        Offset(0f, prev),
+                                    )
+                                }
+                                velocityTracker.addPosition(change.uptimeMillis, Offset(0f, next))
+                                dismissDragY = next
+                                val nowCrossed = next >= dismissThresholdPx
+                                if (nowCrossed && !crossed) {
+                                    crossed = true
+                                    haptics.tick()
+                                } else if (!nowCrossed) crossed = false
+                            }
+                        },
+                    )
+                } finally {
+                    if (dragActive) {
+                        dragActive = false
+                        if (dismissDragY > 0f) settleDismiss()
+                    }
+                }
             }
 
         Box(Modifier.fillMaxSize()) {

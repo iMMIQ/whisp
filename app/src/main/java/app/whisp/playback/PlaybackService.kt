@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import app.whisp.WhispApp
 import app.whisp.system.SleepShakeDetector
 import app.whisp.system.WhispShortcuts
@@ -59,6 +60,21 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        setListener(
+            object : MediaSessionService.Listener {
+                override fun onForegroundServiceStartNotAllowedException() {
+                    android.util.Log.w(
+                        "PlaybackService",
+                        "Foreground service start not allowed from background",
+                    )
+                    if (::player.isInitialized && player.playWhenReady) {
+                        player.pause()
+                    }
+                    graph.messages.tryEmit("系统限制后台启动播放服务，请打开应用后继续播放")
+                    refreshSystemSurfaces()
+                }
+            },
+        )
         val initialSettings = graph.settings.settings.value
         val initialSkipMs = initialSettings.skipSeconds * 1000L
 

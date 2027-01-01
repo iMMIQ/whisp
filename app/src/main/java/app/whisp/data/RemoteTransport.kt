@@ -80,6 +80,40 @@ internal class KeyedMutex<K> {
             }
         }
     }
+
+    suspend fun <T> withLocks(
+        keys: Collection<K>,
+        comparator: Comparator<K>,
+        block: suspend () -> T,
+    ): T {
+        val sorted = keys.distinct().sortedWith(comparator)
+        if (sorted.isEmpty()) return block()
+        if (sorted.size == 1) return withLock(sorted[0], block)
+        val acquired =
+            synchronized(lock) {
+                sorted.map { key ->
+                    key to entries.getOrPut(key) { Entry() }.also { it.refs++ }
+                }
+            }
+        var lockedCount = 0
+        return try {
+            for ((_, entry) in acquired) {
+                entry.mutex.lock()
+                lockedCount++
+            }
+            block()
+        } finally {
+            for (i in (lockedCount - 1) downTo 0) {
+                acquired[i].second.mutex.unlock()
+            }
+            synchronized(lock) {
+                for ((key, entry) in acquired) {
+                    entry.refs--
+                    if (entry.refs == 0) entries.remove(key)
+                }
+            }
+        }
+    }
 }
 
 interface RemoteReadHandle : Closeable {
@@ -165,13 +199,16 @@ internal class DirectWindowReader(
 
     override fun close() =
         synchronized(sessionLock) {
-            window = null
-            windowStart = -1L
-            windowAvailable = 0
             val handle = file
             file = 0
             val conn = rawConnection()
-            if (handle != 0L && conn != 0L) nativeCloseFile(conn, handle)
+            try {
+                if (handle != 0L && conn != 0L) nativeCloseFile(conn, handle)
+            } finally {
+                window = null
+                windowStart = -1L
+                windowAvailable = 0
+            }
         }
 
     companion object {
@@ -233,21 +270,20 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
     }
 
     private fun borrow(key: K, connect: () -> S): Triple<S, Long, Boolean> {
-        val generation: Long
-        if (idleTimeoutMs > 0L) {
+        val generation =
             synchronized(poolLock) {
-                generation = generations[key.sourceId] ?: 0L
-                val slot = idlePools[key]?.pollLast()
-                if (slot != null) {
-                    slot.expiryTask?.cancel(false)
-                    slot.expiryTask = null
-                    if (idlePools[key]?.isEmpty() == true) idlePools.remove(key)
-                    return Triple(slot.session, generation, true)
+                val gen = generations[key.sourceId] ?: 0L
+                if (idleTimeoutMs > 0L) {
+                    val slot = idlePools[key]?.pollLast()
+                    if (slot != null) {
+                        slot.expiryTask?.cancel(false)
+                        slot.expiryTask = null
+                        if (idlePools[key]?.isEmpty() == true) idlePools.remove(key)
+                        return Triple(slot.session, gen, true)
+                    }
                 }
+                gen
             }
-        } else {
-            generation = 0L
-        }
         return Triple(connect(), generation, false)
     }
 

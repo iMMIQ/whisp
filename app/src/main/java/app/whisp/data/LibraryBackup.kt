@@ -647,6 +647,8 @@ object LibraryBackup {
                     }
                     dirtyTrackStates.values.chunked(500).forEach { library.dao.putTrackStates(it) }
 
+                    val existingPlaylistItemOwners =
+                        library.dao.allPlaylistItems().associate { it.id to it.playlistId }
                     val seenPlaylistItemIds = HashSet<String>()
                     for (pl in snapshot.playlists) {
                         val cleanName = pl.name.trim().take(120)
@@ -671,14 +673,34 @@ object LibraryBackup {
                                             startMs != null && end > startMs
                                         }
                                     val rawId = item.id.trim()
+                                    val existingOwner = existingPlaylistItemOwners[rawId]
                                     val itemId =
-                                        if (rawId.isNotEmpty() && seenPlaylistItemIds.add(rawId)) {
+                                        if (
+                                            rawId.isNotEmpty() &&
+                                                (existingOwner == null ||
+                                                    existingOwner == playlistId) &&
+                                                seenPlaylistItemIds.add(rawId)
+                                        ) {
                                             rawId
                                         } else {
-                                            stableId(
+                                            var candidate =
+                                                stableId(
                                                     "pli|$playlistId|$idx|$resolvedTrackId|${item.position}|${startMs ?: -1}|${endMs ?: -1}",
                                                 )
-                                                .also { seenPlaylistItemIds.add(it) }
+                                            var salt = 0
+                                            while (
+                                                (existingPlaylistItemOwners[candidate] != null &&
+                                                    existingPlaylistItemOwners[candidate] !=
+                                                        playlistId) ||
+                                                    !seenPlaylistItemIds.add(candidate)
+                                            ) {
+                                                salt++
+                                                candidate =
+                                                    stableId(
+                                                        "pli|$playlistId|$idx|$resolvedTrackId|$salt",
+                                                    )
+                                            }
+                                            candidate
                                         }
                                     PlaylistItemEntity(
                                         id = itemId,

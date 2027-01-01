@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.system
 
+import android.app.PendingIntent
+import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import app.whisp.AppGraph
+import app.whisp.MainActivity
 import app.whisp.WhispApp
 import app.whisp.playback.SleepTimer
 import kotlinx.coroutines.Job
@@ -16,15 +19,17 @@ abstract class WhispTileService : TileService() {
         get() = (application as WhispApp).graph
 
     private var stateJob: Job? = null
+    private var listening = false
 
     override fun onStartListening() {
         super.onStartListening()
+        listening = true
         syncTile()
         ensureListening()
     }
 
     protected fun ensureListening() {
-        if (stateJob?.isActive == true) return
+        if (!listening || stateJob?.isActive == true) return
         stateJob =
             graph.mainScope.launch {
                 if (graph.playbackOrNull() == null) {
@@ -35,12 +40,14 @@ abstract class WhispTileService : TileService() {
     }
 
     override fun onStopListening() {
+        listening = false
         stateJob?.cancel()
         stateJob = null
         super.onStopListening()
     }
 
     override fun onDestroy() {
+        listening = false
         stateJob?.cancel()
         stateJob = null
         super.onDestroy()
@@ -84,12 +91,37 @@ class WhispSleepTimerTileService : WhispTileService() {
 class WhispResumeTileService : WhispTileService() {
     override fun onClick() {
         super.onClick()
-        val perform = {
-            graph.playback.togglePlayFromSystem()
-            ensureListening()
-            syncTile()
-        }
         val playing = graph.playbackOrNull()?.state?.value?.playWhenReady == true
+        // Android 12+ (API 31+) disallows starting a mediaPlayback foreground service directly
+        // from TileService.onClick() while the app has no visible Activity. Launch MainActivity
+        // via startActivityAndCollapse to elevate legally into the foreground before resuming.
+        val launchForegroundResume = !playing && Build.VERSION.SDK_INT >= 31 && !graph.hasActiveUi()
+        val perform = {
+            if (launchForegroundResume) {
+                val intent =
+                    Intent(this, MainActivity::class.java)
+                        .setAction(ExternalIntentParser.ACTION_RESUME_PLAYBACK)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val pending =
+                        PendingIntent.getActivity(
+                            this,
+                            0,
+                            intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        )
+                    startActivityAndCollapse(pending)
+                } else {
+                    @Suppress("DEPRECATION")
+                    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
+                    startActivityAndCollapse(intent)
+                }
+            } else {
+                graph.playback.togglePlayFromSystem()
+                ensureListening()
+                syncTile()
+            }
+        }
         // Fail closed on cold start from lock screen before DataStore settings have loaded.
         val requireUnlock =
             !playing &&

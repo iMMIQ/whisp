@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -335,13 +336,22 @@ internal class DlsiteLibrarySync(
                         )
                     }
                 } catch (t: Throwable) {
-                    if (wroteNewOfflineCover && !library.dao.otherOfflineCover(coverId, id)) {
-                        offlineTarget.delete()
+                    withContext(NonCancellable) {
+                        if (
+                            wroteNewOfflineCover &&
+                                library.dao.attachment(coverId) == null &&
+                                !library.dao.otherOfflineCover(coverId, id)
+                        ) {
+                            offlineTarget.delete()
+                        }
                     }
                     throw t
                 }
                 supersededOfflineCover?.let { previousCover ->
-                    if (!library.dao.otherOfflineCover(previousCover, id)) {
+                    if (
+                        library.dao.attachment(previousCover) == null &&
+                            !library.dao.otherOfflineCover(previousCover, id)
+                    ) {
                         File(library.offlineDir, previousCover).delete()
                     }
                 }

@@ -53,6 +53,8 @@ class DlsiteSession(snapshot: String = "", private val changed: (String) -> Unit
 
     private val cookies = mutableListOf<Pair<HttpUrl, Cookie>>()
     private var closed = false
+    private val notifyLock = Any()
+    private var lastNotified: String? = null
 
     init {
         if (snapshot.isNotBlank()) {
@@ -127,7 +129,15 @@ class DlsiteSession(snapshot: String = "", private val changed: (String) -> Unit
                 val after = encode()
                 if (after == before) null else after
             }
-        if (snapshot != null) changed(snapshot)
+        if (snapshot != null) {
+            synchronized(notifyLock) {
+                val latest = encodeIfOpen()
+                if (latest != null && latest != lastNotified) {
+                    lastNotified = latest
+                    changed(latest)
+                }
+            }
+        }
     }
 
     @Synchronized
@@ -135,6 +145,8 @@ class DlsiteSession(snapshot: String = "", private val changed: (String) -> Unit
         sessionJson.encodeToString(
             cookies.map { (origin, cookie) -> SavedCookie(origin.toString(), cookie.toString()) },
         )
+
+    @Synchronized fun encodeIfOpen(): String? = if (closed) null else encode()
 
     @Synchronized
     fun clear() {

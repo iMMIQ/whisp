@@ -44,13 +44,14 @@ internal class ProgressWriter(
                     throw e
                 } catch (e: Exception) {
                     failed(e)
-                    val hasMore = synchronized(pending) { pending.isNotEmpty() }
-                    if (hasMore) {
-                        val retryWake =
-                            synchronized(pending) {
-                                CompletableDeferred<Unit>().also { wakeNow = it }
-                            }
-                        withTimeoutOrNull(5000) { retryWake.await() }
+                    val retryWake =
+                        synchronized(pending) {
+                            if (pending.isEmpty()) null
+                            else if (immediateRequested) CompletableDeferred(Unit)
+                            else CompletableDeferred<Unit>().also { wakeNow = it }
+                        }
+                    if (retryWake != null) {
+                        if (!retryWake.isCompleted) withTimeoutOrNull(5000) { retryWake.await() }
                         signal.trySend(false)
                     }
                 }

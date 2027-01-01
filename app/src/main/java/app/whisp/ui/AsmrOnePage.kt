@@ -129,8 +129,23 @@ internal fun AsmrOnePage(
                 total > 0 && last >= total - 4
             }
         }
-    LaunchedEffect(nearEnd, state.items.size, state.hasMore) {
-        if (nearEnd && state.items.isNotEmpty() && state.hasMore) catalog.loadNextPage()
+    LaunchedEffect(
+        nearEnd,
+        state.items.size,
+        state.hasMore,
+        state.refreshing,
+        state.appending,
+        state.page,
+    ) {
+        if (
+            nearEnd &&
+                state.items.isNotEmpty() &&
+                state.hasMore &&
+                !state.refreshing &&
+                !state.appending
+        ) {
+            catalog.loadNextPage()
+        }
     }
 
     // Incrementally cache AsmrGridItem by work.id so appending pages is O(newItems) instead of
@@ -590,7 +605,9 @@ internal fun AsmrOnePage(
             initialReview = targetWork.review,
             activePlaylistId = query.playlistId.takeIf { query.isPlaylist },
             activePlaylistName = query.playlistName.takeIf { query.isPlaylist },
-            onUpdated = { updated -> catalog.updateWorkReview(targetWork.id, updated) },
+            onUpdated = { updated ->
+                graph.updateAsmrWorkReview(sourceId, targetWork.id, updated)
+            },
             onRemovedFromPlaylist =
                 if (query.isPlaylist) {
                     { catalog.removeWork(targetWork.id) }

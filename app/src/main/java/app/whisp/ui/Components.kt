@@ -589,15 +589,31 @@ internal fun SyncedSlider(
 ) {
     val coerced = value.coerceIn(range.start, range.endInclusive)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestCoerced by rememberUpdatedState(coerced)
     key(range.start, range.endInclusive, steps) {
         val sliderState = rememberSliderState(value = coerced, trackRange = range, steps = steps)
         var dragging by remember { mutableStateOf(false) }
         var pendingCommit by remember { mutableStateOf<Float?>(null) }
         var lastCommitted by remember { mutableFloatStateOf(coerced) }
+        var lastExternalValue by remember { mutableFloatStateOf(coerced) }
+        var awaitingExternalEcho by remember { mutableStateOf(false) }
         LaunchedEffect(coerced, dragging) {
             if (!dragging) {
-                sliderState.value = coerced
-                lastCommitted = coerced
+                val externalChanged = coerced != lastExternalValue
+                lastExternalValue = coerced
+                if (externalChanged || !awaitingExternalEcho) {
+                    awaitingExternalEcho = false
+                    sliderState.value = coerced
+                    lastCommitted = coerced
+                }
+            }
+        }
+        LaunchedEffect(awaitingExternalEcho, dragging) {
+            if (awaitingExternalEcho && !dragging) {
+                kotlinx.coroutines.delay(500L)
+                awaitingExternalEcho = false
+                sliderState.value = latestCoerced
+                lastCommitted = latestCoerced
             }
         }
         LaunchedEffect(pendingCommit, debounceCommitMs) {
@@ -614,7 +630,9 @@ internal fun SyncedSlider(
         Slider(
             state = sliderState,
             onValueChange = { next ->
+                sliderState.value = next
                 dragging = true
+                awaitingExternalEcho = false
                 onPreview?.invoke(next)
                 if (debounceCommitMs <= 0L) {
                     if (next != lastCommitted) {
@@ -633,6 +651,7 @@ internal fun SyncedSlider(
                     lastCommitted = finalVal
                     latestOnValueChange(finalVal)
                 }
+                awaitingExternalEcho = finalVal != latestCoerced
             },
         )
     }

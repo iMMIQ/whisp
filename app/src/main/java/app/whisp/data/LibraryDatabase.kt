@@ -145,6 +145,7 @@ interface LibraryDao {
                       WHERE lt.workId = w.id
                         AND lt.id = p.trackId
                         AND lt.durationMs > 0
+                        AND p.positionMs > 0
                         AND p.positionMs >= lt.durationMs - 500
                         AND NOT EXISTS (
                             SELECT 1 FROM tracks nt
@@ -166,34 +167,41 @@ interface LibraryDao {
               )
           )
           AND (
-              :ftsQuery IS NULL
-              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
-              OR w.id IN (
-                  SELECT t.workId FROM tracks t
-                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
-                  WHERE tracks_fts MATCH :ftsQuery
+              (:ftsQuery IS NULL AND :likePattern IS NULL)
+              OR (
+                  :ftsQuery IS NOT NULL
+                  AND (
+                      w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+                      OR w.id IN (
+                          SELECT t.workId FROM tracks t
+                          JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                          WHERE tracks_fts MATCH :ftsQuery
+                      )
+                      OR w.id IN (
+                          SELECT a.workId FROM attachments a
+                          JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                          WHERE attachments_fts MATCH :ftsQuery
+                      )
+                  )
               )
-              OR w.id IN (
-                  SELECT a.workId FROM attachments a
-                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
-                  WHERE attachments_fts MATCH :ftsQuery
-              )
-          )
-          AND (
-              :likePattern IS NULL
-              OR w.title LIKE :likePattern ESCAPE '\'
-              OR w.rj LIKE :likePattern ESCAPE '\'
-              OR w.artist LIKE :likePattern ESCAPE '\'
-              OR w.originalTitle LIKE :likePattern ESCAPE '\'
-              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
-              OR w.userTags LIKE :likePattern ESCAPE '\'
-              OR EXISTS (
-                  SELECT 1 FROM tracks t
-                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
-              )
-              OR EXISTS (
-                  SELECT 1 FROM attachments a
-                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              OR (
+                  :likePattern IS NOT NULL
+                  AND (
+                      w.title LIKE :likePattern ESCAPE '\'
+                      OR w.rj LIKE :likePattern ESCAPE '\'
+                      OR w.artist LIKE :likePattern ESCAPE '\'
+                      OR w.originalTitle LIKE :likePattern ESCAPE '\'
+                      OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+                      OR w.userTags LIKE :likePattern ESCAPE '\'
+                      OR EXISTS (
+                          SELECT 1 FROM tracks t
+                          WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM attachments a
+                          WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+                      )
+                  )
               )
           )
         ORDER BY
@@ -238,34 +246,41 @@ interface LibraryDao {
           AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
           AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
           AND (
-              :ftsQuery IS NULL
-              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
-              OR w.id IN (
-                  SELECT t.workId FROM tracks t
-                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
-                  WHERE tracks_fts MATCH :ftsQuery
+              (:ftsQuery IS NULL AND :likePattern IS NULL)
+              OR (
+                  :ftsQuery IS NOT NULL
+                  AND (
+                      w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+                      OR w.id IN (
+                          SELECT t.workId FROM tracks t
+                          JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                          WHERE tracks_fts MATCH :ftsQuery
+                      )
+                      OR w.id IN (
+                          SELECT a.workId FROM attachments a
+                          JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                          WHERE attachments_fts MATCH :ftsQuery
+                      )
+                  )
               )
-              OR w.id IN (
-                  SELECT a.workId FROM attachments a
-                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
-                  WHERE attachments_fts MATCH :ftsQuery
-              )
-          )
-          AND (
-              :likePattern IS NULL
-              OR w.title LIKE :likePattern ESCAPE '\'
-              OR w.rj LIKE :likePattern ESCAPE '\'
-              OR w.artist LIKE :likePattern ESCAPE '\'
-              OR w.originalTitle LIKE :likePattern ESCAPE '\'
-              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
-              OR w.userTags LIKE :likePattern ESCAPE '\'
-              OR EXISTS (
-                  SELECT 1 FROM tracks t
-                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
-              )
-              OR EXISTS (
-                  SELECT 1 FROM attachments a
-                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              OR (
+                  :likePattern IS NOT NULL
+                  AND (
+                      w.title LIKE :likePattern ESCAPE '\'
+                      OR w.rj LIKE :likePattern ESCAPE '\'
+                      OR w.artist LIKE :likePattern ESCAPE '\'
+                      OR w.originalTitle LIKE :likePattern ESCAPE '\'
+                      OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+                      OR w.userTags LIKE :likePattern ESCAPE '\'
+                      OR EXISTS (
+                          SELECT 1 FROM tracks t
+                          WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM attachments a
+                          WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+                      )
+                  )
               )
           )
         ORDER BY
@@ -308,34 +323,41 @@ interface LibraryDao {
           AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
           AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
           AND (
-              :ftsQuery IS NULL
-              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
-              OR w.id IN (
-                  SELECT t.workId FROM tracks t
-                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
-                  WHERE tracks_fts MATCH :ftsQuery
+              (:ftsQuery IS NULL AND :likePattern IS NULL)
+              OR (
+                  :ftsQuery IS NOT NULL
+                  AND (
+                      w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+                      OR w.id IN (
+                          SELECT t.workId FROM tracks t
+                          JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                          WHERE tracks_fts MATCH :ftsQuery
+                      )
+                      OR w.id IN (
+                          SELECT a.workId FROM attachments a
+                          JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                          WHERE attachments_fts MATCH :ftsQuery
+                      )
+                  )
               )
-              OR w.id IN (
-                  SELECT a.workId FROM attachments a
-                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
-                  WHERE attachments_fts MATCH :ftsQuery
-              )
-          )
-          AND (
-              :likePattern IS NULL
-              OR w.title LIKE :likePattern ESCAPE '\'
-              OR w.rj LIKE :likePattern ESCAPE '\'
-              OR w.artist LIKE :likePattern ESCAPE '\'
-              OR w.originalTitle LIKE :likePattern ESCAPE '\'
-              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
-              OR w.userTags LIKE :likePattern ESCAPE '\'
-              OR EXISTS (
-                  SELECT 1 FROM tracks t
-                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
-              )
-              OR EXISTS (
-                  SELECT 1 FROM attachments a
-                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              OR (
+                  :likePattern IS NOT NULL
+                  AND (
+                      w.title LIKE :likePattern ESCAPE '\'
+                      OR w.rj LIKE :likePattern ESCAPE '\'
+                      OR w.artist LIKE :likePattern ESCAPE '\'
+                      OR w.originalTitle LIKE :likePattern ESCAPE '\'
+                      OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+                      OR w.userTags LIKE :likePattern ESCAPE '\'
+                      OR EXISTS (
+                          SELECT 1 FROM tracks t
+                          WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM attachments a
+                          WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+                      )
+                  )
               )
           )
         ORDER BY w.addedAt DESC
@@ -372,34 +394,41 @@ interface LibraryDao {
           AND (:tagFilter IS NULL OR w.userTags LIKE :tagFilter ESCAPE '\' OR w.searchMetadata LIKE :tagFilter ESCAPE '\')
           AND (:hasSubtitlesOnly = 0 OR EXISTS (SELECT 1 FROM attachments a WHERE a.workId = w.id AND a.kind = 'subtitle'))
           AND (
-              :ftsQuery IS NULL
-              OR w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
-              OR w.id IN (
-                  SELECT t.workId FROM tracks t
-                  JOIN tracks_fts ON t.rowid = tracks_fts.docid
-                  WHERE tracks_fts MATCH :ftsQuery
+              (:ftsQuery IS NULL AND :likePattern IS NULL)
+              OR (
+                  :ftsQuery IS NOT NULL
+                  AND (
+                      w.rowid IN (SELECT docid FROM works_fts WHERE works_fts MATCH :ftsQuery)
+                      OR w.id IN (
+                          SELECT t.workId FROM tracks t
+                          JOIN tracks_fts ON t.rowid = tracks_fts.docid
+                          WHERE tracks_fts MATCH :ftsQuery
+                      )
+                      OR w.id IN (
+                          SELECT a.workId FROM attachments a
+                          JOIN attachments_fts ON a.rowid = attachments_fts.docid
+                          WHERE attachments_fts MATCH :ftsQuery
+                      )
+                  )
               )
-              OR w.id IN (
-                  SELECT a.workId FROM attachments a
-                  JOIN attachments_fts ON a.rowid = attachments_fts.docid
-                  WHERE attachments_fts MATCH :ftsQuery
-              )
-          )
-          AND (
-              :likePattern IS NULL
-              OR w.title LIKE :likePattern ESCAPE '\'
-              OR w.rj LIKE :likePattern ESCAPE '\'
-              OR w.artist LIKE :likePattern ESCAPE '\'
-              OR w.originalTitle LIKE :likePattern ESCAPE '\'
-              OR w.searchMetadata LIKE :likePattern ESCAPE '\'
-              OR w.userTags LIKE :likePattern ESCAPE '\'
-              OR EXISTS (
-                  SELECT 1 FROM tracks t
-                  WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
-              )
-              OR EXISTS (
-                  SELECT 1 FROM attachments a
-                  WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+              OR (
+                  :likePattern IS NOT NULL
+                  AND (
+                      w.title LIKE :likePattern ESCAPE '\'
+                      OR w.rj LIKE :likePattern ESCAPE '\'
+                      OR w.artist LIKE :likePattern ESCAPE '\'
+                      OR w.originalTitle LIKE :likePattern ESCAPE '\'
+                      OR w.searchMetadata LIKE :likePattern ESCAPE '\'
+                      OR w.userTags LIKE :likePattern ESCAPE '\'
+                      OR EXISTS (
+                          SELECT 1 FROM tracks t
+                          WHERE t.workId = w.id AND (t.title LIKE :likePattern ESCAPE '\' OR t.fileName LIKE :likePattern ESCAPE '\')
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM attachments a
+                          WHERE a.workId = w.id AND a.fileName LIKE :likePattern ESCAPE '\'
+                      )
+                  )
               )
           )
         ORDER BY w.addedAt ASC
@@ -621,6 +650,9 @@ interface LibraryDao {
     @Query("UPDATE tracks SET durationMs = :duration WHERE id = :id AND durationMs != :duration")
     suspend fun updateDuration(id: String, duration: Long)
 
+    @Query("UPDATE tracks SET subtitleId = :subtitleId WHERE id = :trackId")
+    suspend fun updateTrackSubtitleId(trackId: String, subtitleId: String?)
+
     @Query("SELECT volumeOffsetDb FROM works WHERE id = :id")
     fun observeWorkVolumeOffset(id: String): Flow<Float?>
 
@@ -643,7 +675,7 @@ interface LibraryDao {
     suspend fun updateWorkSearchMetadata(id: String, searchMetadata: String)
 
     @Query("UPDATE works SET coverId = :coverId WHERE id = :id")
-    suspend fun updateWorkCover(id: String, coverId: String)
+    suspend fun updateWorkCover(id: String, coverId: String): Int
 
     @Query("UPDATE works SET offlineAttachments = :ready WHERE id = :id")
     suspend fun attachmentsReady(id: String, ready: Boolean)

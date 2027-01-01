@@ -48,6 +48,7 @@ class SubtitleLoader(
     val activePrimaryId = MutableStateFlow<String?>(null)
     val activeSecondaryId = MutableStateFlow<String?>(null)
     val activeSubtitleOffsetMs = MutableStateFlow(0L)
+    val loadedTrackId = MutableStateFlow<String?>(null)
 
     var currentTrackId: String? = null
         private set
@@ -61,10 +62,13 @@ class SubtitleLoader(
     private var prefetchJob: Job? = null
     private var deferredTrackId: String? = null
     @Volatile private var encoding: String = settings.settings.value.textEncoding
+    @Volatile
     private var preferredPrimaryLang: String = settings.settings.value.preferredPrimarySubtitleLang
+    @Volatile
     private var preferredSecondaryLang: String =
         settings.settings.value.preferredSecondarySubtitleLang
     private var lastSelection: TrackSubtitleSelection? = null
+    private var selectionInitializedForTrack: String? = null
 
     init {
         scope.launch {
@@ -114,7 +118,13 @@ class SubtitleLoader(
                     val active = currentTrackId ?: return@collect
                     if (trackId != active) return@collect
                     activeSubtitleOffsetMs.value = offsetMs
-                    if (next != lastSelection) {
+                    if (selectionInitializedForTrack != active) {
+                        selectionInitializedForTrack = active
+                        lastSelection = next
+                        if (job?.isActive != true && deferredTrackId != active && next != null) {
+                            load(active, force = true, allowDeferred = false)
+                        }
+                    } else if (next != lastSelection) {
                         lastSelection = next
                         load(active, force = true, allowDeferred = false)
                     }
@@ -127,28 +137,36 @@ class SubtitleLoader(
         }
     }
 
+    private fun cacheKey(attachmentId: String, requestedEncoding: String = encoding): String =
+        "$requestedEncoding|$attachmentId"
+
     fun onEncodingChanged(newEncoding: String) {
         if (encoding == newEncoding) return
         encoding = newEncoding
+        prefetchJob?.cancel()
+        prefetchJob = null
         attachmentCache.evictAll()
         trackAttachmentIndex.clear()
         val active = currentTrackId
-        if (active != null) load(active, force = true)
+        if (active != null) load(active, force = true, bypassCache = true)
     }
 
     fun removeCached(ids: Set<String>) {
         // Track removals may invalidate associated attachments; evict both direct attachment IDs
         // and every cached attachment previously bound to the detached track IDs.
+        val targetAttachments = HashSet<String>(ids)
         ids.forEach { id ->
-            attachmentCache.remove(id)
-            trackAttachmentIndex.remove(id)?.forEach { attachmentId ->
-                attachmentCache.remove(attachmentId)
-            }
+            trackAttachmentIndex.remove(id)?.let { targetAttachments.addAll(it) }
+        }
+        if (targetAttachments.isEmpty()) return
+        attachmentCache.snapshot().keys.forEach { key ->
+            val attId = key.substringAfter('|', key)
+            if (attId in targetAttachments) attachmentCache.remove(key)
         }
     }
 
     internal fun isAttachmentCached(attachmentId: String): Boolean =
-        attachmentCache[attachmentId] != null
+        attachmentCache[cacheKey(attachmentId)] != null
 
     private fun recordTrackAttachment(trackId: String, attachmentId: String) {
         trackAttachmentIndex
@@ -211,14 +229,15 @@ class SubtitleLoader(
     private suspend fun loadAttachmentCues(
         attachmentId: String,
         requestedEncoding: String,
-        force: Boolean = false,
+        bypassCache: Boolean = false,
     ): List<Cue>? {
-        if (!force)
-            attachmentCache[attachmentId]?.let {
+        val key = cacheKey(attachmentId, requestedEncoding)
+        if (!bypassCache)
+            attachmentCache[key]?.let {
                 return it
             }
         val parsed = fetchAndParseAttachment(attachmentId, requestedEncoding) ?: return null
-        if (requestedEncoding == encoding) attachmentCache.put(attachmentId, parsed)
+        if (requestedEncoding == encoding) attachmentCache.put(key, parsed)
         return parsed
     }
 
@@ -245,7 +264,12 @@ class SubtitleLoader(
         }
     }
 
-    fun load(id: String?, force: Boolean = false, allowDeferred: Boolean = true) {
+    fun load(
+        id: String?,
+        force: Boolean = false,
+        allowDeferred: Boolean = true,
+        bypassCache: Boolean = false,
+    ) {
         if (
             !force &&
                 id != null &&
@@ -258,8 +282,12 @@ class SubtitleLoader(
         job?.cancel()
         deferredTrackId = null
         currentTrackId = id
+        loadedTrackId.value = id
         activeTrackIdFlow.value = id
-        if (trackChanged) lastSelection = null
+        if (trackChanged) {
+            lastSelection = null
+            selectionInitializedForTrack = null
+        }
         cues.value = emptyList()
         displayCues.value = emptyList()
         activePrimaryId.value = null
@@ -277,7 +305,10 @@ class SubtitleLoader(
                 try {
                     val track = library.track(id) ?: return@launch
                     val effectiveSelection = library.loadSubtitleSelection(id)
-                    lastSelection = effectiveSelection
+                    if (currentTrackId == id) {
+                        selectionInitializedForTrack = id
+                        lastSelection = effectiveSelection
+                    }
                     val (primaryId, secondaryId) = resolveSubtitleIds(track, effectiveSelection)
                     if (currentTrackId == id) {
                         activePrimaryId.value = primaryId
@@ -287,14 +318,22 @@ class SubtitleLoader(
                     recordTrackAttachment(id, primaryId)
                     if (secondaryId != null) recordTrackAttachment(id, secondaryId)
                     val allCached =
-                        !force &&
-                            attachmentCache[primaryId] != null &&
-                            (secondaryId == null || attachmentCache[secondaryId] != null)
+                        !bypassCache &&
+                            attachmentCache[cacheKey(primaryId, requestedEncoding)] != null &&
+                            (secondaryId == null ||
+                                attachmentCache[cacheKey(secondaryId, requestedEncoding)] != null)
                     if (!allCached) loading.value = true
                     val primaryParsed =
-                        loadAttachmentCues(primaryId, requestedEncoding, force) ?: return@launch
+                        loadAttachmentCues(primaryId, requestedEncoding, bypassCache)
+                            ?: return@launch
                     val secondaryParsed = secondaryId?.let {
-                        runCatching { loadAttachmentCues(it, requestedEncoding, force) }.getOrNull()
+                        try {
+                            loadAttachmentCues(it, requestedEncoding, bypassCache)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
                     val merged =
                         withContext(Dispatchers.Default) {
@@ -349,6 +388,7 @@ class SubtitleLoader(
                             preloadedAttachments = detail.attachments,
                         )
                     val ids = listOfNotNull(primaryId, secondaryId).distinct()
+                    ids.forEach { recordTrackAttachment(track.id, it) }
                     if (ids.isEmpty()) null else track to ids
                 }
             if (trackTargets.isEmpty()) return@withContext emptyList()
@@ -359,10 +399,15 @@ class SubtitleLoader(
                     .map { subId ->
                         async {
                             val cues =
-                                attachmentCache[subId]
+                                attachmentCache[cacheKey(subId, requestedEncoding)]
                                     ?: semaphore.withPermit {
-                                        runCatching { loadAttachmentCues(subId, requestedEncoding) }
-                                            .getOrNull()
+                                        try {
+                                            loadAttachmentCues(subId, requestedEncoding)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            null
+                                        }
                                     }
                             cues?.let { subId to it }
                         }
@@ -404,7 +449,7 @@ class SubtitleLoader(
 
     fun retry(id: String? = currentTrackId) {
         if (id != null && id == currentTrackId && error.value != null && job?.isActive != true) {
-            load(id, force = true, allowDeferred = false)
+            load(id, force = true, allowDeferred = false, bypassCache = true)
         }
     }
 }

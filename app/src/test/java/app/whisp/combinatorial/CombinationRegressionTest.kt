@@ -539,4 +539,140 @@ class CombinationRegressionTest {
                 env.close()
             }
         }
+
+    @Test
+    fun activeAbLoopClearedOnQueueReplacementAndPreservedOnEndedResume() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val detail = seedWork(env)
+                env.playback.playWork(detail, trackId = detail.tracks.last().id)
+                runCurrent()
+                // Let the last track reach STATE_ENDED, then set an A-B loop and press play.
+                env.fakePlayer.simulateEndOfMediaItem()
+                runCurrent()
+                assertEquals(
+                    androidx.media3.common.Player.STATE_ENDED,
+                    env.fakePlayer.playbackState,
+                )
+                env.playback.setLoop(10_000L, 25_000L)
+                runCurrent()
+                assertTrue(env.runtime.loop.active)
+
+                env.playback.togglePlay()
+                runCurrent()
+                assertTrue("A-B loop must survive STATE_ENDED resume", env.runtime.loop.active)
+                assertEquals(10_000L, env.fakePlayer.currentPosition)
+
+                // Restarting the work (same track at index 0) must clear the old A-B loop.
+                env.playback.playWork(detail, restart = true)
+                runCurrent()
+                assertFalse(
+                    "Restarting work must clear stale A-B loop on index 0",
+                    env.runtime.loop.active,
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun openingWorkFromClippedPlaylistUnclipsAndPreservesAbsolutePosition() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val singleTrack =
+                    listOf(
+                        TrackEntity(
+                            id = "w-clip-t1",
+                            workId = "w-clip",
+                            title = "Clip Track",
+                            fileName = "01.mp3",
+                            relativePath = "01.mp3",
+                            order = 1,
+                            durationMs = 900_000L,
+                            uri = "file:///tmp/w-clip-t1.mp3",
+                        ),
+                    )
+                val detail = seedWork(env, workId = "w-clip", tracks = singleTrack)
+                val plId = env.library.createPlaylist("Clips")
+                env.library.addToPlaylist(
+                    playlistId = plId,
+                    workId = detail.work.id,
+                    trackId = singleTrack.single().id,
+                    startMs = 600_000L,
+                    endMs = 660_000L,
+                    label = "Clip",
+                )
+                env.playback.playPlaylist(plId)
+                runCurrent()
+                assertEquals(
+                    600_000L,
+                    env.fakePlayer.currentMediaItem!!.clippingConfiguration.startPositionMs,
+                )
+                env.fakePlayer.seekTo(20_000L)
+                runCurrent()
+
+                // Bookmarking current loop adds clipStartMs (keep 20_000 inside [5_000, 25_000]).
+                env.playback.setLoop(5_000L, 25_000L)
+                runCurrent()
+                val loopDraft =
+                    app.whisp.ui.BookmarkDraft.forCurrentLoop(
+                        workId = detail.work.id,
+                        trackId = singleTrack.single().id,
+                        state = env.playback.state.value,
+                        cues = emptyList(),
+                        offsetMs = 0L,
+                    )
+                assertEquals(605_000L, loopDraft.position)
+                assertEquals(625_000L, loopDraft.end)
+
+                // Opening the full work must unclip and resume at absolute 620_000ms (10:20).
+                env.playback.playWork(detail)
+                runCurrent()
+                val fullClip = env.fakePlayer.currentMediaItem!!.clippingConfiguration
+                assertEquals(0L, fullClip.startPositionMs)
+                assertEquals(androidx.media3.common.C.TIME_END_OF_SOURCE, fullClip.endPositionMs)
+                assertEquals(620_000L, env.fakePlayer.currentPosition)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun singleTrackShuffleIsDisallowedAndToggleShuffleCanAlwaysTurnOff() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val singleTrack =
+                    listOf(
+                        TrackEntity(
+                            id = "w-solo-t1",
+                            workId = "w-solo",
+                            title = "Solo",
+                            fileName = "01.mp3",
+                            relativePath = "01.mp3",
+                            order = 1,
+                            durationMs = 60_000L,
+                            uri = "file:///tmp/w-solo-t1.mp3",
+                        ),
+                    )
+                val detail = seedWork(env, workId = "w-solo", tracks = singleTrack)
+                env.playback.playWork(detail, shuffle = true)
+                runCurrent()
+                assertFalse(
+                    "Single-track work must not enable shuffleModeEnabled",
+                    env.fakePlayer.shuffleModeEnabled,
+                )
+
+                // Even if shuffleModeEnabled became true on a 1-item queue, toggleShuffle can turn
+                // it off.
+                env.fakePlayer.shuffleModeEnabled = true
+                env.playback.toggleShuffle()
+                runCurrent()
+                assertFalse(env.fakePlayer.shuffleModeEnabled)
+            } finally {
+                env.close()
+            }
+        }
 }

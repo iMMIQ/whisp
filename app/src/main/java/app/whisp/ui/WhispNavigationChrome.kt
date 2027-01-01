@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -484,6 +485,142 @@ internal fun MiniPlayer(
             .widthIn(max = 560.dp)
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
+            .pointerInput(expandThresholdPx, swipeTrackThresholdPx, reduced, haptics) {
+                val slopPx = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val velocityTracker = VelocityTracker()
+                    var axis = MiniDragAxis.None
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var crossed = false
+                    var releasedCleanly = false
+                    var seededVelocity = false
+                    fun canSwipeLeft() = currentState.trackId != null && currentState.hasNext
+                    fun canSwipeRight() =
+                        currentState.trackId != null &&
+                            (currentState.hasPrevious || playback.currentPosition() > 3000L)
+                    fun updateCrossed(nowCrossed: Boolean) {
+                        if (nowCrossed && !crossed) {
+                            crossed = true
+                            haptics.tick()
+                        } else if (!nowCrossed) crossed = false
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change =
+                                event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                            if (!change.pressed) {
+                                releasedCleanly = change.changedToUp()
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (axis == MiniDragAxis.None) {
+                                if (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx)) {
+                                    if (totalDy < 0f) {
+                                        axis = MiniDragAxis.Vertical
+                                        draggingY = true
+                                    }
+                                } else if (abs(totalDx) > slopPx && abs(totalDx) > abs(totalDy)) {
+                                    if (
+                                        (totalDx < 0f && canSwipeLeft()) ||
+                                            (totalDx > 0f && canSwipeRight())
+                                    ) {
+                                        axis = MiniDragAxis.Horizontal
+                                        draggingX = true
+                                    }
+                                }
+                            }
+                            when (axis) {
+                                MiniDragAxis.Vertical -> {
+                                    change.consume()
+                                    if (!seededVelocity) {
+                                        seededVelocity = true
+                                        velocityTracker.addPosition(
+                                            change.previousUptimeMillis,
+                                            Offset(0f, totalDy - delta.y),
+                                        )
+                                    }
+                                    velocityTracker.addPosition(
+                                        change.uptimeMillis,
+                                        Offset(0f, totalDy),
+                                    )
+                                    val nextY = totalDy.coerceIn(-expandThresholdPx * 1.6f, 0f)
+                                    dragY = nextY
+                                    updateCrossed(nextY <= -expandThresholdPx)
+                                }
+                                MiniDragAxis.Horizontal -> {
+                                    change.consume()
+                                    if (!seededVelocity) {
+                                        seededVelocity = true
+                                        velocityTracker.addPosition(
+                                            change.previousUptimeMillis,
+                                            Offset(totalDx - delta.x, 0f),
+                                        )
+                                    }
+                                    velocityTracker.addPosition(
+                                        change.uptimeMillis,
+                                        Offset(totalDx, 0f),
+                                    )
+                                    val minX =
+                                        if (canSwipeLeft()) -swipeTrackThresholdPx * 1.25f else 0f
+                                    val maxX =
+                                        if (canSwipeRight()) swipeTrackThresholdPx * 1.25f else 0f
+                                    val nextX = totalDx.coerceIn(minX, maxX)
+                                    dragX = nextX
+                                    updateCrossed(abs(nextX) >= swipeTrackThresholdPx)
+                                }
+                                MiniDragAxis.None -> Unit
+                            }
+                        }
+                    } finally {
+                        when (axis) {
+                            MiniDragAxis.Vertical -> {
+                                val vy = velocityTracker.calculateVelocity().y
+                                val finalY = dragY
+                                val expand =
+                                    releasedCleanly && (finalY <= -expandThresholdPx || vy < -850f)
+                                scope.launch {
+                                    settleY.snapTo(finalY)
+                                    draggingY = false
+                                    dragY = 0f
+                                    settleY.animateTo(0f, springSpec)
+                                }
+                                if (expand) currentClick()
+                            }
+                            MiniDragAxis.Horizontal -> {
+                                val vx = velocityTracker.calculateVelocity().x
+                                val finalX = dragX
+                                scope.launch {
+                                    settleX.snapTo(finalX)
+                                    draggingX = false
+                                    dragX = 0f
+                                    settleX.animateTo(0f, springSpec)
+                                }
+                                if (releasedCleanly) {
+                                    if (
+                                        (finalX <= -swipeTrackThresholdPx || vx < -950f) &&
+                                            currentState.hasNext
+                                    ) {
+                                        playback.next()
+                                    } else if (
+                                        (finalX >= swipeTrackThresholdPx || vx > 950f) &&
+                                            canSwipeRight()
+                                    ) {
+                                        playback.previous()
+                                    }
+                                }
+                            }
+                            MiniDragAxis.None -> Unit
+                        }
+                    }
+                }
+            }
             .graphicsLayer {
                 val y = if (draggingY) dragY else settleY.value
                 val liftFraction = (abs(y) / expandThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -513,120 +650,6 @@ internal fun MiniPlayer(
                     },
                 borderWidth = if (liftedHighlight) 1.dp else 0.75.dp,
             )
-            .pointerInput(expandThresholdPx, swipeTrackThresholdPx, reduced, haptics) {
-                val slopPx = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val velocityTracker = VelocityTracker()
-                    var axis = MiniDragAxis.None
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var crossed = false
-                    fun canSwipeLeft() = currentState.trackId != null && currentState.hasNext
-                    fun canSwipeRight() =
-                        currentState.trackId != null &&
-                            (currentState.hasPrevious || playback.currentPosition() > 3000L)
-                    fun updateCrossed(nowCrossed: Boolean) {
-                        if (nowCrossed && !crossed) {
-                            crossed = true
-                            haptics.tick()
-                        } else if (!nowCrossed) crossed = false
-                    }
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change =
-                                event.changes.firstOrNull { it.id == down.id }
-                                    ?: event.changes.firstOrNull()
-                                    ?: break
-                            if (!change.pressed) break
-                            val delta = change.positionChange()
-                            totalDx += delta.x
-                            totalDy += delta.y
-                            if (axis == MiniDragAxis.None) {
-                                if (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx)) {
-                                    if (totalDy < 0f) {
-                                        axis = MiniDragAxis.Vertical
-                                        draggingY = true
-                                    }
-                                } else if (abs(totalDx) > slopPx && abs(totalDx) > abs(totalDy)) {
-                                    if (
-                                        (totalDx < 0f && canSwipeLeft()) ||
-                                            (totalDx > 0f && canSwipeRight())
-                                    ) {
-                                        axis = MiniDragAxis.Horizontal
-                                        draggingX = true
-                                    }
-                                }
-                            }
-                            when (axis) {
-                                MiniDragAxis.Vertical -> {
-                                    change.consume()
-                                    velocityTracker.addPosition(
-                                        change.uptimeMillis,
-                                        change.position,
-                                    )
-                                    val nextY = totalDy.coerceIn(-expandThresholdPx * 1.6f, 0f)
-                                    dragY = nextY
-                                    updateCrossed(nextY <= -expandThresholdPx)
-                                }
-                                MiniDragAxis.Horizontal -> {
-                                    change.consume()
-                                    velocityTracker.addPosition(
-                                        change.uptimeMillis,
-                                        change.position,
-                                    )
-                                    val minX =
-                                        if (canSwipeLeft()) -swipeTrackThresholdPx * 1.25f else 0f
-                                    val maxX =
-                                        if (canSwipeRight()) swipeTrackThresholdPx * 1.25f else 0f
-                                    val nextX = totalDx.coerceIn(minX, maxX)
-                                    dragX = nextX
-                                    updateCrossed(abs(nextX) >= swipeTrackThresholdPx)
-                                }
-                                MiniDragAxis.None -> Unit
-                            }
-                        }
-                    } finally {
-                        when (axis) {
-                            MiniDragAxis.Vertical -> {
-                                val vy = velocityTracker.calculateVelocity().y
-                                val finalY = dragY
-                                val expand = finalY <= -expandThresholdPx || vy < -850f
-                                scope.launch {
-                                    settleY.snapTo(finalY)
-                                    draggingY = false
-                                    dragY = 0f
-                                    settleY.animateTo(0f, springSpec)
-                                }
-                                if (expand) currentClick()
-                            }
-                            MiniDragAxis.Horizontal -> {
-                                val vx = velocityTracker.calculateVelocity().x
-                                val finalX = dragX
-                                scope.launch {
-                                    settleX.snapTo(finalX)
-                                    draggingX = false
-                                    dragX = 0f
-                                    settleX.animateTo(0f, springSpec)
-                                }
-                                if (
-                                    (finalX <= -swipeTrackThresholdPx || vx < -950f) &&
-                                        currentState.hasNext
-                                ) {
-                                    playback.next()
-                                } else if (
-                                    (finalX >= swipeTrackThresholdPx || vx > 950f) &&
-                                        canSwipeRight()
-                                ) {
-                                    playback.previous()
-                                }
-                            }
-                            MiniDragAxis.None -> Unit
-                        }
-                    }
-                }
-            }
             .semantics {
                 val actions = buildList {
                     if (currentState.trackId != null && currentState.hasNext) {

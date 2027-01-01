@@ -79,9 +79,14 @@ object TextEncoding {
             val code = ch.code
             score +=
                 when {
-                    japanese && (code in 0x3040..0x30FF || code in 0xFF65..0xFF9F) -> 6
+                    // Full-width Hiragana/Katakana strongly indicate genuine Shift_JIS Japanese;
+                    // half-width katakana (0xFF65..0xFF9F) is the primary Shift_JIS mojibake
+                    // artifact produced by GB2312/GBK Chinese lead/trail bytes (0xA1..0xDF).
+                    japanese && code in 0x3040..0x30FF -> 6
+                    japanese && code in 0xFF65..0xFF9F -> -2
                     code in 0x3000..0x303F || (!japanese && code in 0xFF01..0xFF5E) -> 2
-                    code in 0x4E00..0x9FFF -> if (japanese) 1 else 2
+                    code in 0x4E00..0x9FFF -> if (japanese) 1 else 3
+                    code in 0xE000..0xF8FF -> -4
                     code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t' -> -8
                     else -> 0
                 }

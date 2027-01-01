@@ -195,17 +195,17 @@ data class DlsiteDetails(
                     availableFields = previous.availableFields + availableFields,
                 )
             }
-        val latestStats =
-            if ((statistics?.fetchedAt ?: 0) >= (previous.statistics?.fetchedAt ?: 0))
-                statistics ?: previous.statistics
-            else previous.statistics
+        val useCurrentStats = (statistics?.fetchedAt ?: 0) >= (previous.statistics?.fetchedAt ?: 0)
+        val primaryStats =
+            if (useCurrentStats) statistics ?: previous.statistics else previous.statistics
+        val fallbackStats = if (useCurrentStats) previous.statistics else statistics
         val mergedStats =
-            latestStats?.copy(
-                rating = latestStats.rating ?: previous.statistics?.rating,
-                ratings = latestStats.ratings ?: previous.statistics?.ratings,
-                reviews = latestStats.reviews ?: previous.statistics?.reviews,
-                downloads = latestStats.downloads ?: previous.statistics?.downloads,
-                priceYen = latestStats.priceYen ?: previous.statistics?.priceYen,
+            primaryStats?.copy(
+                rating = primaryStats.rating ?: fallbackStats?.rating,
+                ratings = primaryStats.ratings ?: fallbackStats?.ratings,
+                reviews = primaryStats.reviews ?: fallbackStats?.reviews,
+                downloads = primaryStats.downloads ?: fallbackStats?.downloads,
+                priceYen = primaryStats.priceYen ?: fallbackStats?.priceYen,
             )
         return base.copy(
             description =

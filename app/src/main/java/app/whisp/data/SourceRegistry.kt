@@ -138,7 +138,7 @@ class SourceRegistry(
         var persistJob: kotlinx.coroutines.Job? = null
         session =
             try {
-                DlsiteSession(secrets.decryptCached(source)) { snapshot ->
+                DlsiteSession(secrets.decryptCached(source)) { _ ->
                     synchronized(dlsitePersistLock) {
                         persistJob?.cancel()
                         persistJob = scope.launch {
@@ -150,8 +150,12 @@ class SourceRegistry(
                                             dlsiteClients[sourceId]?.session === session
                                     }
                                     ?.let {
+                                        val latestSnapshot = session.encodeIfOpen() ?: return@let
                                         runCatching {
-                                            dao.updateSourceSecret(it.id, secrets.encrypt(snapshot))
+                                            dao.updateSourceSecret(
+                                                it.id,
+                                                secrets.encrypt(latestSnapshot),
+                                            )
                                             secrets.evict(it.id)
                                         }
                                             .onFailure { err ->

@@ -100,22 +100,26 @@ internal fun AsmrServerSheet(
         )
     }
 
+    var manualMirrorSeq by remember { mutableIntStateOf(0) }
+    val currentLiveSource by rememberUpdatedState(liveSource)
+
     fun runProbe(autoSelectFastest: Boolean = false) {
         if (probing) return
         errorMessage = null
+        val startSeq = manualMirrorSeq
         scope.launchGuarded(
             onBusy = { probing = it },
             onError = { errorMessage = it.message ?: "节点测速失败" },
         ) {
             val results = AsmrOneClient.probeMirrors(graph.onlineHttp, candidateMirrors)
             probes = results.associateBy { it.root.trimEnd('/') }
-            if (autoSelectFastest) {
+            if (autoSelectFastest && manualMirrorSeq == startSeq) {
                 val best = results.firstOrNull { it.reachable }
                 if (best == null) {
                     errorMessage = "所有候选节点均不可达，请检查网络设置"
                 } else {
                     root = best.root
-                    val src = liveSource
+                    val src = currentLiveSource
                     if (src != null && src.root.trimEnd('/') != best.root.trimEnd('/')) {
                         val cleared = graph.library.switchAsmrMirror(src.id, best.root)
                         infoMessage =
@@ -132,6 +136,7 @@ internal fun AsmrServerSheet(
 
     fun selectPresetMirror(preset: String) {
         haptics.tick()
+        manualMirrorSeq++
         root = preset
         val src = liveSource ?: return
         if (src.root.trimEnd('/') == preset.trimEnd('/') || busy) return

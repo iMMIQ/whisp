@@ -29,7 +29,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal data class PlaylistAddRequest(
@@ -181,13 +184,17 @@ internal fun BatchAddWorksToPlaylistSheet(
     var busy by remember { mutableStateOf(false) }
 
     suspend fun performAddAllTo(playlistId: String, playlistName: String, dismiss: () -> Unit) {
+        val editionPref = graph.settings.settingsUpdates.first().editionPreference
         val tracksByWork =
             withContext(Dispatchers.IO) {
                 chunkedQuery(workIds) { graph.library.dao.tracksForWorks(it) }.groupBy { it.workId }
             }
         var totalTracks = 0
         workIds.forEach { workId ->
-            val trackIds = tracksByWork[workId].orEmpty().map { it.id }
+            val trackIds =
+                TrackSections.groups(tracksByWork[workId].orEmpty(), editionPref)
+                    .flatMap { it.tracks }
+                    .map { it.id }
             if (trackIds.isNotEmpty()) {
                 graph.library.addTracksToPlaylist(playlistId, workId, trackIds)
                 totalTracks += trackIds.size
@@ -306,11 +313,12 @@ internal fun PlaylistDetailSheet(
 ) {
     val ext = whispColors
     val reduced = LocalReducedMotion.current
-    val rawItems by
+    val rawItemsState by
         remember(playlist.id) { graph.library.observePlaylistItems(playlist.id) }
-            .collectAsStateWithLifecycle(initialValue = emptyList())
+            .collectAsStateWithLifecycle(initialValue = null)
     val resolvedState by
-        produceState<List<ResolvedPlaylistItem>?>(null, rawItems) {
+        produceState<List<ResolvedPlaylistItem>?>(null, playlist.id, rawItemsState) {
+            val rawItems = rawItemsState ?: return@produceState
             value =
                 if (rawItems.isEmpty()) emptyList()
                 else
@@ -370,9 +378,26 @@ internal fun PlaylistDetailSheet(
     }
 
     val rowHeightPx = with(LocalDensity.current) { 64.dp.toPx() }
-    var draggingItemId by remember { mutableStateOf<String?>(null) }
-    var dragAccumulatedY by remember { mutableFloatStateOf(0f) }
-    val latestResolved by rememberUpdatedState(resolved)
+    var draggingItemId by remember(playlist.id) { mutableStateOf<String?>(null) }
+    var dragAccumulatedY by remember(playlist.id) { mutableFloatStateOf(0f) }
+    var localOrder by remember(playlist.id) { mutableStateOf<List<ResolvedPlaylistItem>?>(null) }
+    val moveMutex = remember(playlist.id) { Mutex() }
+    var inFlightMoves by remember(playlist.id) { mutableIntStateOf(0) }
+    val displayItems = if (reorderMode) localOrder ?: resolved else resolved
+    val latestDisplayItems by rememberUpdatedState(displayItems)
+
+    LaunchedEffect(reorderMode, playlist.id) {
+        if (!reorderMode) {
+            draggingItemId = null
+            dragAccumulatedY = 0f
+            localOrder = null
+        }
+    }
+    LaunchedEffect(resolved, draggingItemId, inFlightMoves) {
+        if (draggingItemId == null && inFlightMoves == 0) {
+            localOrder = null
+        }
+    }
 
     WhispSheet(onDismissRequest = onDismiss) { dismiss ->
         Row(
@@ -388,19 +413,26 @@ internal fun PlaylistDetailSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${resolved.size} 条曲目/片段",
+                    if (resolvedState == null) "${playlist.itemCount} 条曲目/片段"
+                    else "${displayItems.size} 条曲目/片段",
                     style = MaterialTheme.typography.bodySmall.tnum,
                     color = ext.textSecondary,
                 )
             }
-            if (resolved.size > 1) {
+            if (displayItems.size > 1) {
                 IconAction(
                     WhispIcons.Outlined.SwapVert,
                     if (reorderMode) "完成排序" else "调整顺序",
                     tint = if (reorderMode) ext.accent else ext.textSecondary,
                     haptic = HapticKind.Tick,
                 ) {
-                    reorderMode = !reorderMode
+                    val nextMode = !reorderMode
+                    reorderMode = nextMode
+                    if (!nextMode) {
+                        draggingItemId = null
+                        dragAccumulatedY = 0f
+                        localOrder = null
+                    }
                 }
             }
             IconAction(
@@ -464,7 +496,7 @@ internal fun PlaylistDetailSheet(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
             )
         }
-        if (resolvedState == null && rawItems.isNotEmpty()) {
+        if (resolvedState == null) {
             Box(
                 Modifier.fillMaxWidth().padding(vertical = 28.dp),
                 contentAlignment = Alignment.Center,
@@ -475,7 +507,7 @@ internal fun PlaylistDetailSheet(
                     strokeWidth = 2.dp,
                 )
             }
-        } else if (resolved.isEmpty()) {
+        } else if (displayItems.isEmpty()) {
             Text(
                 "歌单为空，可在作品曲目或书签中选择「加入歌单」",
                 style = MaterialTheme.typography.bodyMedium,
@@ -488,8 +520,16 @@ internal fun PlaylistDetailSheet(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(resolved, key = { _, entry -> entry.item.id }) { idx, entry ->
-                    val isDragging = draggingItemId == entry.item.id
+                itemsIndexed(displayItems, key = { _, entry -> entry.item.id }) { idx, entry ->
+                    val isDragging = reorderMode && draggingItemId == entry.item.id
+                    DisposableEffect(entry.item.id) {
+                        onDispose {
+                            if (draggingItemId == entry.item.id) {
+                                draggingItemId = null
+                                dragAccumulatedY = 0f
+                            }
+                        }
+                    }
                     WhispCardRow(
                         modifier =
                             Modifier.then(
@@ -520,7 +560,7 @@ internal fun PlaylistDetailSheet(
                                                     },
                                                 )
                                             }
-                                            if (idx < resolved.lastIndex) {
+                                            if (idx < displayItems.lastIndex) {
                                                 add(
                                                     CustomAccessibilityAction("下移") {
                                                         scope.launch {
@@ -601,58 +641,78 @@ internal fun PlaylistDetailSheet(
                                         if (isDragging) ext.accent.copy(alpha = 0.16f)
                                         else Color.Transparent,
                                     )
-                                    .pointerInput(entry.item.id, rowHeightPx) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                draggingItemId = entry.item.id
-                                                dragAccumulatedY = 0f
-                                                haptics.tick()
-                                            },
-                                            onDragEnd = {
-                                                draggingItemId = null
-                                                dragAccumulatedY = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingItemId = null
-                                                dragAccumulatedY = 0f
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragAccumulatedY += dragAmount.y
-                                                val curIdx = latestResolved.indexOfFirst {
-                                                    it.item.id == entry.item.id
-                                                }
-                                                if (curIdx >= 0) {
-                                                    if (
-                                                        dragAccumulatedY >= rowHeightPx &&
-                                                            curIdx < latestResolved.lastIndex
-                                                    ) {
-                                                        scope.launch {
-                                                            graph.library.movePlaylistItem(
-                                                                playlist.id,
-                                                                entry.item.id,
-                                                                1,
-                                                            )
-                                                        }
-                                                        dragAccumulatedY -= rowHeightPx
-                                                        haptics.tick()
-                                                    } else if (
-                                                        dragAccumulatedY <= -rowHeightPx &&
-                                                            curIdx > 0
-                                                    ) {
-                                                        scope.launch {
-                                                            graph.library.movePlaylistItem(
-                                                                playlist.id,
-                                                                entry.item.id,
-                                                                -1,
-                                                            )
-                                                        }
-                                                        dragAccumulatedY += rowHeightPx
-                                                        haptics.tick()
+                                    .pointerInput(entry.item.id, rowHeightPx, reorderMode) {
+                                        try {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    localOrder = latestDisplayItems
+                                                    draggingItemId = entry.item.id
+                                                    dragAccumulatedY = 0f
+                                                    haptics.tick()
+                                                },
+                                                onDragEnd = {
+                                                    if (draggingItemId == entry.item.id) {
+                                                        draggingItemId = null
+                                                        dragAccumulatedY = 0f
                                                     }
-                                                }
-                                            },
-                                        )
+                                                },
+                                                onDragCancel = {
+                                                    if (draggingItemId == entry.item.id) {
+                                                        draggingItemId = null
+                                                        dragAccumulatedY = 0f
+                                                    }
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragAccumulatedY += dragAmount.y
+                                                    val curList = localOrder ?: latestDisplayItems
+                                                    val curIdx = curList.indexOfFirst {
+                                                        it.item.id == entry.item.id
+                                                    }
+                                                    if (curIdx >= 0) {
+                                                        val delta =
+                                                            when {
+                                                                dragAccumulatedY >= rowHeightPx &&
+                                                                    curIdx < curList.lastIndex -> 1
+                                                                dragAccumulatedY <= -rowHeightPx &&
+                                                                    curIdx > 0 -> -1
+                                                                else -> 0
+                                                            }
+                                                        if (delta != 0) {
+                                                            val nextIdx = curIdx + delta
+                                                            val mutable = curList.toMutableList()
+                                                            val moved = mutable.removeAt(curIdx)
+                                                            mutable.add(nextIdx, moved)
+                                                            localOrder = mutable
+                                                            dragAccumulatedY -= delta * rowHeightPx
+                                                            haptics.tick()
+                                                            inFlightMoves++
+                                                            scope.launch {
+                                                                try {
+                                                                    moveMutex.withLock {
+                                                                        graph.library
+                                                                            .movePlaylistItem(
+                                                                                playlist.id,
+                                                                                entry.item.id,
+                                                                                delta,
+                                                                            )
+                                                                    }
+                                                                } finally {
+                                                                    inFlightMoves =
+                                                                        (inFlightMoves - 1)
+                                                                            .coerceAtLeast(0)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        } finally {
+                                            if (draggingItemId == entry.item.id) {
+                                                draggingItemId = null
+                                                dragAccumulatedY = 0f
+                                            }
+                                        }
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {

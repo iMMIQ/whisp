@@ -25,7 +25,9 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -41,6 +43,7 @@ class OfflineStore(
     private val library: LibraryStore,
     private val media: MediaSourceRouting,
     private val images: WhispImages,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val detachTracks: (Set<String>) -> Unit = {},
 ) {
     companion object {
@@ -170,59 +173,61 @@ class OfflineStore(
         }
 
     suspend fun removeTrackOffline(workId: String, trackId: String) =
-        withWork(workId) { detail ->
-            removeTrackDownload(trackId)
-            File(library.offlineDir, trackId).delete()
-            val activeOrCompletedIds = media.snapshotActiveOrCompletedDownloadIds()
-            val remainingOffline =
-                detail.tracks.any {
-                    it.id != trackId &&
-                        it.id !in pendingRemovedDownloads &&
-                        (it.id in activeOrCompletedIds || library.offlineFile(it.id) != null)
-                }
-            if (detail.work.sourceId == null) {
-                withContext(Dispatchers.Main.immediate) { detachTracks(setOf(trackId)) }
-            }
-            if (!remainingOffline) {
-                try {
-                    WorkManager.getInstance(context).cancelUniqueWork("attachments-$workId")
-                } catch (_: IllegalStateException) {}
-                library.dao.attachmentsReady(workId, false)
-                detail.attachments
-                    .filterNot {
-                        it.relativePath.startsWith("_external/") ||
-                            it.relativePath.startsWith("_linked/")
+        withContext(ioDispatcher) {
+            withWork(workId) { detail ->
+                removeTrackDownload(trackId)
+                File(library.offlineDir, trackId).delete()
+                val activeOrCompletedIds = media.snapshotActiveOrCompletedDownloadIds()
+                val remainingOffline =
+                    detail.tracks.any {
+                        it.id != trackId &&
+                            it.id !in pendingRemovedDownloads &&
+                            (it.id in activeOrCompletedIds || library.offlineFile(it.id) != null)
                     }
-                    .forEach { File(library.offlineDir, it.id).delete() }
-                detail.work.coverId?.let {
-                    if (!library.dao.otherOfflineCover(it, workId)) {
-                        File(library.offlineDir, it).delete()
-                    }
-                }
                 if (detail.work.sourceId == null) {
-                    detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
-                    val trackIds = detail.tracks.map { it.id }.toSet()
-                    if (trackIds.isNotEmpty()) {
-                        withContext(Dispatchers.Main.immediate) { detachTracks(trackIds) }
+                    withContext(Dispatchers.Main.immediate) { detachTracks(setOf(trackId)) }
+                }
+                if (!remainingOffline) {
+                    try {
+                        WorkManager.getInstance(context).cancelUniqueWork("attachments-$workId")
+                    } catch (_: IllegalStateException) {}
+                    library.dao.attachmentsReady(workId, false)
+                    detail.attachments
+                        .filterNot {
+                            it.relativePath.startsWith("_external/") ||
+                                it.relativePath.startsWith("_linked/")
+                        }
+                        .forEach { File(library.offlineDir, it.id).delete() }
+                    detail.work.coverId?.let {
+                        if (!library.dao.otherOfflineCover(it, workId)) {
+                            File(library.offlineDir, it).delete()
+                        }
                     }
-                    library.dao.deleteWork(workId)
-                    images.purgeWorkAssets(
-                        workId,
-                        (trackIds +
-                                detail.attachments.map { it.id } +
-                                listOfNotNull(detail.work.coverId))
-                            .toSet(),
-                    )
-                    library.invalidateResumeWork(workId)
+                    if (detail.work.sourceId == null) {
+                        detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
+                        val trackIds = detail.tracks.map { it.id }.toSet()
+                        if (trackIds.isNotEmpty()) {
+                            withContext(Dispatchers.Main.immediate) { detachTracks(trackIds) }
+                        }
+                        library.dao.deleteWork(workId)
+                        images.purgeWorkAssets(
+                            workId,
+                            (trackIds +
+                                    detail.attachments.map { it.id } +
+                                    listOfNotNull(detail.work.coverId))
+                                .toSet(),
+                        )
+                        library.invalidateResumeWork(workId)
+                    }
+                } else if (detail.work.sourceId == null) {
+                    library.database.withTransaction {
+                        library.dao.deleteProgressForTracks(listOf(trackId))
+                        library.dao.deleteBookmarksForTracks(listOf(trackId))
+                        library.dao.deleteTracks(listOf(trackId))
+                    }
                 }
-            } else if (detail.work.sourceId == null) {
-                library.database.withTransaction {
-                    library.dao.deleteProgressForTracks(listOf(trackId))
-                    library.dao.deleteBookmarksForTracks(listOf(trackId))
-                    library.dao.deleteTracks(listOf(trackId))
-                }
+                library.storageChanged()
             }
-            library.storageChanged()
         }
 
     suspend fun downloadAttachments(id: String, requireTrackedDownload: Boolean = false) =
@@ -291,7 +296,7 @@ class OfflineStore(
         uri: Uri,
         displayName: String,
     ): AttachmentEntity =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val cleanName =
                 displayName.replace(Regex("[\\\\/\\u0000]"), "_").trim().ifBlank { "external.vtt" }
             val ext = MediaFormats.extension(cleanName)
@@ -309,6 +314,7 @@ class OfflineStore(
                 val relative = "_external/${digest}_$cleanName"
                 val attachmentId = stableId("$workId|$relative")
                 val targetFile = File(library.offlineDir, attachmentId)
+                val existedBefore = targetFile.exists()
                 atomicFile(targetFile, bytes)
                 val entity =
                     AttachmentEntity(
@@ -321,18 +327,25 @@ class OfflineStore(
                         uri = Uri.fromFile(targetFile).toString(),
                         size = bytes.size.toLong(),
                     )
-                library.database.withTransaction {
-                    library.dao.putAttachments(listOf(entity))
-                    if (trackId != null) {
-                        val prev = library.dao.trackState(trackId)?.subtitleSelectionOrNull()
-                        val nextSecondary = prev?.secondaryId?.takeIf { it != attachmentId }
-                        library.dao.upsertTrackSubtitleSelection(
-                            trackId = trackId,
-                            primaryId = attachmentId,
-                            secondaryId = nextSecondary,
-                            updatedAt = System.currentTimeMillis(),
-                        )
+                try {
+                    library.database.withTransaction {
+                        library.dao.putAttachments(listOf(entity))
+                        if (trackId != null) {
+                            val prev = library.dao.trackState(trackId)?.subtitleSelectionOrNull()
+                            val nextSecondary = prev?.secondaryId?.takeIf { it != attachmentId }
+                            library.dao.upsertTrackSubtitleSelection(
+                                trackId = trackId,
+                                primaryId = attachmentId,
+                                secondaryId = nextSecondary,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        }
                     }
+                } catch (t: Throwable) {
+                    withContext(NonCancellable) {
+                        if (!existedBefore) targetFile.delete()
+                    }
+                    throw t
                 }
                 library.storageChanged()
                 entity
@@ -345,7 +358,7 @@ class OfflineStore(
      * tracks can reuse community subtitles seamlessly.
      */
     suspend fun linkSiblingSubtitles(targetWorkId: String, sourceWorkId: String): Int =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             require(targetWorkId != sourceWorkId) { "不能关联同一作品" }
             val sourceDetail = library.dao.details(sourceWorkId) ?: throw IOException("来源作品不存在")
             val subtitles = sourceDetail.attachments.filter { it.kind == "subtitle" }
@@ -384,35 +397,31 @@ class OfflineStore(
                 }
                 if (staged.isEmpty()) return@withContext 0
                 library.withWorkLock(targetWorkId) {
-                    val targetDetail =
-                        library.dao.details(targetWorkId) ?: throw IOException("目标作品已删除")
-                    val newAttachmentIds = staged.mapTo(HashSet()) { it.id }
-                    val mergedAttachments = targetDetail.attachments + staged
-                    val updatedTracks =
-                        targetDetail.tracks.map { track ->
-                            if (track.subtitleId != null) track
-                            else {
-                                val best =
-                                    LibraryIndexer.subtitleCandidates(track, mergedAttachments)
-                                        .firstOrNull { candidate ->
-                                            candidate.id in newAttachmentIds &&
-                                                (LibraryIndexer.subtitleBaseStem(candidate.fileName)
-                                                    .equals(
-                                                        LibraryIndexer.subtitleBaseStem(
-                                                            track.fileName,
-                                                        ),
-                                                        ignoreCase = true,
-                                                    ) ||
-                                                    (track.order < 9999 &&
-                                                        LibraryIndexer.number(candidate.fileName) ==
-                                                            track.order))
-                                        }
-                                if (best != null) track.copy(subtitleId = best.id) else track
+                    library.database.withTransaction {
+                        val targetDetail =
+                            library.dao.details(targetWorkId) ?: throw IOException("目标作品已删除")
+                        val newAttachmentIds = staged.mapTo(HashSet()) { it.id }
+                        val mergedAttachments = targetDetail.attachments + staged
+                        library.dao.putAttachments(staged)
+                        for (track in targetDetail.tracks) {
+                            if (track.subtitleId != null) continue
+                            val best =
+                                LibraryIndexer.subtitleCandidates(track, mergedAttachments)
+                                    .firstOrNull { candidate ->
+                                        candidate.id in newAttachmentIds &&
+                                            (LibraryIndexer.subtitleBaseStem(candidate.fileName)
+                                                .equals(
+                                                    LibraryIndexer.subtitleBaseStem(track.fileName),
+                                                    ignoreCase = true,
+                                                ) ||
+                                                (track.order < 9999 &&
+                                                    LibraryIndexer.number(candidate.fileName) ==
+                                                        track.order))
+                                    }
+                            if (best != null) {
+                                library.dao.updateTrackSubtitleId(track.id, best.id)
                             }
                         }
-                    library.database.withTransaction {
-                        library.dao.putAttachments(staged)
-                        library.dao.putTracks(updatedTracks)
                     }
                     library.storageChanged()
                     staged.size
@@ -424,7 +433,7 @@ class OfflineStore(
         }
 
     suspend fun setCover(work: WorkEntity, uri: Uri) =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             library.withWorkLock(work.id) {
                 val latest = library.dao.work(work.id) ?: throw IOException("作品已删除")
                 val bytes =
@@ -435,9 +444,34 @@ class OfflineStore(
                 // flows.
                 val digest = bytes.toByteString().sha256().substring(0, 8).hex()
                 val newId = stableId("${work.id}|custom-cover|$digest")
-                atomicFile(File(library.customArtworkDir, newId), bytes)
-                if (latest.offlineAttachments) atomicFile(File(library.offlineDir, newId), bytes)
-                library.dao.updateWorkCover(work.id, newId)
+                val customFile = File(library.customArtworkDir, newId)
+                val customExisted = customFile.exists()
+                val offlineTarget = File(library.offlineDir, newId)
+                val offlineExisted = offlineTarget.exists()
+                var wroteOffline = false
+                try {
+                    atomicFile(customFile, bytes)
+                    if (latest.offlineAttachments) {
+                        atomicFile(offlineTarget, bytes)
+                        wroteOffline = true
+                    }
+                    val updated = library.dao.updateWorkCover(work.id, newId)
+                    if (updated == 0) throw IOException("作品已删除")
+                } catch (t: Throwable) {
+                    withContext(NonCancellable) {
+                        if (!customExisted && !library.dao.otherCover(newId, work.id)) {
+                            customFile.delete()
+                        }
+                        if (
+                            wroteOffline &&
+                                !offlineExisted &&
+                                !library.dao.otherOfflineCover(newId, work.id)
+                        ) {
+                            offlineTarget.delete()
+                        }
+                    }
+                    throw t
+                }
                 latest.coverId
                     ?.takeIf { it != newId }
                     ?.let { previous ->
@@ -455,43 +489,47 @@ class OfflineStore(
             }
         }
 
-    suspend fun removeOffline(id: String) {
-        try {
-            WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
-        } catch (_: IllegalStateException) {}
-        withWork(id) { detail ->
-            detail.tracks.forEach {
-                removeTrackDownload(it.id)
-                File(library.offlineDir, it.id).delete()
-            }
-            detail.attachments
-                .filterNot {
-                    it.relativePath.startsWith("_external/") ||
-                        it.relativePath.startsWith("_linked/")
+    suspend fun removeOffline(id: String) =
+        withContext(ioDispatcher) {
+            try {
+                WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
+            } catch (_: IllegalStateException) {}
+            withWork(id) { detail ->
+                detail.tracks.forEach {
+                    removeTrackDownload(it.id)
+                    File(library.offlineDir, it.id).delete()
                 }
-                .forEach { File(library.offlineDir, it.id).delete() }
-            detail.work.coverId?.let {
-                if (!library.dao.otherOfflineCover(it, id)) File(library.offlineDir, it).delete()
-            }
-            library.dao.attachmentsReady(id, false)
-            if (detail.work.sourceId == null) {
-                detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
-                val trackIds = detail.tracks.map { it.id }.toSet()
-                if (trackIds.isNotEmpty()) {
-                    withContext(Dispatchers.Main.immediate) { detachTracks(trackIds) }
+                detail.attachments
+                    .filterNot {
+                        it.relativePath.startsWith("_external/") ||
+                            it.relativePath.startsWith("_linked/")
+                    }
+                    .forEach { File(library.offlineDir, it.id).delete() }
+                detail.work.coverId?.let {
+                    if (!library.dao.otherOfflineCover(it, id)) {
+                        File(library.offlineDir, it).delete()
+                    }
                 }
-                library.dao.deleteWork(id)
-                images.purgeWorkAssets(
-                    id,
-                    (trackIds +
-                            detail.attachments.map { it.id } +
-                            listOfNotNull(detail.work.coverId))
-                        .toSet(),
-                )
+                library.dao.attachmentsReady(id, false)
+                if (detail.work.sourceId == null) {
+                    detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
+                    val trackIds = detail.tracks.map { it.id }.toSet()
+                    if (trackIds.isNotEmpty()) {
+                        withContext(Dispatchers.Main.immediate) { detachTracks(trackIds) }
+                    }
+                    library.dao.deleteWork(id)
+                    images.purgeWorkAssets(
+                        id,
+                        (trackIds +
+                                detail.attachments.map { it.id } +
+                                listOfNotNull(detail.work.coverId))
+                            .toSet(),
+                    )
+                    library.invalidateResumeWork(id)
+                }
+                library.storageChanged()
             }
-            library.storageChanged()
         }
-    }
 
     fun isOffline(detail: WorkDetails): Boolean =
         detail.work.offlineAttachments &&

@@ -205,12 +205,17 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
             for (route in selected) {
                 val routeId = route.id
                 val routeName = route.name.toString().trim()
-                val byAddress = allOutputs.firstOrNull { device ->
-                    val addr = device.address.trim()
-                    addr.isNotEmpty() &&
-                        (routeId.equals(addr, ignoreCase = true) ||
-                            routeId.endsWith(":$addr", ignoreCase = true))
-                }
+                val byAddress =
+                    allOutputs
+                        .filter { device ->
+                            classifyExternalKind(device.type) != null &&
+                                device.address.trim().let { addr ->
+                                    addr.isNotEmpty() &&
+                                        (routeId.equals(addr, ignoreCase = true) ||
+                                            routeId.endsWith(":$addr", ignoreCase = true))
+                                }
+                        }
+                        .maxByOrNull { classifyExternalKind(it.type)!!.priority }
                 if (byAddress != null) {
                     matched +=
                         AudioDeviceDescriptor(

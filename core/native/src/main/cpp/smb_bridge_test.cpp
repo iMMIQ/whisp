@@ -29,6 +29,9 @@ struct FakeSmbState {
     int close_file_calls = 0;
     int disconnect_calls = 0;
     int destroy_calls = 0;
+    bool pread_fail = false;
+    uint8_t *last_read_buf = nullptr;
+    std::vector<smb2fh *> tracked_fhs;
     std::vector<smb2dirent> dir_entries;
     size_t dir_index = 0;
 } g_smb;
@@ -203,6 +206,9 @@ struct smb2fh {
 smb2_context *smb2_init_context() { return new smb2_context{1}; }
 void smb2_destroy_context(smb2_context *s) {
     g_smb.destroy_calls++;
+    for (auto *fh : g_smb.tracked_fhs)
+        delete fh;
+    g_smb.tracked_fhs.clear();
     delete s;
 }
 void smb2_set_timeout(smb2_context *, int seconds) { g_smb.last_timeout = seconds; }
@@ -219,6 +225,10 @@ int smb2_connect_share(smb2_context *, const char *, const char *, const char *)
 }
 int smb2_disconnect_share(smb2_context *) {
     g_smb.disconnect_calls++;
+    if (g_smb.last_read_buf != nullptr) {
+        volatile uint8_t probe = g_smb.last_read_buf[0];
+        (void)probe;
+    }
     return 0;
 }
 const char *smb2_get_error(smb2_context *) { return g_smb.error_msg.c_str(); }
@@ -238,7 +248,9 @@ void smb2_closedir(smb2_context *, smb2dir *d) { delete d; }
 smb2fh *smb2_open(smb2_context *, const char *, int) {
     if (g_smb.open_fail)
         return nullptr;
-    return new smb2fh{1};
+    auto *fh = new smb2fh{1};
+    g_smb.tracked_fhs.push_back(fh);
+    return fh;
 }
 int smb2_fstat(smb2_context *, smb2fh *, smb2_stat_64 *st) {
     st->smb2_type = g_smb.file_type;
@@ -246,12 +258,23 @@ int smb2_fstat(smb2_context *, smb2fh *, smb2_stat_64 *st) {
     return g_smb.fstat_status;
 }
 int smb2_pread(smb2_context *, smb2fh *, uint8_t *buf, uint32_t count, uint64_t offset) {
+    g_smb.last_read_buf = buf;
+    if (g_smb.pread_fail) {
+        g_smb.error_msg = "smb2_service failed";
+        return -1;
+    }
     for (uint32_t i = 0; i < count; ++i)
         buf[i] = static_cast<uint8_t>((offset + i) & 0xff);
     return static_cast<int>(count);
 }
 int smb2_close(smb2_context *, smb2fh *fh) {
     g_smb.close_file_calls++;
+    for (auto it = g_smb.tracked_fhs.begin(); it != g_smb.tracked_fhs.end(); ++it) {
+        if (*it == fh) {
+            g_smb.tracked_fhs.erase(it);
+            break;
+        }
+    }
     delete fh;
     return 0;
 }
@@ -383,9 +406,37 @@ int main() {
     g_jni.reset();
 
     Java_app_whisp_data_SmbNative_close(&env, nullptr, ptr);
-    JNI_OnUnload(&vm, nullptr);
     assert(g_smb.last_timeout == 1);
     assert(g_smb.disconnect_calls == 1);
+
+    // After a failed smb2_pread, closeFile and close must not re-enter libsmb2 I/O or UAF buffers.
+    g_jni.reset();
+    g_smb.last_read_buf = nullptr;
+    g_smb.pread_fail = false;
+    g_smb.error_msg.clear();
+    const jlong broken_ptr = Java_app_whisp_data_SmbNative_connect(
+        &env, nullptr, make_bytes("nas.example"), make_bytes("media"), make_bytes("u"),
+        make_bytes("WORKGROUP"), make_bytes("pass"), JNI_FALSE);
+    assert(broken_ptr != 0);
+    auto *broken_open = reinterpret_cast<FakeLongArray *>(
+        Java_app_whisp_data_SmbNative_open(&env, nullptr, broken_ptr, make_bytes("01.flac")));
+    assert(broken_open != nullptr);
+    const jlong broken_fh = broken_open->data[0];
+    g_smb.pread_fail = true;
+    auto *broken_buf = jni_new_ba(&env, 64);
+    assert(Java_app_whisp_data_SmbNative_read(&env, nullptr, broken_ptr, broken_fh, 0, broken_buf,
+                                              0, 32) == -1);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    const int closes_before = g_smb.close_file_calls;
+    const int disconnects_before = g_smb.disconnect_calls;
+    Java_app_whisp_data_SmbNative_closeFile(&env, nullptr, broken_ptr, broken_fh);
+    Java_app_whisp_data_SmbNative_close(&env, nullptr, broken_ptr);
+    assert(g_smb.close_file_calls == closes_before);
+    assert(g_smb.disconnect_calls == disconnects_before);
+    assert(g_smb.tracked_fhs.empty());
+
+    JNI_OnUnload(&vm, nullptr);
     assert(g_jni.calls_while_exception_pending == 0);
     g_jni.cleanup();
     std::puts("smb_bridge_test passed");

@@ -128,5 +128,50 @@ class CoreModelMatrixTest {
             chinese,
             TextEncoding.decode(chinese.toByteArray(charset("GB18030")), TextEncoding.AUTO),
         )
+        for (phrase in listOf("欢迎回家", "闭上眼睛", "晚安", "耳边轻语")) {
+            assertEquals(
+                "GB18030 phrase '$phrase' must not be misdecoded as Shift_JIS",
+                phrase,
+                TextEncoding.decode(phrase.toByteArray(charset("GB18030")), TextEncoding.AUTO),
+            )
+        }
+    }
+
+    @Test
+    fun dlsiteDetailsPreservingFallsBackNewerPartialStatsToOlderFullStats() {
+        val currentFull =
+            DlsiteDetails(
+                rj = "RJ01234567",
+                statistics =
+                    DlsiteStatistics(
+                        rating = 4.9,
+                        ratings = 320L,
+                        reviews = 45L,
+                        downloads = 12_000L,
+                        priceYen = 1_320L,
+                        fetchedAt = 1_000L,
+                    ),
+            )
+        val newerPartialPrevious =
+            DlsiteDetails(
+                rj = "RJ01234567",
+                statistics =
+                    DlsiteStatistics(
+                        rating = null,
+                        ratings = null,
+                        reviews = null,
+                        downloads = 12_500L,
+                        priceYen = null,
+                        fetchedAt = 2_000L,
+                    ),
+            )
+        val merged = currentFull.preserving(newerPartialPrevious)
+        val stats = merged.statistics!!
+        assertEquals(2_000L, stats.fetchedAt)
+        assertEquals(12_500L, stats.downloads)
+        assertEquals(4.9, stats.rating!!, 0.001)
+        assertEquals(320L, stats.ratings)
+        assertEquals(45L, stats.reviews)
+        assertEquals(1_320L, stats.priceYen)
     }
 }

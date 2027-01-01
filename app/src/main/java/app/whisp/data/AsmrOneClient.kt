@@ -442,7 +442,7 @@ class AsmrOneClient(
         }
         val payload = buildJsonObject {
             put("work_id", JsonPrimitive(workId))
-            if (cleanProgress != null) put("progress", JsonPrimitive(cleanProgress))
+            put("progress", cleanProgress?.let(::JsonPrimitive) ?: JsonNull)
             if (rating != null) put("rating", JsonPrimitive(rating))
             put("review_text", JsonPrimitive(cleanText))
             if (userName.isNotBlank()) put("user_name", JsonPrimitive(userName.trim()))

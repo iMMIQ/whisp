@@ -155,101 +155,112 @@ class LibrarySync(
             val purgedMissingAssets = mutableListOf<Pair<String, Set<String>>>()
             val generation = System.currentTimeMillis()
             sourceLocks.withLock(id) {
-                library.database.withTransaction {
-                    if (scanOwners[id] !== owner) throw CancellationException("扫描已被替换")
-                    val latestSource = library.dao.source(id) ?: throw IOException("来源已移除")
-                    val pendingRemoved = offline.pendingRemovedSnapshot()
-                    val completedDownloads = media.snapshotCompletedDownloads() - pendingRemoved
-                    val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
-                    val customArtworkFiles = library.customArtworkDir.list()?.toHashSet().orEmpty()
-                    val existingSourceWorks = library.dao.sourceWorks(id)
-                    val incomingIds = indexed.works.mapTo(HashSet()) { it.id }
-                    val tracksByWork = indexed.tracks.groupBy { it.workId }
-                    val attachmentsByWork = indexed.attachments.groupBy { it.workId }
-                    val deletedWorkAssets = mutableListOf<Pair<String, Set<String>>>()
-                    // Merge incoming works in bounded chunks to cap peak heap on large libraries.
-                    for (workChunk in indexed.works.chunked(200)) {
-                        val chunkIds = workChunk.map { it.id }
-                        val existingWorksById =
-                            library.dao.worksByIds(chunkIds).associateBy { it.id }
-                        val existingTracksByWork =
-                            library.dao.tracksForWorks(chunkIds).groupBy { it.workId }
-                        val existingAttachmentsByWork =
-                            library.dao.attachmentsForWorks(chunkIds).groupBy { it.workId }
-                        val worksToUpsert = ArrayList<WorkEntity>(workChunk.size)
-                        val tracksToUpsert = mutableListOf<TrackEntity>()
-                        val attachmentsToUpsert = mutableListOf<AttachmentEntity>()
-                        val tracksToDelete = mutableListOf<String>()
-                        val attachmentsToDelete = mutableListOf<String>()
-                        for (work in workChunk) {
-                            val oldWork = existingWorksById[work.id]
-                            val oldTracks = existingTracksByWork[work.id].orEmpty()
-                            val oldAttachments = existingAttachmentsByWork[work.id].orEmpty()
-                            val oldDetail = oldWork?.let {
-                                WorkDetails(it, oldTracks, oldAttachments)
-                            }
-                            val plan =
-                                merger.planWorkMerge(
-                                    old = oldDetail,
-                                    freshWork = work,
-                                    tracks = tracksByWork[work.id].orEmpty(),
-                                    attachments = attachmentsByWork[work.id].orEmpty(),
-                                    preserveAnyLocalTitle = true,
-                                    completedDownloads = completedDownloads,
-                                    offlineFiles = offlineFiles,
-                                    customArtworkFiles = customArtworkFiles,
-                                )
-                            // Diff against stored entities so unchanged rescans avoid tens of
-                            // thousands of SQLite writes and FTS4 inverted-index trigger rebuilds.
-                            if (plan.work != oldWork) {
-                                worksToUpsert += plan.work
-                            }
-                            if (oldTracks.isEmpty()) {
-                                tracksToUpsert += plan.tracks
-                            } else {
-                                val oldTracksById = oldTracks.associateBy { it.id }
-                                for (t in plan.tracks) {
-                                    if (oldTracksById[t.id] != t) tracksToUpsert += t
+                val existingIds = library.dao.sourceWorkIds(id)
+                val lockIds = (existingIds + indexed.works.map { it.id }).distinct()
+                library.withWorkLocks(lockIds) {
+                    library.database.withTransaction {
+                        if (scanOwners[id] !== owner) throw CancellationException("扫描已被替换")
+                        val latestSource = library.dao.source(id) ?: throw IOException("来源已移除")
+                        val pendingRemoved = offline.pendingRemovedSnapshot()
+                        val completedDownloads = media.snapshotCompletedDownloads() - pendingRemoved
+                        val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
+                        val customArtworkFiles =
+                            library.customArtworkDir.list()?.toHashSet().orEmpty()
+                        val existingSourceWorks = library.dao.sourceWorks(id)
+                        val incomingIds = indexed.works.mapTo(HashSet()) { it.id }
+                        val tracksByWork = indexed.tracks.groupBy { it.workId }
+                        val attachmentsByWork = indexed.attachments.groupBy { it.workId }
+                        val deletedWorkAssets = mutableListOf<Pair<String, Set<String>>>()
+                        // Merge incoming works in bounded chunks to cap peak heap on large
+                        // libraries.
+                        for (workChunk in indexed.works.chunked(200)) {
+                            val chunkIds = workChunk.map { it.id }
+                            val existingWorksById =
+                                library.dao.worksByIds(chunkIds).associateBy { it.id }
+                            val existingTracksByWork =
+                                library.dao.tracksForWorks(chunkIds).groupBy { it.workId }
+                            val existingAttachmentsByWork =
+                                library.dao.attachmentsForWorks(chunkIds).groupBy { it.workId }
+                            val worksToUpsert = ArrayList<WorkEntity>(workChunk.size)
+                            val tracksToUpsert = mutableListOf<TrackEntity>()
+                            val attachmentsToUpsert = mutableListOf<AttachmentEntity>()
+                            val tracksToDelete = mutableListOf<String>()
+                            val attachmentsToDelete = mutableListOf<String>()
+                            for (work in workChunk) {
+                                val oldWork = existingWorksById[work.id]
+                                val oldTracks = existingTracksByWork[work.id].orEmpty()
+                                val oldAttachments = existingAttachmentsByWork[work.id].orEmpty()
+                                val oldDetail = oldWork?.let {
+                                    WorkDetails(it, oldTracks, oldAttachments)
                                 }
-                            }
-                            if (oldAttachments.isEmpty()) {
-                                attachmentsToUpsert += plan.attachments
-                            } else {
-                                val oldAttachmentsById = oldAttachments.associateBy { it.id }
-                                for (a in plan.attachments) {
-                                    if (oldAttachmentsById[a.id] != a) attachmentsToUpsert += a
+                                val plan =
+                                    merger.planWorkMerge(
+                                        old = oldDetail,
+                                        freshWork = work,
+                                        tracks = tracksByWork[work.id].orEmpty(),
+                                        attachments = attachmentsByWork[work.id].orEmpty(),
+                                        preserveAnyLocalTitle = true,
+                                        completedDownloads = completedDownloads,
+                                        offlineFiles = offlineFiles,
+                                        customArtworkFiles = customArtworkFiles,
+                                    )
+                                // Diff against stored entities so unchanged rescans avoid tens of
+                                // thousands of SQLite writes and FTS4 inverted-index trigger
+                                // rebuilds.
+                                if (plan.work != oldWork) {
+                                    worksToUpsert += plan.work
                                 }
+                                if (oldTracks.isEmpty()) {
+                                    tracksToUpsert += plan.tracks
+                                } else {
+                                    val oldTracksById = oldTracks.associateBy { it.id }
+                                    for (t in plan.tracks) {
+                                        if (oldTracksById[t.id] != t) tracksToUpsert += t
+                                    }
+                                }
+                                if (oldAttachments.isEmpty()) {
+                                    attachmentsToUpsert += plan.attachments
+                                } else {
+                                    val oldAttachmentsById = oldAttachments.associateBy { it.id }
+                                    for (a in plan.attachments) {
+                                        if (oldAttachmentsById[a.id] != a) attachmentsToUpsert += a
+                                    }
+                                }
+                                tracksToDelete += plan.obsoleteTracks
+                                attachmentsToDelete += plan.staleAttachments
+                                obsoleteTracks += plan.obsoleteTracks
                             }
-                            tracksToDelete += plan.obsoleteTracks
-                            attachmentsToDelete += plan.staleAttachments
-                            obsoleteTracks += plan.obsoleteTracks
+                            tracksToDelete.chunked(500).forEach { chunk ->
+                                library.dao.deleteProgressForTracks(chunk)
+                                library.dao.deleteBookmarksForTracks(chunk)
+                                library.dao.deleteTracks(chunk)
+                            }
+                            attachmentsToDelete.chunked(500).forEach { chunk ->
+                                library.dao.clearPrimarySubtitleRefs(chunk)
+                                library.dao.clearSecondarySubtitleRefs(chunk)
+                                library.dao.deleteAttachments(chunk)
+                            }
+                            if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
+                            tracksToUpsert.chunked(500).forEach { library.dao.putTracks(it) }
+                            attachmentsToUpsert.chunked(500).forEach {
+                                library.dao.putAttachments(it)
+                            }
                         }
-                        tracksToDelete.chunked(500).forEach { chunk ->
-                            library.dao.deleteProgressForTracks(chunk)
-                            library.dao.deleteBookmarksForTracks(chunk)
-                            library.dao.deleteTracks(chunk)
-                        }
-                        attachmentsToDelete.chunked(500).forEach { chunk ->
-                            library.dao.clearPrimarySubtitleRefs(chunk)
-                            library.dao.clearSecondarySubtitleRefs(chunk)
-                            library.dao.deleteAttachments(chunk)
-                        }
-                        if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
-                        tracksToUpsert.chunked(500).forEach { library.dao.putTracks(it) }
-                        attachmentsToUpsert.chunked(500).forEach { library.dao.putAttachments(it) }
+                        // Reclaim tracks/works removed from this source unless pinned offline.
+                        val missingWorks = existingSourceWorks.filter { it.id !in incomingIds }
+                        reclaimDetachedWorksInTx(
+                            works = missingWorks,
+                            completedDownloads = completedDownloads,
+                            offlineFiles = offlineFiles,
+                            customArtworkFiles = customArtworkFiles,
+                            obsoleteTracksOut = obsoleteTracks,
+                            deletedWorkAssetsOut = deletedWorkAssets,
+                        )
+                        library.dao.putSource(
+                            latestSource.copy(lastScan = generation, error = null),
+                        )
+                        purgedMissingAssets.addAll(deletedWorkAssets)
                     }
-                    // Reclaim tracks/works removed from this source unless pinned offline.
-                    val missingWorks = existingSourceWorks.filter { it.id !in incomingIds }
-                    reclaimDetachedWorksInTx(
-                        works = missingWorks,
-                        completedDownloads = completedDownloads,
-                        offlineFiles = offlineFiles,
-                        customArtworkFiles = customArtworkFiles,
-                        obsoleteTracksOut = obsoleteTracks,
-                        deletedWorkAssetsOut = deletedWorkAssets,
-                    )
-                    library.dao.putSource(latestSource.copy(lastScan = generation, error = null))
-                    purgedMissingAssets.addAll(deletedWorkAssets)
                 }
             }
             if (obsoleteTracks.isNotEmpty()) {
@@ -501,42 +512,46 @@ class LibrarySync(
                 val purgedWorkAssets = mutableListOf<Pair<String, Set<String>>>()
                 val lateObsoleteTracks = mutableListOf<String>()
                 sources.evictSource(id)
-                // Wait for any in-flight per-work mutations (e.g. downloadAttachments / setCover)
-                // to finish before removing works and purging assets.
-                for (workId in affectedIds) {
-                    library.withWorkLock(workId) { /* barrier */ }
-                }
-                sources.dlsiteCookieWrites.withLock {
-                    val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
-                    val customArtworkFiles = library.customArtworkDir.list()?.toHashSet().orEmpty()
-                    val currentCompleted =
-                        media.snapshotCompletedDownloads() - offline.pendingRemovedSnapshot()
-                    library.database.withTransaction {
-                        val currentSourceWorks = library.dao.sourceWorks(id)
-                        val allIds = (affectedIds + currentSourceWorks.map { it.id }).distinct()
-                        val latestWorks = chunkedQuery(allIds) { library.dao.worksByIds(it) }
-                        reclaimDetachedWorksInTx(
-                            works = latestWorks,
-                            completedDownloads = currentCompleted,
-                            offlineFiles = offlineFiles,
-                            customArtworkFiles = customArtworkFiles,
-                            obsoleteTracksOut = lateObsoleteTracks,
-                            deletedWorkAssetsOut = purgedWorkAssets,
-                        )
-                        // CASCADE drops purchases; surviving offline works were already detached.
-                        library.dao.deleteSource(id)
+                // Hold per-work locks across DB removal and asset purging so concurrent
+                // OfflineStore
+                // mutations (downloadAttachments / importExternalSubtitle / setCover) cannot race.
+                val lockIds = (affectedIds + library.dao.sourceWorkIds(id)).distinct()
+                library.withWorkLocks(lockIds) {
+                    sources.dlsiteCookieWrites.withLock {
+                        val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
+                        val customArtworkFiles =
+                            library.customArtworkDir.list()?.toHashSet().orEmpty()
+                        val currentCompleted =
+                            media.snapshotCompletedDownloads() - offline.pendingRemovedSnapshot()
+                        library.database.withTransaction {
+                            val currentSourceWorks = library.dao.sourceWorks(id)
+                            val allIds = (affectedIds + currentSourceWorks.map { it.id }).distinct()
+                            val latestWorks = chunkedQuery(allIds) { library.dao.worksByIds(it) }
+                            reclaimDetachedWorksInTx(
+                                works = latestWorks,
+                                completedDownloads = currentCompleted,
+                                offlineFiles = offlineFiles,
+                                customArtworkFiles = customArtworkFiles,
+                                obsoleteTracksOut = lateObsoleteTracks,
+                                deletedWorkAssetsOut = purgedWorkAssets,
+                            )
+                            // CASCADE drops purchases; surviving offline works were already
+                            // detached.
+                            library.dao.deleteSource(id)
+                        }
+                    }
+                    val uniqueLateTracks = lateObsoleteTracks.toSet()
+                    uniqueLateTracks.forEach { trackId ->
+                        media.streamingCache.removeResource(trackId)
+                        offline.removeTrackDownload(trackId)
+                    }
+                    if (purgedWorkAssets.isNotEmpty()) {
+                        images.purgeBatch(purgedWorkAssets)
                     }
                 }
                 val uniqueLateTracks = lateObsoleteTracks.toSet()
-                uniqueLateTracks.forEach { trackId ->
-                    media.streamingCache.removeResource(trackId)
-                    offline.removeTrackDownload(trackId)
-                }
                 if (uniqueLateTracks.isNotEmpty()) {
                     withContext(Dispatchers.Main.immediate) { detachTracks(uniqueLateTracks) }
-                }
-                if (purgedWorkAssets.isNotEmpty()) {
-                    images.purgeBatch(purgedWorkAssets)
                 }
                 library.evictDlsitePurchases(id)
                 library.clearResumeWorkCache()

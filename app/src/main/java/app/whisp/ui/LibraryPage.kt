@@ -158,7 +158,15 @@ internal fun LibraryPage(
         if (next.isEmpty()) selectionMode = false
     }
 
-    LaunchedEffect(tab, series) { exitSelectionMode() }
+    var lastSelectionTab by rememberSaveable { mutableStateOf(tab.name) }
+    var lastSelectionSeries by rememberSaveable { mutableStateOf(series) }
+    LaunchedEffect(tab, series) {
+        if (tab.name != lastSelectionTab || series != lastSelectionSeries) {
+            lastSelectionTab = tab.name
+            lastSelectionSeries = series
+            exitSelectionMode()
+        }
+    }
 
     // Intercept system back for selection mode, series drilldown, and search bar expansion.
     BackHandler(enabled = selectionMode) { exitSelectionMode() }
@@ -178,8 +186,10 @@ internal fun LibraryPage(
         }
     }
 
+    var handledReselectTick by rememberSaveable { mutableIntStateOf(reselectTick) }
     LaunchedEffect(reselectTick) {
-        if (reselectTick > 0) {
+        if (reselectTick > handledReselectTick) {
+            handledReselectTick = reselectTick
             exitSelectionMode()
             series = null
             when {

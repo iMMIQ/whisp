@@ -871,7 +871,8 @@ internal class AbLoopController(
         pendingLoopSeekTo = null
         if (!loopSeek) suppressAutoProgress = false
         val sameTrack =
-            oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId &&
+            reason != Player.DISCONTINUITY_REASON_REMOVE &&
+                oldPosition.mediaItem?.mediaId == newPosition.mediaItem?.mediaId &&
                 oldPosition.mediaItemIndex == newPosition.mediaItemIndex
         // Seeking compressed audio/video often snaps backward to the nearest keyframe/frame
         // boundary via SEEK_ADJUSTMENT; keep the active loop intact while playback enters [A, B].

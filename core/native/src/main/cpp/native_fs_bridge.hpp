@@ -114,6 +114,7 @@ template <typename Ctx, typename Fh> struct FsConnection {
     size_t file_cap;
     uint8_t *read_buffer;
     size_t read_buffer_cap;
+    bool transport_broken;
 
     bool track_file(Fh *file) {
         if (file_count == file_cap) {
@@ -339,10 +340,12 @@ inline jint bridge_pread_checked(JNIEnv *env, typename Ops::Conn *conn, typename
     const uint32_t want = Ops::clamp_read(conn->ctx, length);
     const int status = Ops::pread_file(conn->ctx, file, dst, want, static_cast<uint64_t>(position));
     if (status < 0) {
+        conn->transport_broken = true;
         Ops::fail(env, status, conn->ctx);
         return -1;
     }
     if (static_cast<uint32_t>(status) > want) {
+        conn->transport_broken = true;
         Ops::fail(env, -EIO, nullptr);
         return -1;
     }
@@ -415,8 +418,10 @@ template <typename Ops> inline void bridge_close_file(JNIEnv *env, jlong pointer
     if (!conn || env->ExceptionCheck())
         return;
     auto *file = reinterpret_cast<typename Ops::Fh *>(static_cast<intptr_t>(handle));
-    if (conn->remove_file(file))
-        Ops::close_file(conn->ctx, file);
+    if (conn->remove_file(file)) {
+        if (!conn->transport_broken || !Ops::kSkipIoOnBroken)
+            Ops::close_file(conn->ctx, file);
+    }
 }
 
 template <typename Ops> inline void bridge_close(jlong pointer) {
@@ -424,11 +429,15 @@ template <typename Ops> inline void bridge_close(jlong pointer) {
         return;
     auto *conn = reinterpret_cast<typename Ops::Conn *>(static_cast<intptr_t>(pointer));
     Ops::prepare_close(conn->ctx);
-    for (size_t i = 0; i < conn->file_count; ++i)
-        Ops::close_file(conn->ctx, conn->files[i]);
+    if (!conn->transport_broken || !Ops::kSkipIoOnBroken) {
+        for (size_t i = 0; i < conn->file_count; ++i)
+            Ops::close_file(conn->ctx, conn->files[i]);
+    }
+    // Always destroy the native transport context BEFORE freeing read_buffer so any queued
+    // in-flight iov referencing read_buffer is torn down while the allocation is still live.
+    Ops::destroy_context(conn->ctx, conn->transport_broken);
     free(conn->files);
     free(conn->read_buffer);
-    Ops::destroy_context(conn->ctx);
     free(conn);
 }
 } // namespace whisp_fs

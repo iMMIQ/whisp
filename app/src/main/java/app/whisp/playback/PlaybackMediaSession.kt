@@ -128,7 +128,11 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                                     return@launch
                                 }
                                 if (player.playbackState == Player.STATE_ENDED) {
-                                    player.seekTo(0, 0)
+                                    if (loop.active && loop.startMs >= 0L) {
+                                        player.seekTo(loop.startMs)
+                                    } else {
+                                        player.seekTo(0, 0)
+                                    }
                                 }
                                 if (
                                     player.playbackState == Player.STATE_IDLE &&

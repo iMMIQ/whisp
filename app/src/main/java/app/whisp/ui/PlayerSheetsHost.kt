@@ -243,6 +243,16 @@ internal fun PlayerSheetsHost(
                 .takeIf { it < Long.MAX_VALUE }
                 ?.let { (it + trackOffsetMs).coerceAtLeast(0L) }
                 ?.takeIf { it - cueStart >= 500L }
+        val clipStart = state.clipStartMs.coerceAtLeast(0L)
+        val relCueStart = (cueStart - clipStart).coerceAtLeast(0L)
+        val clipDuration = state.durationMs.takeIf { it > 0L }
+        val relCueEnd =
+            cueEnd
+                ?.let { rawEnd ->
+                    val shifted = rawEnd - clipStart
+                    if (clipDuration != null) shifted.coerceAtMost(clipDuration) else shifted
+                }
+                ?.takeIf { it - relCueStart >= 500L }
         SubtitleActionSheet(
             cue = cue,
             subtitleSize = settings.subtitleSize,
@@ -250,7 +260,7 @@ internal fun PlayerSheetsHost(
             onPlayFromHere = {
                 onFollowSignal()
                 if (shownTrack != null) {
-                    playback.seekAndPlay((cueStart - state.clipStartMs).coerceAtLeast(0L))
+                    playback.seekAndPlay(relCueStart)
                 } else {
                     playback.playWork(detail, track.id, startPosition = cueStart)
                 }
@@ -264,15 +274,15 @@ internal fun PlayerSheetsHost(
                 }
             },
             onMarkLoopStart = {
-                playback.setLoopDraftStart(cueStart)
+                playback.setLoopDraftStart(relCueStart)
                 sheets.inlineAbBar = true
                 haptics.tick()
             },
             onLoopCue =
-                cueEnd?.let { end ->
+                relCueEnd?.let { end ->
                     {
-                        playback.setLoop(cueStart, end)
-                        playback.seek(cueStart)
+                        playback.setLoop(relCueStart, end)
+                        playback.seek(relCueStart)
                         sheets.inlineAbBar = true
                         haptics.confirm()
                     }
@@ -313,18 +323,24 @@ internal fun PlayerSheetsHost(
         )
     }
     val hasWorkSubtitles = hasAnySubtitles || detail.attachments.any { it.kind == "subtitle" }
-    if (
-        sheets.subtitleSearch &&
-            (displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty() || hasWorkSubtitles)
-    ) {
+    val canSearchSubtitles =
+        displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty() || hasWorkSubtitles
+    LaunchedEffect(canSearchSubtitles) {
+        if (!canSearchSubtitles) sheets.subtitleSearch = false
+    }
+    if (sheets.subtitleSearch && canSearchSubtitles) {
         SubtitleSearchSheet(
             cues = displayCues,
             offsetMs = trackOffsetMs,
+            workId = detail.work.id,
             onJump = { cue ->
                 val targetPos = (cue.startMs + trackOffsetMs).coerceAtLeast(0L)
                 onFollowSignal()
-                if (shownTrack != null) playback.seek(targetPos)
-                else playback.playWork(detail, track.id, startPosition = targetPos)
+                if (shownTrack != null) {
+                    playback.seek((targetPos - state.clipStartMs).coerceAtLeast(0L))
+                } else {
+                    playback.playWork(detail, track.id, startPosition = targetPos)
+                }
             },
             onSearchWork = { q -> playback.subtitles.searchWorkSubtitles(detail, q) },
             onJumpTrack = { targetTrack, cue ->
@@ -371,9 +387,11 @@ internal fun PlayerSheetsHost(
     if (sheets.precise) {
         PreciseSeekDialog(
             trackId = track.id,
-            duration = state.durationMs.takeIf { it > 0 } ?: track.durationMs,
+            duration =
+                if (shownTrack != null) state.durationMs.takeIf { it > 0 } ?: track.durationMs
+                else track.durationMs,
             canSeek = shownTrack != null,
-            initialPosition = playback::currentPosition,
+            initialPosition = { if (shownTrack != null) playback.currentPosition() else 0L },
             onSeek = playback::seek,
             onDismiss = { sheets.precise = false },
         )

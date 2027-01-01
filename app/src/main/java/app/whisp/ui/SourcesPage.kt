@@ -64,8 +64,12 @@ internal fun SourcesPage(
     var confirmingRemoveSource by remember { mutableStateOf<SourceEntity?>(null) }
     var confirmingRemoveOffline by remember { mutableStateOf<WorkEntity?>(null) }
 
+    var handledReselectTick by rememberSaveable { mutableIntStateOf(reselectTick) }
     LaunchedEffect(reselectTick) {
-        if (reselectTick > 0) listState.animateScrollToItem(0)
+        if (reselectTick > handledReselectTick) {
+            handledReselectTick = reselectTick
+            listState.animateScrollToItem(0)
+        }
     }
 
     fun runAction(block: suspend () -> Unit) {
