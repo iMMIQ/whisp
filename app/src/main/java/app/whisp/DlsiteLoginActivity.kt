@@ -67,13 +67,18 @@ class DlsiteLoginActivity : ComponentActivity() {
     private fun shouldRelockAfterBackground(): Boolean {
         val graph = (application as WhispApp).graph
         if (!graph.settings.hasLoadedSettings) return false
-        return WindowExperiencePolicy.shouldRelockOnResume(
-            appLockEnabled = graph.settings.settings.value.appLockEnabled,
-            appLocked = false,
-            backgroundedAtElapsedMs = backgroundedAtElapsedMs,
-            nowElapsedMs = SystemClock.elapsedRealtime(),
-            deviceSecure = AppLockAuthenticator.isDeviceSecure(this),
-        )
+        val effectiveBg =
+            graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: backgroundedAtElapsedMs
+        val appLockEnabled = graph.settings.settings.value.appLockEnabled
+        val deviceSecure = AppLockAuthenticator.isDeviceSecure(this)
+        return (graph.pendingAppRelock && appLockEnabled && deviceSecure) ||
+            WindowExperiencePolicy.shouldRelockOnResume(
+                appLockEnabled = appLockEnabled,
+                appLocked = false,
+                backgroundedAtElapsedMs = effectiveBg,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                deviceSecure = deviceSecure,
+            )
     }
 
     private fun enforceRelockAndClose() {
@@ -83,6 +88,7 @@ class DlsiteLoginActivity : ComponentActivity() {
         ready = false
         browser?.stopLoading()
         val graph = (application as WhispApp).graph
+        graph.pendingAppRelock = true
         graph.secrets.clearCache()
         graph.sources.clearSensitiveCaches()
         clearWebSession()
@@ -485,6 +491,8 @@ class DlsiteLoginActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        val graph = (application as WhispApp).graph
+        graph.markUiStarted()
         if (shouldRelockAfterBackground()) {
             enforceRelockAndClose()
         }
@@ -492,30 +500,41 @@ class DlsiteLoginActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val graph = (application as WhispApp).graph
         if (shouldRelockAfterBackground()) {
             enforceRelockAndClose()
-        } else {
+        } else if (graph.settings.hasLoadedSettings) {
             backgroundedAtElapsedMs = 0L
+            graph.appBackgroundedAtElapsedMs = 0L
         }
     }
 
     override fun onPause() {
-        if (!isChangingConfigurations && !closing && backgroundedAtElapsedMs == 0L) {
-            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
-        }
         super.onPause()
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations && !closing && backgroundedAtElapsedMs == 0L) {
-            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+        val graph = (application as WhispApp).graph
+        graph.markUiStopped(isChangingConfigurations)
+        if (!isChangingConfigurations && !closing && !graph.hasActiveUi()) {
+            backgroundedAtElapsedMs =
+                graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+        } else if (!isChangingConfigurations) {
+            backgroundedAtElapsedMs = 0L
         }
         super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        val graph = (application as WhispApp).graph
+        val savedBackgroundedAt =
+            if (!graph.hasActiveUi()) {
+                graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: backgroundedAtElapsedMs
+            } else {
+                0L
+            }
         outState.putString(PROCESS_SESSION, WhispApp.processSessionId)
-        outState.putLong(BACKGROUNDED_AT_ELAPSED, backgroundedAtElapsedMs)
+        outState.putLong(BACKGROUNDED_AT_ELAPSED, savedBackgroundedAt)
         outState.putBoolean(SESSION_READY, ready && !relocked)
         // Only preserve WebView navigation state across in-process configuration changes (e.g.
         // rotation), never across process death where Android persists Activity Bundles to disk.

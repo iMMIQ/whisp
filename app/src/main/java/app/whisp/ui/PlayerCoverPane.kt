@@ -346,6 +346,7 @@ private fun SwipeableCoverArtwork(
 
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val settleX = remember { Animatable(0f) }
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
     val currentHasNext by rememberUpdatedState(hasNext)
@@ -353,76 +354,81 @@ private fun SwipeableCoverArtwork(
     val currentNext by rememberUpdatedState(onSkipNext)
     val currentPrev by rememberUpdatedState(onSkipPrevious)
 
+    fun settleFrom(startX: Float) {
+        settleJob?.cancel()
+        settleJob =
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                settleX.snapTo(startX)
+                dragging = false
+                dragX = 0f
+                settleX.animateTo(
+                    0f,
+                    if (reduced) snap()
+                    else
+                        spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                )
+            }
+    }
+
     val shape = RoundedCornerShape(cornerDp)
     Box(
         modifier
             .pointerInput(swipeThresholdPx, reduced, haptics) {
                 val tracker = VelocityTracker()
                 var crossed = false
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        tracker.resetTracking()
-                        crossed = false
-                        dragging = true
-                    },
-                    onDragCancel = {
-                        val start = dragX
-                        scope.launch {
-                            settleX.snapTo(start)
-                            dragging = false
-                            dragX = 0f
-                            settleX.animateTo(
-                                0f,
-                                if (reduced) snap()
-                                else
-                                    spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                            )
-                        }
-                    },
-                    onDragEnd = {
-                        val vx = tracker.calculateVelocity().x
-                        val finalX = dragX
-                        scope.launch {
-                            settleX.snapTo(finalX)
-                            dragging = false
-                            dragX = 0f
-                            settleX.animateTo(
-                                0f,
-                                if (reduced) snap()
-                                else
-                                    spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                            )
-                        }
-                        if ((finalX <= -swipeThresholdPx || vx < -950f) && currentHasNext) {
-                            currentNext()
-                        } else if ((finalX >= swipeThresholdPx || vx > 950f) && currentHasPrev) {
-                            currentPrev()
-                        }
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        val minX = if (currentHasNext) -swipeThresholdPx * 1.45f else -24f
-                        val maxX = if (currentHasPrev) swipeThresholdPx * 1.45f else 24f
-                        val next = (dragX + dragAmount).coerceIn(minX, maxX)
-                        dragX = next
-                        change.consume()
-                        tracker.addPosition(change.uptimeMillis, change.position)
-                        val nowCrossed =
-                            (next <= -swipeThresholdPx && currentHasNext) ||
-                                (next >= swipeThresholdPx && currentHasPrev)
-                        if (nowCrossed && !crossed) {
-                            crossed = true
-                            haptics.tick()
-                        } else if (!nowCrossed) {
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            settleJob?.cancel()
+                            settleJob = null
+                            tracker.resetTracking()
                             crossed = false
-                        }
-                    },
-                )
+                            dragging = true
+                        },
+                        onDragCancel = { settleFrom(dragX) },
+                        onDragEnd = {
+                            val vx = tracker.calculateVelocity().x
+                            val finalX = dragX
+                            settleFrom(finalX)
+                            if (
+                                (finalX <= -swipeThresholdPx || (vx < -950f && finalX < -12f)) &&
+                                    currentHasNext
+                            ) {
+                                currentNext()
+                            } else if (
+                                (finalX >= swipeThresholdPx || (vx > 950f && finalX > 12f)) &&
+                                    currentHasPrev
+                            ) {
+                                currentPrev()
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            val minX = if (currentHasNext) -swipeThresholdPx * 1.45f else -24f
+                            val maxX = if (currentHasPrev) swipeThresholdPx * 1.45f else 24f
+                            val next = (dragX + dragAmount).coerceIn(minX, maxX)
+                            dragX = next
+                            change.consume()
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            val nowCrossed =
+                                (next <= -swipeThresholdPx && currentHasNext) ||
+                                    (next >= swipeThresholdPx && currentHasPrev)
+                            if (nowCrossed && !crossed) {
+                                crossed = true
+                                haptics.tick()
+                            } else if (!nowCrossed) {
+                                crossed = false
+                            }
+                        },
+                    )
+                } finally {
+                    if (dragging) {
+                        dragging = false
+                        dragX = 0f
+                    }
+                }
             }
             .graphicsLayer {
                 val x = if (dragging) dragX else settleX.value

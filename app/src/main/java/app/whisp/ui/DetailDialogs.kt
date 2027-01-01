@@ -234,7 +234,13 @@ internal fun InfoDialog(
                 }
             }
         }
-    val importSub = rememberSubtitleImporter(graph, detail.work.id, detail.tracks.firstOrNull()?.id)
+    val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val defaultTrackId =
+        remember(detail.tracks, settings.editionPreference) {
+            TrackSections.queue(detail.tracks, null, settings.editionPreference).firstOrNull()?.id
+                ?: detail.tracks.firstOrNull()?.id
+        }
+    val importSub = rememberSubtitleImporter(graph, detail.work.id, defaultTrackId)
 
     if (confirmingRemoval) {
         WhispConfirmDialog(

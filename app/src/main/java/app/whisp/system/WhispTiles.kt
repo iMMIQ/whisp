@@ -101,7 +101,11 @@ class WhispResumeTileService : WhispTileService() {
                 val intent =
                     Intent(this, MainActivity::class.java)
                         .setAction(ExternalIntentParser.ACTION_RESUME_PLAYBACK)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                        )
                 if (Build.VERSION.SDK_INT >= 34) {
                     val pending =
                         PendingIntent.getActivity(

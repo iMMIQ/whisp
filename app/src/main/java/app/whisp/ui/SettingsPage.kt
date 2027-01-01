@@ -82,7 +82,9 @@ internal fun SettingsPage(
     val listState = rememberLazyListState()
     val usage by rememberStorageUsage(graph)
     var backupBusy by remember { mutableStateOf(false) }
-    var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingRestoreUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val appContext = context.applicationContext
+    val safRwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     var expandedSection by rememberSaveable { mutableStateOf<String?>(null) }
     fun toggleSection(key: String) {
         haptics.tick()
@@ -102,12 +104,14 @@ internal fun SettingsPage(
     }
 
     fun runBackupOp(fallbackError: String, block: suspend () -> String) {
-        scope.launchGuarded(
-            onBusy = { backupBusy = it },
+        graph.scope.launchGuarded(
+            onBusy = { busy ->
+                graph.mainScope.launch { backupBusy = busy }
+            },
             onError = { graph.messages.tryEmit(it.message ?: fallbackError) },
         ) {
             val message = block()
-            haptics.confirm()
+            graph.mainScope.launch { haptics.confirm() }
             graph.messages.tryEmit(message)
         }
     }
@@ -124,7 +128,7 @@ internal fun SettingsPage(
                         LibraryBackup.encode(snapshot).toByteArray(Charsets.UTF_8)
                     }
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use {
+                    appContext.contentResolver.openOutputStream(uri, "wt")?.use {
                         it.write(bytes)
                         it.flush()
                     } ?: error("无法写入目标文件")
@@ -139,19 +143,36 @@ internal fun SettingsPage(
         ) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             runBackupOp("配置自动备份失败") {
+                val previousUri = graph.settings.settings.value.autoBackupUri
+                val targetStr = uri.toString()
                 try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                    )
+                    appContext.contentResolver.takePersistableUriPermission(uri, safRwFlags)
                 } catch (_: SecurityException) {
                     error("所选位置不支持持久化读写权限，请改选系统本地存储或兼容文档提供方")
                 }
-                val targetStr = uri.toString()
-                LibraryBackup.writeToUri(context, targetStr, graph.library, graph.settings)
-                graph.settings.update { it.copy(autoBackupUri = targetStr) }
-                LibraryBackup.scheduleAutoBackup(context, enabled = true)
+                try {
+                    LibraryBackup.writeToUri(appContext, targetStr, graph.library, graph.settings)
+                    graph.settings.update { it.copy(autoBackupUri = targetStr) }
+                    LibraryBackup.scheduleAutoBackup(appContext, enabled = true)
+                } catch (e: Throwable) {
+                    if (previousUri != targetStr) {
+                        try {
+                            appContext.contentResolver.releasePersistableUriPermission(
+                                uri,
+                                safRwFlags,
+                            )
+                        } catch (_: Exception) {}
+                    }
+                    throw e
+                }
+                if (previousUri.isNotBlank() && previousUri != targetStr) {
+                    try {
+                        appContext.contentResolver.releasePersistableUriPermission(
+                            previousUri.toUri(),
+                            safRwFlags,
+                        )
+                    } catch (_: Exception) {}
+                }
                 "已开启每日自动备份并完成首次同步"
             }
         }
@@ -159,10 +180,10 @@ internal fun SettingsPage(
     val importBackup =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            pendingRestoreUri = uri
+            pendingRestoreUri = uri.toString()
         }
 
-    pendingRestoreUri?.let { uri ->
+    pendingRestoreUri?.let { uriStr ->
         WhispConfirmDialog(
             title = "确认恢复备份",
             message = "恢复将合并并覆盖当前设置、播放进度、书签与歌单（不会关闭已开启的应用锁）。是否继续？",
@@ -173,7 +194,7 @@ internal fun SettingsPage(
                 runBackupOp("恢复备份失败") {
                     val raw =
                         withContext(Dispatchers.IO) {
-                            context.contentResolver.openInputStream(uri)?.use {
+                            appContext.contentResolver.openInputStream(uriStr.toUri())?.use {
                                 boundedRead(it, LibraryBackup.MAX_BACKUP_BYTES)
                                     .toString(Charsets.UTF_8)
                             } ?: error("无法读取备份文件")
@@ -194,7 +215,9 @@ internal fun SettingsPage(
 
     var handledReselectTick by rememberSaveable { mutableIntStateOf(reselectTick) }
     LaunchedEffect(reselectTick) {
-        if (reselectTick > handledReselectTick) {
+        if (reselectTick < handledReselectTick) {
+            handledReselectTick = reselectTick
+        } else if (reselectTick > handledReselectTick) {
             handledReselectTick = reselectTick
             listState.animateScrollToItem(0)
         }
@@ -755,7 +778,7 @@ internal fun SettingsPage(
                                 onClick = {
                                     runBackupOp("同步失败") {
                                         LibraryBackup.writeToUri(
-                                            context,
+                                            appContext,
                                             settings.autoBackupUri,
                                             graph.library,
                                             graph.settings,
@@ -773,9 +796,19 @@ internal fun SettingsPage(
                         TextButton(
                             enabled = !backupBusy,
                             onClick = {
-                                scope.launch {
+                                graph.scope.launch {
+                                    val previousUri = graph.settings.settings.value.autoBackupUri
                                     graph.settings.update { it.copy(autoBackupUri = "") }
-                                    LibraryBackup.scheduleAutoBackup(context, enabled = false)
+                                    LibraryBackup.scheduleAutoBackup(appContext, enabled = false)
+                                    if (previousUri.isNotBlank()) {
+                                        try {
+                                            appContext.contentResolver
+                                                .releasePersistableUriPermission(
+                                                    previousUri.toUri(),
+                                                    safRwFlags,
+                                                )
+                                        } catch (_: Exception) {}
+                                    }
                                     graph.messages.tryEmit("已关闭定时自动备份")
                                 }
                             },

@@ -3,6 +3,7 @@ package app.whisp
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.room.Room
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
@@ -109,6 +111,7 @@ class AppGraph(val context: Context) {
             storageChanged = { storageChanges.tryEmit(Unit) },
             streamingCacheMiBUpdates = settings.streamingCacheMiBUpdates,
             wifiOnlyDownloadsUpdates = settings.wifiOnlyDownloadsUpdates,
+            onWifiOnlyDisabled = { scope.launch { offline.refreshRemoteAttachmentConstraints() } },
             messages = messages,
         )
     }
@@ -146,26 +149,42 @@ class AppGraph(val context: Context) {
     }
 
     private val uiStartedCounter = AtomicInteger(0)
+    @Volatile var appBackgroundedAtElapsedMs: Long = 0L
+    @Volatile var pendingAppRelock: Boolean = false
     val playbackInitialized = MutableStateFlow(false)
 
-    private val playbackLazy = lazy {
-        PlaybackCoordinator(
-                context,
-                mainScope,
-                library,
-                images,
-                settings,
-                audioDevices,
-                messages,
-                initialUiStartedCount = uiStartedCounter.get(),
-            )
-            .also { playbackInitialized.value = true }
-    }
+    private val playbackInitLock = Any()
+    @Volatile private var playbackInstance: PlaybackCoordinator? = null
 
-    val playback: PlaybackCoordinator by playbackLazy
+    val playback: PlaybackCoordinator
+        get() {
+            playbackInstance?.let {
+                return it
+            }
+            var created = false
+            val instance =
+                synchronized(playbackInitLock) {
+                    playbackInstance
+                        ?: PlaybackCoordinator(
+                                context,
+                                mainScope,
+                                library,
+                                images,
+                                settings,
+                                audioDevices,
+                                messages,
+                                initialUiStartedCount = uiStartedCounter.get(),
+                            )
+                            .also {
+                                playbackInstance = it
+                                created = true
+                            }
+                }
+            if (created) playbackInitialized.value = true
+            return instance
+        }
 
-    fun playbackOrNull(): PlaybackCoordinator? =
-        if (playbackLazy.isInitialized()) playbackLazy.value else null
+    fun playbackOrNull(): PlaybackCoordinator? = playbackInstance
 
     fun hasActiveUi(): Boolean = uiStartedCounter.get() > 0
 
@@ -174,8 +193,11 @@ class AppGraph(val context: Context) {
         playbackOrNull()?.onUiStarted()
     }
 
-    fun markUiStopped() {
-        uiStartedCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+    fun markUiStopped(isChangingConfigurations: Boolean = false) {
+        val remaining = uiStartedCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
+        if (remaining == 0 && !isChangingConfigurations && appBackgroundedAtElapsedMs == 0L) {
+            appBackgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+        }
         playbackOrNull()?.onUiStopped()
     }
 
@@ -189,6 +211,7 @@ class AppGraph(val context: Context) {
             images = images,
             messages = messages,
             detachTracks = { playbackOrNull()?.detachTracks(it) },
+            onSourceRemoved = ::resetAsmrCatalogs,
         )
     }
 
@@ -196,13 +219,15 @@ class AppGraph(val context: Context) {
         app.whisp.ui.DlsiteDetailsLoader(mainScope, library, sources.dlsite)
     }
 
-    val asmrCatalog: app.whisp.ui.AsmrCatalogController by lazy {
+    private val asmrCatalogLazy = lazy {
         app.whisp.ui.AsmrCatalogController(
             scope = mainScope,
             fetchPage = sync::asmrPage,
             rememberSearch = settings::rememberAsmrSearch,
         )
     }
+
+    val asmrCatalog: app.whisp.ui.AsmrCatalogController by asmrCatalogLazy
 
     private val scopedAsmrCatalogs =
         object : LinkedHashMap<String, app.whisp.ui.AsmrCatalogController>(8, 0.75f, true) {
@@ -216,6 +241,45 @@ class AppGraph(val context: Context) {
                 return false
             }
         }
+
+    fun resetAsmrCatalogs(sourceId: String) {
+        val matchingScoped =
+            synchronized(scopedAsmrCatalogs) {
+                val removed = mutableListOf<app.whisp.ui.AsmrCatalogController>()
+                val iter = scopedAsmrCatalogs.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    val controller = entry.value
+                    if (
+                        controller.query.value?.sourceId == sourceId ||
+                            entry.key.startsWith("$sourceId|")
+                    ) {
+                        removed += controller
+                        iter.remove()
+                    }
+                }
+                removed
+            }
+        mainScope.launch {
+            if (asmrCatalogLazy.isInitialized() && asmrCatalog.query.value?.sourceId == sourceId) {
+                asmrCatalog.reset()
+            }
+            matchingScoped.forEach { it.reset() }
+        }
+    }
+
+    fun refreshAsmrCatalogs(sourceId: String, clearItems: Boolean = true) {
+        val matchingScoped =
+            synchronized(scopedAsmrCatalogs) {
+                scopedAsmrCatalogs.values.filter { it.query.value?.sourceId == sourceId }
+            }
+        mainScope.launch {
+            if (asmrCatalogLazy.isInitialized() && asmrCatalog.query.value?.sourceId == sourceId) {
+                asmrCatalog.refresh(clearItems = clearItems)
+            }
+            matchingScoped.forEach { it.refresh(clearItems = clearItems) }
+        }
+    }
 
     fun asmrCatalogFor(scopeKey: String?): app.whisp.ui.AsmrCatalogController {
         if (scopeKey == null) return asmrCatalog

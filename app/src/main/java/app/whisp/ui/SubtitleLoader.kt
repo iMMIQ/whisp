@@ -61,6 +61,7 @@ class SubtitleLoader(
     private var job: Job? = null
     private var prefetchJob: Job? = null
     private var deferredTrackId: String? = null
+    private var completedTrackId: String? = null
     @Volatile private var encoding: String = settings.settings.value.textEncoding
     @Volatile
     private var preferredPrimaryLang: String = settings.settings.value.preferredPrimarySubtitleLang
@@ -145,6 +146,7 @@ class SubtitleLoader(
         encoding = newEncoding
         prefetchJob?.cancel()
         prefetchJob = null
+        completedTrackId = null
         attachmentCache.evictAll()
         trackAttachmentIndex.clear()
         val active = currentTrackId
@@ -159,6 +161,13 @@ class SubtitleLoader(
             trackAttachmentIndex.remove(id)?.let { targetAttachments.addAll(it) }
         }
         if (targetAttachments.isEmpty()) return
+        if (
+            currentTrackId in ids ||
+                activePrimaryId.value in targetAttachments ||
+                activeSecondaryId.value in targetAttachments
+        ) {
+            completedTrackId = null
+        }
         attachmentCache.snapshot().keys.forEach { key ->
             val attId = key.substringAfter('|', key)
             if (attId in targetAttachments) attachmentCache.remove(key)
@@ -274,13 +283,16 @@ class SubtitleLoader(
             !force &&
                 id != null &&
                 id == currentTrackId &&
-                (job?.isActive == true || (allowDeferred && deferredTrackId == id))
+                (job?.isActive == true ||
+                    (allowDeferred && deferredTrackId == id) ||
+                    (completedTrackId == id && error.value == null))
         ) {
             return
         }
         val trackChanged = id != currentTrackId
         job?.cancel()
         deferredTrackId = null
+        completedTrackId = null
         currentTrackId = id
         loadedTrackId.value = id
         activeTrackIdFlow.value = id
@@ -346,6 +358,7 @@ class SubtitleLoader(
                     if (requestedEncoding == encoding && currentTrackId == id) {
                         cues.value = primaryParsed
                         displayCues.value = merged
+                        completedTrackId = id
                     }
                 } catch (e: CancellationException) {
                     throw e

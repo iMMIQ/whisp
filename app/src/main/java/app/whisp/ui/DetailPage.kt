@@ -23,12 +23,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 
 sealed interface WorkDetailTarget {
@@ -52,6 +56,7 @@ internal fun WorkDetailScreen(
     back: () -> Unit,
     player: () -> Unit,
     filter: ((AsmrFacet) -> Unit)? = null,
+    openAsmrFacet: ((sourceId: String, facet: AsmrFacet) -> Unit)? = null,
     openWork: ((String) -> Unit)? = null,
 ) {
     val bg = MaterialTheme.colorScheme.background
@@ -201,6 +206,33 @@ internal fun WorkDetailScreen(
                         ?: sourceList.firstOrNull { it.kindType == SourceKind.ASMRONE }
             }
         }
+    val facetSourceId =
+        remember(target, detail.work.sourceId, sourceList) {
+            val previewSourceId = (target as? WorkDetailTarget.AsmrPreview)?.sourceId
+            if (
+                previewSourceId != null &&
+                    sourceList.any {
+                        it.id == previewSourceId && it.kindType == SourceKind.ASMRONE
+                    }
+            ) {
+                previewSourceId
+            } else {
+                sourceList
+                    .firstOrNull {
+                        it.id == detail.work.sourceId && it.kindType == SourceKind.ASMRONE
+                    }
+                    ?.id ?: sourceList.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
+            }
+        }
+    val effectiveFilter: ((AsmrFacet) -> Unit)? =
+        remember(openAsmrFacet, facetSourceId, filter) {
+            when {
+                openAsmrFacet != null && facetSourceId != null -> { facet ->
+                    openAsmrFacet(facetSourceId, facet)
+                }
+                else -> filter
+            }
+        }
     val serverSheetSource =
         remember(serverSheetSourceId, asmrSourceForReview, sourceList) {
             val pinnedId = serverSheetSourceId
@@ -290,12 +322,24 @@ internal fun WorkDetailScreen(
             .collectAsStateWithLifecycle(initialValue = null)
     val downloadSummary by
         remember(detail.work.id, detail.work.offlineAttachments, detail.tracks) {
-                graph.media.downloads
-                    .map { allDownloads ->
+                val attachmentInfosFlow =
+                    if (detail.work.offlineAttachments) {
+                        flowOf<List<WorkInfo>?>(emptyList())
+                    } else {
+                        runCatching {
+                            WorkManager.getInstance(graph.context)
+                                .getWorkInfosForUniqueWorkFlow("attachments-${detail.work.id}")
+                                .map<List<WorkInfo>, List<WorkInfo>?> { it }
+                                .onStart { emit(null) }
+                        }
+                            .getOrElse { flowOf<List<WorkInfo>?>(null) }
+                    }
+                combine(graph.media.downloads, attachmentInfosFlow) { allDownloads, attachmentInfos
+                        ->
                         val tracked = detail.tracks.mapNotNull { allDownloads[it.id] }
                         val trackedCount = tracked.size
                         val completedCount = tracked.count { it.state == Download.STATE_COMPLETED }
-                        val failed = tracked.any { it.state == Download.STATE_FAILED }
+                        val audioFailed = tracked.any { it.state == Download.STATE_FAILED }
                         val activeAudio = tracked.any {
                             it.state == Download.STATE_DOWNLOADING ||
                                 it.state == Download.STATE_QUEUED
@@ -309,13 +353,23 @@ internal fun WorkDetailScreen(
                             detail.work.offlineAttachments &&
                                 allTrackedDone &&
                                 trackedCount < detail.tracks.size
-                        val finalizingAttachments =
-                            allTrackedDone && !detail.work.offlineAttachments
+                        val attachmentsPending = allTrackedDone && !detail.work.offlineAttachments
+                        val attachmentWorkActive =
+                            attachmentInfos == null ||
+                                attachmentInfos.any {
+                                    it.state == WorkInfo.State.ENQUEUED ||
+                                        it.state == WorkInfo.State.RUNNING ||
+                                        it.state == WorkInfo.State.BLOCKED
+                                }
+                        val finalizingAttachments = attachmentsPending && attachmentWorkActive
+                        val attachmentsFailed = attachmentsPending && !attachmentWorkActive
                         val active = activeAudio || finalizingAttachments
+                        val failed = audioFailed || attachmentsFailed
                         val paused =
                             !completeAll &&
                                 !partialOffline &&
                                 !active &&
+                                !failed &&
                                 tracked.any { it.state == Download.STATE_STOPPED }
                         val pct =
                             if (trackedCount == 0) 0f
@@ -335,6 +389,7 @@ internal fun WorkDetailScreen(
                             downloading = active,
                             paused = paused,
                             failed = failed,
+                            attachmentsFailed = attachmentsFailed,
                             progress = pct,
                             completedCount = completedCount,
                             trackedCount = trackedCount,
@@ -530,7 +585,7 @@ internal fun WorkDetailScreen(
                             player()
                         },
                         onCommitPreview = { playAfter -> commitPreview(playAfter = playAfter) },
-                        filter = filter,
+                        filter = effectiveFilter,
                     )
                 }
                 VerticalDivider(
@@ -608,7 +663,7 @@ internal fun WorkDetailScreen(
                                         }
                                     },
                                     seed = seedDetails,
-                                    filter = filter,
+                                    filter = effectiveFilter,
                                 )
                                 if (tab == WorkDetailTab.INFO && inLibrary) {
                                     detailAttachmentsSection(
@@ -706,7 +761,7 @@ internal fun WorkDetailScreen(
                                 player()
                             },
                             onCommitPreview = { playAfter -> commitPreview(playAfter = playAfter) },
-                            filter = filter,
+                            filter = effectiveFilter,
                         )
                     }
                     stickyHeader(key = "detail-tabs", contentType = "tabs") {
@@ -793,7 +848,7 @@ internal fun WorkDetailScreen(
                                     }
                                 },
                                 seed = seedDetails,
-                                filter = filter,
+                                filter = effectiveFilter,
                             )
                             if (tab == WorkDetailTab.INFO && inLibrary) {
                                 detailAttachmentsSection(
@@ -869,11 +924,20 @@ internal fun WorkDetailScreen(
                     .mapNotNull { allDownloads[it.id] }
                     .filter { it.state == Download.STATE_FAILED }
                     .map { it.request.id }
-            val trackedIds = detail.tracks.mapNotNull { allDownloads[it.id]?.request?.id }
-            val targets = failedIds.ifEmpty { trackedIds }
-            if (targets.isNotEmpty()) {
+            if (failedIds.isNotEmpty()) {
                 runMessageAction("已重新加入下载队列", "重试下载失败") {
-                    graph.offline.downloadTracks(detail.work.id, targets)
+                    graph.offline.downloadTracks(detail.work.id, failedIds)
+                }
+            } else if (!detail.work.offlineAttachments) {
+                runMessageAction("已重新加入附件与封面下载", "重试下载失败") {
+                    graph.offline.retryAttachments(detail.work.id)
+                }
+            } else {
+                val trackedIds = detail.tracks.mapNotNull { allDownloads[it.id]?.request?.id }
+                if (trackedIds.isNotEmpty()) {
+                    runMessageAction("已重新加入下载队列", "重试下载失败") {
+                        graph.offline.downloadTracks(detail.work.id, trackedIds)
+                    }
                 }
             }
         },

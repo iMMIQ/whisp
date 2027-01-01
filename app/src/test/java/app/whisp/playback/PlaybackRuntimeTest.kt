@@ -30,7 +30,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -450,4 +452,83 @@ class PlaybackRuntimeTest {
                 env.close()
             }
         }
+
+    @Test
+    fun disconnectedSleepTimerUsesElapsedRealtimeAndClearsMutuallyExclusivePendingFlags() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                // Simulate disconnected service (no activeTimer attached)
+                env.playback.detach(env.fakePlayer)
+                env.playback.setStopAfterTrack(true)
+                assertTrue(env.playback.state.value.timerStopAfterTrack)
+                assertEquals(0L, env.playback.state.value.timerEnd)
+
+                // Extending timer clears pendingStopAfterTrack and uses elapsedRealtime (not wall
+                // clock)
+                val beforeElapsed = android.os.SystemClock.elapsedRealtime()
+                env.playback.extendTimer(15)
+                val afterElapsed = android.os.SystemClock.elapsedRealtime()
+                val deadline = env.playback.state.value.timerEnd
+                assertFalse(env.playback.state.value.timerStopAfterTrack)
+                assertTrue(
+                    "Deadline $deadline must be based on elapsedRealtime (~$beforeElapsed), not wall clock",
+                    deadline in (beforeElapsed + 14 * 60_000L)..(afterElapsed + 16 * 60_000L),
+                )
+
+                // Canceling via setTimer(0) clears both timerEnd and stopAfterTrack
+                env.playback.setStopAfterTrack(true)
+                env.playback.setTimer(0)
+                assertEquals(0L, env.playback.state.value.timerEnd)
+                assertFalse(env.playback.state.value.timerStopAfterTrack)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun firstQueueWindowIndexRespectsShuffleOrder() {
+        val fake = FakePlayer()
+        fake.setMediaItems(
+            mutableListOf(
+                MediaItem.Builder().setMediaId("a").setUri("content://a").build(),
+                MediaItem.Builder().setMediaId("b").setUri("content://b").build(),
+                MediaItem.Builder().setMediaId("c").setUri("content://c").build(),
+            ),
+            0,
+            0L,
+        )
+        fake.setShuffleOrderIndices(intArrayOf(2, 0, 1))
+        fake.shuffleModeEnabled = false
+        assertEquals(0, firstQueueWindowIndex(fake))
+        fake.shuffleModeEnabled = true
+        assertEquals(2, firstQueueWindowIndex(fake))
+    }
+
+    @Test
+    fun appGraphPlaybackInitDoesNotReenterDoubleInstance() {
+        val ctx =
+            androidx.test.core.app.ApplicationProvider.getApplicationContext<
+                android.content.Context,
+            >()
+        val graph = app.whisp.AppGraph(ctx)
+        var observerInstance: PlaybackCoordinator? = null
+        val job =
+            graph.mainScope.launch {
+                graph.playbackInitialized.first { it }
+                observerInstance = graph.playback
+            }
+        try {
+            val primaryInstance = graph.playback
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertSame(
+                "Synchronous playbackInitialized observer must receive the same PlaybackCoordinator instance",
+                primaryInstance,
+                observerInstance,
+            )
+            assertSame(primaryInstance, graph.playbackOrNull())
+        } finally {
+            job.cancel()
+        }
+    }
 }

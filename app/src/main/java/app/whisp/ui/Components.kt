@@ -116,7 +116,7 @@ private class WhispPressScaleNode(
     private var interactionSource: InteractionSource,
     private var pressedScale: Float,
 ) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
-    private val scale = Animatable(1f)
+    private var scale = Animatable(1f)
     private var observeJob: Job? = null
     private var animateJob: Job? = null
 
@@ -129,13 +129,32 @@ private class WhispPressScaleNode(
         observeJob = null
         animateJob?.cancel()
         animateJob = null
+        scale = Animatable(1f)
+    }
+
+    override fun onReset() {
+        observeJob?.cancel()
+        observeJob = null
+        animateJob?.cancel()
+        animateJob = null
+        scale = Animatable(1f)
     }
 
     fun update(nextSource: InteractionSource, nextScale: Float) {
         pressedScale = nextScale
         if (interactionSource !== nextSource) {
             interactionSource = nextSource
-            if (isAttached) restartObservation()
+            animateJob?.cancel()
+            animateJob = null
+            if (isAttached) {
+                animateJob =
+                    coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        scale.snapTo(1f)
+                    }
+                restartObservation()
+            } else {
+                scale = Animatable(1f)
+            }
         }
     }
 
@@ -589,6 +608,7 @@ internal fun SyncedSlider(
 ) {
     val coerced = value.coerceIn(range.start, range.endInclusive)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnPreview by rememberUpdatedState(onPreview)
     val latestCoerced by rememberUpdatedState(coerced)
     key(range.start, range.endInclusive, steps) {
         val sliderState = rememberSliderState(value = coerced, trackRange = range, steps = steps)
@@ -598,13 +618,14 @@ internal fun SyncedSlider(
         var lastExternalValue by remember { mutableFloatStateOf(coerced) }
         var awaitingExternalEcho by remember { mutableStateOf(false) }
         LaunchedEffect(coerced, dragging) {
+            val externalChanged = coerced != lastExternalValue
+            lastExternalValue = coerced
             if (!dragging) {
-                val externalChanged = coerced != lastExternalValue
-                lastExternalValue = coerced
                 if (externalChanged || !awaitingExternalEcho) {
                     awaitingExternalEcho = false
                     sliderState.value = coerced
                     lastCommitted = coerced
+                    latestOnPreview?.invoke(coerced)
                 }
             }
         }
@@ -614,6 +635,7 @@ internal fun SyncedSlider(
                 awaitingExternalEcho = false
                 sliderState.value = latestCoerced
                 lastCommitted = latestCoerced
+                latestOnPreview?.invoke(latestCoerced)
             }
         }
         LaunchedEffect(pendingCommit, debounceCommitMs) {
@@ -861,8 +883,12 @@ internal fun WhispTextField(
             enabled = enabled,
             shape = RoundedCornerShape(radius),
             keyboardOptions =
-                if (keyboardType != KeyboardType.Text) KeyboardOptions(keyboardType = keyboardType)
-                else KeyboardOptions.Default,
+                KeyboardOptions(
+                    keyboardType =
+                        if (keyboardType != KeyboardType.Text) keyboardType
+                        else KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
             trailingIcon = trailingIcon,
         )
         return

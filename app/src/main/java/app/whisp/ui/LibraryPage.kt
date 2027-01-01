@@ -188,7 +188,9 @@ internal fun LibraryPage(
 
     var handledReselectTick by rememberSaveable { mutableIntStateOf(reselectTick) }
     LaunchedEffect(reselectTick) {
-        if (reselectTick > handledReselectTick) {
+        if (reselectTick < handledReselectTick) {
+            handledReselectTick = reselectTick
+        } else if (reselectTick > handledReselectTick) {
             handledReselectTick = reselectTick
             exitSelectionMode()
             series = null

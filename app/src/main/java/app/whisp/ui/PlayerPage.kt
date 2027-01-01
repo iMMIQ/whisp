@@ -248,10 +248,18 @@ internal fun PlayerPage(
                                     graph.library.workDetails(detail.work.id)
                                 }
                             if (updated != null) {
+                                val currentState = playback.state.value
+                                val resumePosition =
+                                    if (currentState.trackId == track.id) {
+                                        currentState.clipStartMs.coerceAtLeast(0L) +
+                                            playback.currentPosition().coerceAtLeast(0L)
+                                    } else {
+                                        fallbackPosition
+                                    }
                                 playback.playWork(
                                     updated,
                                     track.id,
-                                    startPosition = playback.currentPosition(),
+                                    startPosition = resumePosition,
                                 )
                             }
                         } else {
@@ -297,13 +305,20 @@ internal fun PlayerPage(
         BackHandler(fullscreen && showVideo) { fullscreen = false }
         BackHandler(sheets.subtitleTune) { sheets.subtitleTune = false }
 
+        val isExternalWork = detail.work.id.startsWith("external|")
+        var sawEmbeddedSubtitle by remember(track.id) { mutableStateOf(false) }
+        LaunchedEffect(track.id, state.trackId, embeddedSubtitle) {
+            if (state.trackId == track.id && embeddedSubtitle.isNotBlank()) {
+                sawEmbeddedSubtitle = true
+            }
+        }
+        val hasEmbeddedSubtitles =
+            track.subtitleId == null &&
+                activePrimarySubId == null &&
+                state.trackId == track.id &&
+                (state.hasEmbeddedTextTrack || embeddedSubtitle.isNotBlank() || sawEmbeddedSubtitle)
         val hasAnySubtitles =
-            cues.isNotEmpty() ||
-                loading ||
-                subtitleError != null ||
-                (track.subtitleId == null &&
-                    embeddedSubtitle.isNotBlank() &&
-                    state.trackId == track.id)
+            cues.isNotEmpty() || loading || subtitleError != null || hasEmbeddedSubtitles
 
         val portraitModes =
             remember(hasAnySubtitles, scripts.size) {
@@ -855,11 +870,15 @@ internal fun PlayerPage(
                 LiveSubtitleTuneOverlay(
                     settings = settings,
                     trackOffsetMs = trackOffsetMs,
-                    onTrackOffsetChange = { nextOffset ->
-                        scope.launch {
-                            graph.library.setTrackSubtitleOffset(track.id, nextOffset)
-                        }
-                    },
+                    onTrackOffsetChange =
+                        if (isExternalWork) null
+                        else {
+                            { nextOffset ->
+                                scope.launch {
+                                    graph.library.setTrackSubtitleOffset(track.id, nextOffset)
+                                }
+                            }
+                        },
                     onUpdateSettings = ::updateSettings,
                     hasCandidates = subtitleCandidates.isNotEmpty(),
                     onOpenPicker = { sheets.subtitlePicker = true },
@@ -942,8 +961,13 @@ private fun FullscreenVideoHost(
                 val matched = displayCues.getOrNull(current)
                 if (matched != null) matched.text to matched.secondaryText
                 else
-                    (if (track.subtitleId == null && activePrimarySubId == null) embeddedSubtitle
-                    else "") to null
+                    (if (
+                        state.trackId == track.id &&
+                            track.subtitleId == null &&
+                            activePrimarySubId == null
+                    ) {
+                        embeddedSubtitle
+                    } else "") to null
             }
         }
     val fullscreenPreviewCaption =

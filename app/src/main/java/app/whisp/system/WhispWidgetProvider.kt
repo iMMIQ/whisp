@@ -437,8 +437,7 @@ class WhispWidgetActionReceiver : BroadcastReceiver() {
                                 graph.playbackOrNull()?.state?.value?.timerEnd ?: 0L,
                             )
                         if (remaining > 0) {
-                            graph.playback.extendTimer(15)
-                            null
+                            graph.playback.extendTimerFromSystem(15)
                         } else {
                             graph.playback.startSleepTimerFromSystem(30)
                         }

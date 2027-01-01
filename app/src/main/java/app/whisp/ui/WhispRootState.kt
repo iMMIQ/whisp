@@ -6,7 +6,6 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,9 +31,11 @@ import kotlinx.coroutines.withContext
 internal class WhispNavigator(
     val tabStacks: List<NavBackStack<NavKey>>,
     private val activeTabState: MutableIntState,
-    val tabReselects: SnapshotStateList<Int>,
+    private val tabReselectStates: List<MutableIntState>,
     private val backFallback: OnBackPressedCallback,
 ) {
+    fun reselectTick(index: Int): Int = tabReselectStates[index].intValue
+
     var activeTabIndex: Int
         get() = activeTabState.intValue
         set(value) {
@@ -85,7 +86,7 @@ internal class WhispNavigator(
             if (stack.size > 1) {
                 while (stack.size > 1) stack.removeAt(stack.lastIndex)
             } else {
-                tabReselects[index] = tabReselects[index] + 1
+                tabReselectStates[index].intValue = tabReselectStates[index].intValue + 1
             }
         } else {
             activeTabIndex = index
@@ -103,7 +104,13 @@ internal fun rememberWhispNavigator(): WhispNavigator {
             rememberNavBackStack(WhispRoute.Settings),
         )
     val activeTabState = rememberSaveable { mutableIntStateOf(0) }
-    val tabReselects = remember { mutableStateListOf(0, 0, 0) }
+    val tabReselect0 = rememberSaveable { mutableIntStateOf(0) }
+    val tabReselect1 = rememberSaveable { mutableIntStateOf(0) }
+    val tabReselect2 = rememberSaveable { mutableIntStateOf(0) }
+    val tabReselects =
+        remember(tabReselect0, tabReselect1, tabReselect2) {
+            listOf(tabReselect0, tabReselect1, tabReselect2)
+        }
     val dispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
     val lifecycleOwner = LocalLifecycleOwner.current
     // Register before NavDisplay so its gesture handler takes precedence. Enable this

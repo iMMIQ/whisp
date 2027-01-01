@@ -622,6 +622,12 @@ interface LibraryDao {
     )
     suspend fun clearSecondarySubtitleRefs(attachmentIds: List<String>)
 
+    @Query("UPDATE tracks SET subtitleId = NULL WHERE subtitleId IN (:attachmentIds)")
+    suspend fun clearTrackSubtitleRefs(attachmentIds: List<String>)
+
+    @Query("UPDATE tracks SET scriptId = NULL WHERE scriptId IN (:attachmentIds)")
+    suspend fun clearTrackScriptRefs(attachmentIds: List<String>)
+
     @Query("DELETE FROM tracks WHERE workId = :workId") suspend fun deleteWorkTracks(workId: String)
 
     @Query("SELECT * FROM tracks WHERE id = :id") suspend fun track(id: String): TrackEntity?

@@ -42,6 +42,21 @@ internal class PlayerSheetState(
     var bookmark by bookmarkState
     var playlistRequest by playlistRequestState
     var subtitleAction by subtitleActionState
+
+    fun closeAll() {
+        queue = false
+        fragments = false
+        timer = false
+        preferences = false
+        subtitleTune = false
+        subtitlePicker = false
+        subtitleSearch = false
+        more = false
+        precise = false
+        bookmark = null
+        playlistRequest = null
+        subtitleAction = null
+    }
 }
 
 @Composable
@@ -112,6 +127,8 @@ internal fun PlayerSheetsHost(
     val queueEntryKeys by playback.queueEntryKeys.collectAsStateWithLifecycle()
     val effectiveSpeed = if (shownTrack != null) state.speed else settings.playbackSpeed
     val isExternalWork = detail.work.id.startsWith("external|")
+    val inPip = LocalPipMode.current
+    LaunchedEffect(inPip) { if (inPip) sheets.closeAll() }
 
     if (sheets.queue) {
         PlayerQueueSheet(
@@ -318,7 +335,8 @@ internal fun PlayerSheetsHost(
             onResetAuto = {
                 scope.launch { graph.library.setTrackSubtitleSelection(track.id, null) }
             },
-            onImportExternal = { importSubtitleLauncher.launch(arrayOf("*/*")) },
+            onImportExternal =
+                if (isExternalWork) null else ({ importSubtitleLauncher.launch(arrayOf("*/*")) }),
             onDismiss = { sheets.subtitlePicker = false },
         )
     }
@@ -402,12 +420,22 @@ internal fun PlayerSheetsHost(
             currentSpeed = effectiveSpeed,
             trackOffsetMs = trackOffsetMs,
             workVolumeDb = detail.work.volumeOffsetDb,
-            onWorkVolumeDbChange = { nextDb ->
-                scope.launch { graph.library.updateWorkVolumeOffset(detail.work.id, nextDb) }
-            },
-            onTrackOffsetChange = { nextOffset ->
-                scope.launch { graph.library.setTrackSubtitleOffset(track.id, nextOffset) }
-            },
+            onWorkVolumeDbChange =
+                if (isExternalWork) null
+                else {
+                    { nextDb ->
+                        scope.launch {
+                            graph.library.updateWorkVolumeOffset(detail.work.id, nextDb)
+                        }
+                    }
+                },
+            onTrackOffsetChange =
+                if (isExternalWork) null
+                else {
+                    { nextOffset ->
+                        scope.launch { graph.library.setTrackSubtitleOffset(track.id, nextOffset) }
+                    }
+                },
             onSpeedChange = playback::setPlaybackSpeed,
             onUpdateSettings = onUpdateSettings,
             onDismiss = { sheets.preferences = false },

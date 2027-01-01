@@ -131,7 +131,7 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                                     if (loop.active && loop.startMs >= 0L) {
                                         player.seekTo(loop.startMs)
                                     } else {
-                                        player.seekTo(0, 0)
+                                        player.seekTo(firstQueueWindowIndex(player), 0)
                                     }
                                 }
                                 if (
@@ -188,7 +188,18 @@ internal fun PlaybackService.buildPlaybackMediaSession(
                     player.playbackState == Player.STATE_ENDED &&
                         seekCommand == Player.COMMAND_SEEK_TO_DEFAULT_POSITION
                 ) {
-                    return super.handleSeek(0, 0, Player.COMMAND_SEEK_TO_MEDIA_ITEM)
+                    if (loop.active && loop.startMs >= 0L) {
+                        return super.handleSeek(
+                            player.currentMediaItemIndex,
+                            loop.startMs,
+                            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                        )
+                    }
+                    return super.handleSeek(
+                        firstQueueWindowIndex(player),
+                        0,
+                        Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+                    )
                 }
                 return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
             }
@@ -521,13 +532,21 @@ internal suspend fun refreshSessionArtworkVisibility(
             }
         }
     }
-    val hasRecent = withContext(Dispatchers.IO) { graph.library.dao.latestProgress() != null }
-    session?.notifyChildrenChanged(PlaybackService.RECENT_ROOT, if (hasRecent) 1 else 0, null)
-    session?.notifyChildrenChanged(
-        ResumeCatalog.ROOT,
-        if (hide) (if (hasRecent) 1 else 0) else 3,
-        null,
-    )
+    val counts =
+        withContext(Dispatchers.IO) {
+            ResumeCatalog(graph.library, graph.settings, graph.playback).browseCounts(hide)
+        }
+    session?.notifyChildrenChanged(PlaybackService.RECENT_ROOT, counts.recent, null)
+    session?.notifyChildrenChanged(ResumeCatalog.FAVORITES_ROOT, counts.favorites, null)
+    session?.notifyChildrenChanged(ResumeCatalog.OFFLINE_ROOT, counts.offline, null)
+    session?.notifyChildrenChanged(ResumeCatalog.ROOT, counts.root, null)
+}
+
+internal fun firstQueueWindowIndex(player: Player): Int {
+    val timeline = player.currentTimeline
+    if (timeline.isEmpty) return 0
+    val first = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
+    return if (first != C.INDEX_UNSET) first else 0
 }
 
 internal fun <T> CoroutineScope.ioResult(block: suspend () -> T): ListenableFuture<T> {

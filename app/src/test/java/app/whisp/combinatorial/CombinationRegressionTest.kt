@@ -675,4 +675,90 @@ class CombinationRegressionTest {
                 env.close()
             }
         }
+
+    @Test
+    fun subtitleLoaderReloadSameTrackPreservesLoadedCuesWithoutClearing() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val subFile = java.io.File(env.library.offlineDir, "att-sub-1")
+                subFile.parentFile?.mkdirs()
+                subFile.writeText("WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nHello subtitle\n")
+                val track =
+                    TrackEntity(
+                        id = "t-sub",
+                        workId = "w-sub",
+                        title = "Track 1",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 10_000L,
+                        uri = "file:///tmp/01.mp3",
+                        subtitleId = "att-sub-1",
+                    )
+                val att =
+                    AttachmentEntity(
+                        id = "att-sub-1",
+                        workId = "w-sub",
+                        title = "01.vtt",
+                        fileName = "01.vtt",
+                        relativePath = "01.vtt",
+                        kind = "subtitle",
+                        uri = "file:///tmp/01.vtt",
+                    )
+                seedWork(
+                    env,
+                    workId = "w-sub",
+                    sourceId = null,
+                    tracks = listOf(track),
+                    attachments = listOf(att),
+                )
+
+                env.playback.subtitles.load("t-sub", allowDeferred = false)
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (
+                    env.playback.subtitles.cues.value.isEmpty() &&
+                        System.currentTimeMillis() < deadline
+                ) {
+                    runCurrent()
+                    Thread.sleep(10)
+                }
+                assertEquals(1, env.playback.subtitles.cues.value.size)
+
+                // Re-calling load(sameId, force = false) must NOT clear already-loaded cues.
+                env.playback.subtitles.load("t-sub", force = false)
+                assertEquals(1, env.playback.subtitles.cues.value.size)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun deletingAttachmentClearsTrackSubtitleAndScriptReferences() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val track =
+                    TrackEntity(
+                        id = "t-ref",
+                        workId = "w-ref",
+                        title = "Track 1",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 10_000L,
+                        uri = "file:///tmp/01.mp3",
+                        subtitleId = "att-sub",
+                        scriptId = "att-script",
+                    )
+                seedWork(env, workId = "w-ref", sourceId = null, tracks = listOf(track))
+                env.library.dao.clearTrackSubtitleRefs(listOf("att-sub"))
+                env.library.dao.clearTrackScriptRefs(listOf("att-script"))
+                val reloaded = env.library.dao.track("t-ref")!!
+                assertNull(reloaded.subtitleId)
+                assertNull(reloaded.scriptId)
+            } finally {
+                env.close()
+            }
+        }
 }

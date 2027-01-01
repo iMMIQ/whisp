@@ -150,4 +150,67 @@ class SleepTimerControllerTest {
             assertNull(alarm.scheduledInexactTriggerMs)
             controller.release()
         }
+
+    @Test
+    fun androidSleepAlarmSchedulerRejectsStaleTokensAfterCancel() {
+        val ctx =
+            androidx.test.core.app.ApplicationProvider.getApplicationContext<
+                android.content.Context,
+            >()
+        val scheduler = AndroidSleepAlarmScheduler(ctx)
+        var wakes = 0
+        scheduler.register { wakes++ }
+        try {
+            scheduler.scheduleInexactWake(triggerAtElapsedMs = 50_000L, deadlineMs = 99_000L)
+            scheduler.cancel()
+            val action = "${ctx.packageName}.ACTION_SLEEP_TIMER"
+            ctx.sendBroadcast(
+                android.content
+                    .Intent(action)
+                    .setPackage(ctx.packageName)
+                    .putExtra("deadline_ms", 99_000L),
+            )
+            ctx.sendBroadcast(
+                android.content
+                    .Intent(action)
+                    .setPackage(ctx.packageName)
+                    .putExtra("deadline_ms", 0L),
+            )
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals("Stale/zero alarm broadcasts after cancel must be ignored", 0, wakes)
+        } finally {
+            scheduler.unregister()
+        }
+    }
+
+    @Test
+    fun redundantWakeDuringFadeDoesNotCorruptVolumeRestore() =
+        runTest(StandardTestDispatcher()) {
+            val clock = FakeClock(elapsedMs = 10_000L)
+            var currentVolume = 0.0f
+            var expired = false
+            val controller =
+                SleepTimerController(
+                    context = null,
+                    scope = backgroundScope,
+                    onExpired = { expired = true },
+                    onChanged = {},
+                    getVolume = { currentVolume },
+                    getBaseVolume = { 1.0f },
+                    setVolume = { currentVolume = it },
+                    clock = clock,
+                    alarmScheduler = null,
+                )
+            controller.setMinutes(1)
+            currentVolume = 1.0f
+            clock.advanceBy(50_000L)
+            controller.onWakeForDeadline()
+            assertTrue(controller.fading)
+            currentVolume = 0.001f
+            clock.advanceBy(9_900L)
+            // Stray wake near end of active fade must be ignored while fading is already active.
+            controller.onWakeForDeadline()
+            assertFalse("Stray wake during active fade must not immediately expire", expired)
+            controller.release()
+        }
 }

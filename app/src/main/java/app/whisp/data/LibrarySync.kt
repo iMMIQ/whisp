@@ -2,8 +2,10 @@
 package app.whisp.data
 
 import android.content.Context
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
 import androidx.room.withTransaction
 import androidx.work.ExistingWorkPolicy
@@ -33,6 +35,7 @@ class LibrarySync(
     private val images: WhispImages,
     private val messages: MutableSharedFlow<String>,
     private val detachTracks: (Set<String>) -> Unit,
+    private val onSourceRemoved: (String) -> Unit = {},
 ) {
     private val merger = LibraryWorkMerger(library, media, offline)
     private val dlsiteSync = DlsiteLibrarySync(library, sources, images, merger, detachTracks)
@@ -238,6 +241,8 @@ class LibrarySync(
                             attachmentsToDelete.chunked(500).forEach { chunk ->
                                 library.dao.clearPrimarySubtitleRefs(chunk)
                                 library.dao.clearSecondarySubtitleRefs(chunk)
+                                library.dao.clearTrackSubtitleRefs(chunk)
+                                library.dao.clearTrackScriptRefs(chunk)
                                 library.dao.deleteAttachments(chunk)
                             }
                             if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
@@ -469,6 +474,8 @@ class LibrarySync(
             attachmentsToDelete.chunked(500).forEach { batch ->
                 library.dao.clearPrimarySubtitleRefs(batch)
                 library.dao.clearSecondarySubtitleRefs(batch)
+                library.dao.clearTrackSubtitleRefs(batch)
+                library.dao.clearTrackScriptRefs(batch)
                 library.dao.deleteAttachments(batch)
             }
             if (worksToUpsert.isNotEmpty()) library.dao.putWorks(worksToUpsert)
@@ -486,6 +493,7 @@ class LibrarySync(
             }
             sourceLocks.withLock(id) {
                 WorkManager.getInstance(context).cancelUniqueWork("scan-$id")
+                val existingSource = library.dao.source(id)
                 val affectedWorks = library.dao.sourceWorks(id)
                 val affectedIds = affectedWorks.mapTo(LinkedHashSet()) { it.id }
                 val tracksByWork =
@@ -555,6 +563,23 @@ class LibrarySync(
                 }
                 library.evictDlsitePurchases(id)
                 library.clearResumeWorkCache()
+                if (
+                    existingSource?.kindType == SourceKind.LOCAL && existingSource.root.isNotBlank()
+                ) {
+                    val stillUsed =
+                        library.dao.sources().any {
+                            it.kindType == SourceKind.LOCAL && it.root == existingSource.root
+                        }
+                    if (!stillUsed) {
+                        try {
+                            context.contentResolver.releasePersistableUriPermission(
+                                existingSource.root.toUri(),
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        } catch (_: Exception) {}
+                    }
+                }
+                onSourceRemoved(id)
                 library.storageChanged()
             }
         }

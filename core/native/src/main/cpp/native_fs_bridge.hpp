@@ -300,6 +300,10 @@ template <typename Ops> inline jlongArray bridge_open(JNIEnv *env, jlong pointer
     auto *conn = from_pointer<Ops>(env, pointer);
     if (!conn || env->ExceptionCheck())
         return nullptr;
+    if (conn->transport_broken && Ops::kSkipIoOnBroken) {
+        Ops::fail(env, -EIO, nullptr);
+        return nullptr;
+    }
     OwnedBytes relative = copy_bytes<Ops>(env, path);
     if (!relative)
         return nullptr;
@@ -313,9 +317,12 @@ template <typename Ops> inline jlongArray bridge_open(JNIEnv *env, jlong pointer
     bool is_regular = false;
     status = Ops::stat_file(conn->ctx, file, &is_regular, &file_size);
     if (status < 0 || !is_regular || file_size > static_cast<uint64_t>(INT64_MAX)) {
+        if (status < 0 && Ops::kSkipIoOnBroken)
+            conn->transport_broken = true;
         const int err_code = status < 0 ? status : (!is_regular ? -EISDIR : -EOVERFLOW);
         Ops::fail(env, err_code, status < 0 ? conn->ctx : nullptr);
-        Ops::close_file(conn->ctx, file);
+        if (!conn->transport_broken || !Ops::kSkipIoOnBroken)
+            Ops::close_file(conn->ctx, file);
         return nullptr;
     }
     jlongArray result = env->NewLongArray(2);
@@ -358,6 +365,10 @@ inline jint bridge_read(JNIEnv *env, jlong pointer, jlong handle, jlong position
     auto *conn = from_pointer<Ops>(env, pointer);
     if (!conn || env->ExceptionCheck())
         return -1;
+    if (conn->transport_broken && Ops::kSkipIoOnBroken) {
+        Ops::fail(env, -EIO, nullptr);
+        return -1;
+    }
     auto *file = reinterpret_cast<typename Ops::Fh *>(static_cast<intptr_t>(handle));
     if (!conn->has_file(file)) {
         Ops::fail(env, -EBADF, nullptr);
@@ -392,6 +403,10 @@ inline jint bridge_read_direct(JNIEnv *env, jlong pointer, jlong handle, jlong p
     auto *conn = from_pointer<Ops>(env, pointer);
     if (!conn || env->ExceptionCheck())
         return -1;
+    if (conn->transport_broken && Ops::kSkipIoOnBroken) {
+        Ops::fail(env, -EIO, nullptr);
+        return -1;
+    }
     auto *file = reinterpret_cast<typename Ops::Fh *>(static_cast<intptr_t>(handle));
     if (!conn->has_file(file)) {
         Ops::fail(env, -EBADF, nullptr);

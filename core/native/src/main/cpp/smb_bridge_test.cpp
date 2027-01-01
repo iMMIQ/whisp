@@ -430,11 +430,52 @@ int main() {
     g_jni.reset();
     const int closes_before = g_smb.close_file_calls;
     const int disconnects_before = g_smb.disconnect_calls;
+    // Once transport_broken is set, subsequent read/readDirect/open/entries must fail immediately
+    // without touching libsmb2 or reallocating read_buffer.
+    assert(Java_app_whisp_data_SmbNative_read(&env, nullptr, broken_ptr, broken_fh, 0, broken_buf,
+                                              0, 64) == -1);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    assert(Java_app_whisp_data_SmbNative_readDirect(&env, nullptr, broken_ptr, broken_fh, 0,
+                                                    broken_buf, 0, 32) == -1);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    assert(Java_app_whisp_data_SmbNative_open(&env, nullptr, broken_ptr, make_bytes("02.flac")) ==
+           nullptr);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    assert(Java_app_whisp_data_SmbNative_entries(&env, nullptr, broken_ptr, make_bytes("")) ==
+           nullptr);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+
     Java_app_whisp_data_SmbNative_closeFile(&env, nullptr, broken_ptr, broken_fh);
     Java_app_whisp_data_SmbNative_close(&env, nullptr, broken_ptr);
     assert(g_smb.close_file_calls == closes_before);
     assert(g_smb.disconnect_calls == disconnects_before);
     assert(g_smb.tracked_fhs.empty());
+
+    // After a failed smb2_fstat in open, transport_broken must prevent smb2_close and
+    // smb2_disconnect_share from re-entering libsmb2 over a dangling stack stat pointer.
+    g_jni.reset();
+    g_smb.pread_fail = false;
+    g_smb.fstat_status = -1;
+    g_smb.error_msg = "smb2_service failed";
+    const jlong fstat_ptr = Java_app_whisp_data_SmbNative_connect(
+        &env, nullptr, make_bytes("nas.example"), make_bytes("media"), make_bytes("u"),
+        make_bytes("WORKGROUP"), make_bytes("pass"), JNI_FALSE);
+    assert(fstat_ptr != 0);
+    const int closes_before_fstat = g_smb.close_file_calls;
+    const int disconnects_before_fstat = g_smb.disconnect_calls;
+    assert(Java_app_whisp_data_SmbNative_open(&env, nullptr, fstat_ptr, make_bytes("01.flac")) ==
+           nullptr);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    assert(g_smb.close_file_calls == closes_before_fstat);
+    Java_app_whisp_data_SmbNative_close(&env, nullptr, fstat_ptr);
+    assert(g_smb.disconnect_calls == disconnects_before_fstat);
+    assert(g_smb.tracked_fhs.empty());
+    g_smb.fstat_status = 0;
 
     JNI_OnUnload(&vm, nullptr);
     assert(g_jni.calls_while_exception_pending == 0);

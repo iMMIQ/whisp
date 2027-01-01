@@ -204,13 +204,17 @@ internal fun FullScreenVideo(
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     val isLargeScreen = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val inPip = LocalPipMode.current
     var manualPortraitOverride by rememberSaveable(trackId) { mutableStateOf<Boolean?>(null) }
     val wantLandscape = manualPortraitOverride?.let { !it } ?: (state.videoAspectRatio >= 1f)
-    LaunchedEffect(activity, wantLandscape, isLargeScreen) {
+    LaunchedEffect(activity, wantLandscape, isLargeScreen, inPip) {
+        if (inPip) return@LaunchedEffect
         if (!isLargeScreen) {
             activity?.requestedOrientation =
                 if (wantLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            activity?.requestedOrientation = originalOrientation
         }
     }
     val latestOnBrightnessChange by rememberUpdatedState(onBrightnessChange)
@@ -526,11 +530,13 @@ internal fun FullScreenVideo(
                                         val nextVol = floatVol.roundToInt()
                                         if (nextVol != lastAppliedVol) {
                                             lastAppliedVol = nextVol
-                                            audioManager?.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                nextVol,
-                                                0,
-                                            )
+                                            try {
+                                                audioManager?.setStreamVolume(
+                                                    AudioManager.STREAM_MUSIC,
+                                                    nextVol,
+                                                    0,
+                                                )
+                                            } catch (_: SecurityException) {}
                                         }
                                         val pct = if (maxVol > 0) (nextVol * 100 / maxVol) else 0
                                         hudState.value = FullscreenHudData("音量 $pct%")

@@ -52,6 +52,80 @@ internal class ResumeCatalog(
         val position: QueuePosition,
     )
 
+    data class BrowseCounts(
+        val root: Int,
+        val recent: Int,
+        val favorites: Int,
+        val offline: Int,
+    )
+
+    suspend fun browseCounts(hide: Boolean): BrowseCounts {
+        if (hide) {
+            val n = if (snapshot() != null) 1 else 0
+            return BrowseCounts(root = n, recent = n, favorites = 0, offline = 0)
+        }
+        val editionPref = settings.settingsUpdates.first().editionPreference
+        library.flushPlaybackProgress()
+        val recent = library.dao.recentProgress(BROWSE_LIMIT)
+        val recentCount =
+            if (recent.isEmpty()) 0
+            else {
+                val worksById =
+                    chunkedQuery(recent.map { it.workId }.distinct()) {
+                            library.dao.worksByIds(it)
+                        }
+                        .associateBy { it.id }
+                countAvailableBrowseItems(
+                    recent.mapNotNull { worksById[it.workId] },
+                    recent.associateBy { it.workId },
+                    editionPref,
+                )
+            }
+        val progressByWork = library.dao.allProgress().associateBy { it.workId }
+        val favoritesCount =
+            countAvailableBrowseItems(
+                library.dao.favoriteWorks(BROWSE_LIMIT),
+                progressByWork,
+                editionPref,
+            )
+        val offlineCount =
+            countAvailableBrowseItems(
+                library.dao.offlineWorks(BROWSE_LIMIT),
+                progressByWork,
+                editionPref,
+            )
+        return BrowseCounts(
+            root = 3,
+            recent = recentCount,
+            favorites = favoritesCount,
+            offline = offlineCount,
+        )
+    }
+
+    private suspend fun countAvailableBrowseItems(
+        works: List<WorkEntity>,
+        progressByWork: Map<String, ProgressEntity>,
+        editionPref: String,
+    ): Int {
+        if (works.isEmpty()) return 0
+        val tracksByWork =
+            chunkedQuery(works.map { it.id }) { library.dao.tracksForWorks(it) }
+                .groupBy {
+                    it.workId
+                }
+        return works.count { work ->
+            val rawTracks = tracksByWork[work.id].orEmpty()
+            if (rawTracks.isEmpty()) return@count false
+            val progress = progressByWork[work.id]
+            library
+                .availableTracks(
+                    work,
+                    TrackSections.queue(rawTracks, progress?.trackId, editionPref),
+                )
+                .isNotEmpty()
+        }
+    }
+
     suspend fun snapshot(): Snapshot? {
         library.flushPlaybackProgress()
         val progress = library.dao.latestProgress() ?: return null

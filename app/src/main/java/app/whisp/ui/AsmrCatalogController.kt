@@ -43,6 +43,17 @@ class AsmrCatalogController(
         }
     }
 
+    fun reset() {
+        refreshJob?.cancel()
+        refreshJob = null
+        appendJob?.cancel()
+        appendJob = null
+        query.value = null
+        state.value = AsmrCatalogState()
+        knownFacets.clear()
+        facets.value = emptyList()
+    }
+
     fun submit(next: AsmrQuery) {
         val previous = query.value
         query.value = next

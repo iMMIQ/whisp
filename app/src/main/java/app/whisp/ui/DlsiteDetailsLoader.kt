@@ -72,9 +72,14 @@ class DlsiteDetailsLoader(
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val stored = library.readDlsiteDetails(workId)
+                    val current = cache[workId]?.details ?: seed
                     val mergedSeed =
-                        (cache[workId]?.details ?: seed).let { current ->
-                            stored?.preserving(current) ?: current
+                        when {
+                            stored == null -> current
+                            current == null -> stored
+                            current.completeProduct && !stored.completeProduct ->
+                                current.preserving(stored)
+                            else -> stored.preserving(current)
                         }
                     if (!force && isFresh(mergedSeed, part)) {
                         if (mergedSeed != null && cache.containsKey(workId)) {

@@ -31,8 +31,8 @@ data class SmbAddress(
             val uri =
                 try {
                     URI(value.trim())
-                } catch (_: Exception) {
-                    error("请输入有效的 SMB 地址")
+                } catch (e: Exception) {
+                    throw IllegalArgumentException("请输入有效的 SMB 地址", e)
                 }
             require(uri.scheme.equals("smb", true) && !uri.host.isNullOrBlank()) {
                 "请输入 smb://服务器/共享名/目录"

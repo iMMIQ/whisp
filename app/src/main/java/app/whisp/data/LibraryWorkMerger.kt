@@ -98,10 +98,12 @@ internal class LibraryWorkMerger(
         val keepAttachments = (attachments.map { it.id } + pinnedAttachments).toSet()
         val mergedTracks = tracks.map { track ->
             val keptOldSub = oldTracks[track.id]?.subtitleId?.takeIf { it in keepAttachments }
+            val keptOldScript = oldTracks[track.id]?.scriptId?.takeIf { it in keepAttachments }
             track.copy(
                 durationMs =
                     track.durationMs.takeIf { it > 0 } ?: oldTracks[track.id]?.durationMs ?: 0,
-                subtitleId = track.subtitleId ?: keptOldSub,
+                subtitleId = track.subtitleId?.takeIf { it in keepAttachments } ?: keptOldSub,
+                scriptId = track.scriptId?.takeIf { it in keepAttachments } ?: keptOldScript,
             )
         }
         val staleAttachments = oldAttachments.map { it.id }.filter { it !in keepAttachments }
@@ -130,7 +132,8 @@ internal class LibraryWorkMerger(
         val old = library.dao.details(freshWork.id)
         val offlineFiles = library.offlineDir.list()?.toHashSet().orEmpty()
         val customArtworkFiles = library.customArtworkDir.list()?.toHashSet().orEmpty()
-        val completedDownloads = media.snapshotCompletedDownloads()
+        val completedDownloads =
+            media.snapshotCompletedDownloads() - offline.pendingRemovedSnapshot()
         val plan =
             planWorkMerge(
                 old = old,
@@ -157,6 +160,8 @@ internal class LibraryWorkMerger(
         plan.staleAttachments.chunked(500).forEach { chunk ->
             library.dao.clearPrimarySubtitleRefs(chunk)
             library.dao.clearSecondarySubtitleRefs(chunk)
+            library.dao.clearTrackSubtitleRefs(chunk)
+            library.dao.clearTrackScriptRefs(chunk)
             library.dao.deleteAttachments(chunk)
         }
         val oldAttachmentsById = old?.attachments.orEmpty().associateBy { it.id }

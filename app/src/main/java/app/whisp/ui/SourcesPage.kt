@@ -66,7 +66,9 @@ internal fun SourcesPage(
 
     var handledReselectTick by rememberSaveable { mutableIntStateOf(reselectTick) }
     LaunchedEffect(reselectTick) {
-        if (reselectTick > handledReselectTick) {
+        if (reselectTick < handledReselectTick) {
+            handledReselectTick = reselectTick
+        } else if (reselectTick > handledReselectTick) {
             handledReselectTick = reselectTick
             listState.animateScrollToItem(0)
         }
@@ -74,6 +76,13 @@ internal fun SourcesPage(
 
     fun runAction(block: suspend () -> Unit) {
         scope.launchGuarded(
+            onError = { graph.messages.tryEmit(it.message ?: "操作失败") },
+            block = block,
+        )
+    }
+
+    fun runAppAction(block: suspend () -> Unit) {
+        graph.scope.launchGuarded(
             onError = { graph.messages.tryEmit(it.message ?: "操作失败") },
             block = block,
         )
@@ -88,18 +97,37 @@ internal fun SourcesPage(
     val folder =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
-                runAction {
+                runAppAction {
+                    val uriStr = uri.toString()
+                    val hadSource =
+                        graph.library.sourceList.value.any {
+                            it.kindType == SourceKind.LOCAL && it.root == uriStr
+                        }
                     graph.context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
-                    val docId = DocumentsContract.getTreeDocumentId(uri)
-                    val sourceId =
-                        graph.library.addLocal(
-                            uri.toString(),
-                            docId.substringAfterLast('/').substringAfter(':').ifBlank { "本地作品" },
-                        )
-                    graph.sync.scheduleScan(sourceId, force = true)
+                    try {
+                        val docId = DocumentsContract.getTreeDocumentId(uri)
+                        val sourceId =
+                            graph.library.addLocal(
+                                uriStr,
+                                docId.substringAfterLast('/').substringAfter(':').ifBlank {
+                                    "本地作品"
+                                },
+                            )
+                        graph.sync.scheduleScan(sourceId, force = true)
+                    } catch (e: Throwable) {
+                        if (!hadSource) {
+                            try {
+                                graph.context.contentResolver.releasePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            } catch (_: Exception) {}
+                        }
+                        throw e
+                    }
                 }
             }
         }
@@ -357,7 +385,7 @@ internal fun SourcesPage(
                     onRemove = { confirmingRemoveOffline = work },
                     onRetry = { retryIds ->
                         if (retryIds.isNotEmpty()) {
-                            runAction { graph.offline.downloadTracks(work.id, retryIds) }
+                            runAppAction { graph.offline.downloadTracks(work.id, retryIds) }
                         }
                     },
                 )
@@ -412,7 +440,7 @@ internal fun SourcesPage(
             confirmLabel = if (isDlsite) "退出账号" else "移除",
             onConfirm = {
                 confirmingRemoveSource = null
-                runAction { graph.sync.removeSource(source.id) }
+                runAppAction { graph.sync.removeSource(source.id) }
             },
             onDismiss = { confirmingRemoveSource = null },
         )
@@ -425,7 +453,7 @@ internal fun SourcesPage(
             confirmLabel = "移除",
             onConfirm = {
                 confirmingRemoveOffline = null
-                runAction { graph.offline.removeOffline(work.id) }
+                runAppAction { graph.offline.removeOffline(work.id) }
             },
             onDismiss = { confirmingRemoveOffline = null },
         )
@@ -443,7 +471,7 @@ internal fun SourcesPage(
             AsmrServerSheet(
                 graph = graph,
                 existing = editing,
-                onChanged = { if (editing != null) graph.asmrCatalog.refresh(clearItems = false) },
+                onChanged = { id -> graph.refreshAsmrCatalogs(id, clearItems = true) },
                 onSaved = { id ->
                     asmrSheetOpen = false
                     editingAsmrSourceId = null

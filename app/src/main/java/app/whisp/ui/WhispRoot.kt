@@ -54,7 +54,6 @@ private class RootEntryHostState {
     var currentWork by mutableStateOf<WorkDetails?>(null)
     var currentTrack by mutableStateOf<TrackEntity?>(null)
     var isPlaying by mutableStateOf(false)
-    var asmrSourceId by mutableStateOf<String?>(null)
 }
 
 private const val RouteTransitionMetadataKey = "whisp.routeTransition"
@@ -133,13 +132,10 @@ private fun WhispDetailFrame(
     target: WorkDetailTarget,
     openWork: ((String) -> Unit)? = null,
 ) {
-    val asmrSourceId = host.asmrSourceId
-    val openFacetFilter: ((AsmrFacet) -> Unit)? =
-        remember(asmrSourceId, navigator) {
-            asmrSourceId?.let { sourceId ->
-                { facet: AsmrFacet ->
-                    navigator.push(WhispRoute.AsmrOne(sourceId, facet.kind, facet.name))
-                }
+    val openAsmrFacet: (String, AsmrFacet) -> Unit =
+        remember(navigator) {
+            { sourceId: String, facet: AsmrFacet ->
+                navigator.push(WhispRoute.AsmrOne(sourceId, facet.kind, facet.name))
             }
         }
     WhispRouteFrame(destination, host) {
@@ -148,7 +144,7 @@ private fun WhispDetailFrame(
             target = target,
             back = { navigator.pop(destination) },
             player = { navigator.push(WhispRoute.Player, destination) },
-            filter = openFacetFilter,
+            openAsmrFacet = openAsmrFacet,
             openWork = openWork,
         )
     }
@@ -381,8 +377,6 @@ fun WhispRoot(
                             entryHost.currentWork = current
                             entryHost.currentTrack = currentTrack
                             entryHost.isPlaying = isPlaying
-                            entryHost.asmrSourceId =
-                                sources.firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
                             val navEntryProvider =
                                 remember(graph, navigator, scope, entryHost) {
                                     entryProvider<NavKey> {
@@ -393,7 +387,7 @@ fun WhispRoot(
                                                     activeMiniWorkId =
                                                         entryHost.currentWork?.work?.id,
                                                     isPlaying = entryHost.isPlaying,
-                                                    reselectTick = navigator.tabReselects[0],
+                                                    reselectTick = navigator.reselectTick(0),
                                                     open = {
                                                         navigator.push(
                                                             WhispRoute.Detail(it),
@@ -461,7 +455,7 @@ fun WhispRoot(
                                             WhispRouteFrame(destination, entryHost) {
                                                 SourcesPage(
                                                     graph = graph,
-                                                    reselectTick = navigator.tabReselects[1],
+                                                    reselectTick = navigator.reselectTick(1),
                                                     online = {
                                                         navigator.push(
                                                             WhispRoute.AsmrOne(it),
@@ -499,7 +493,7 @@ fun WhispRoot(
                                                             destination,
                                                         )
                                                     },
-                                                    reselectTick = navigator.tabReselects[2],
+                                                    reselectTick = navigator.reselectTick(2),
                                                 )
                                             }
                                         }

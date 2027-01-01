@@ -45,6 +45,8 @@ class SmbAddressTest {
                 "smb://nas/data/%00",
                 "smb://nas/data?password=x",
                 "smb://nas:0/data",
+                "smb://nas/my share",
+                "smb://nas/bad%2",
             )
         invalid.forEach { value ->
             assertThrows(value, IllegalArgumentException::class.java) { SmbAddress.parse(value) }

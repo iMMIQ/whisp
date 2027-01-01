@@ -47,6 +47,9 @@ class OfflineStore(
     private val detachTracks: (Set<String>) -> Unit = {},
 ) {
     companion object {
+        internal const val REMOTE_ATTACHMENTS_TAG = "whisp-attachments-remote"
+        private const val WORK_ID_TAG_PREFIX = "work:"
+
         internal fun attachmentWorkConstraints(
             isRemoteOrigin: Boolean,
             wifiOnlyDownloads: Boolean,
@@ -126,6 +129,66 @@ class OfflineStore(
 
     suspend fun downloadWork(id: String) = downloadTracks(id, null)
 
+    private fun enqueueAttachmentsWork(
+        id: String,
+        isRemoteOrigin: Boolean,
+        replace: Boolean = true,
+    ) {
+        val constraints =
+            attachmentWorkConstraints(
+                isRemoteOrigin = isRemoteOrigin,
+                wifiOnlyDownloads = media.isWifiOnlyDownloads,
+            )
+        val requestBuilder =
+            OneTimeWorkRequestBuilder<AttachmentsWorker>()
+                .setInputData(workDataOf("workId" to id))
+                .setConstraints(constraints)
+                .addTag("$WORK_ID_TAG_PREFIX$id")
+        if (isRemoteOrigin) requestBuilder.addTag(REMOTE_ATTACHMENTS_TAG)
+        try {
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork(
+                    "attachments-$id",
+                    if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                    requestBuilder.build(),
+                )
+        } catch (_: IllegalStateException) {}
+    }
+
+    suspend fun retryAttachments(id: String) =
+        withContext(ioDispatcher) {
+            withWork(id) { detail ->
+                enqueueAttachmentsWork(
+                    id = id,
+                    isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
+                    replace = true,
+                )
+            }
+        }
+
+    suspend fun refreshRemoteAttachmentConstraints() =
+        withContext(ioDispatcher) {
+            val infos =
+                try {
+                    WorkManager.getInstance(context).getWorkInfosByTag(REMOTE_ATTACHMENTS_TAG).get()
+                } catch (_: Exception) {
+                    return@withContext
+                }
+            for (info in infos) {
+                if (
+                    info.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                        info.state == androidx.work.WorkInfo.State.BLOCKED
+                ) {
+                    val workId =
+                        info.tags
+                            .firstOrNull { it.startsWith(WORK_ID_TAG_PREFIX) }
+                            ?.removePrefix(WORK_ID_TAG_PREFIX)
+                            ?.takeIf(String::isNotBlank) ?: continue
+                    enqueueAttachmentsWork(workId, isRemoteOrigin = true, replace = true)
+                }
+            }
+        }
+
     /**
      * Downloads either all tracks ([trackIds] == null) or a chosen subset (e.g. MP3 edition only or
      * a single track) along with the work's cover and subtitle/script attachments.
@@ -156,24 +219,15 @@ class OfflineStore(
                 }
             }
             resumeDownloads()
-            val constraints =
-                attachmentWorkConstraints(
-                    isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
-                    wifiOnlyDownloads = media.isWifiOnlyDownloads,
-                )
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork(
-                    "attachments-$id",
-                    ExistingWorkPolicy.KEEP,
-                    OneTimeWorkRequestBuilder<AttachmentsWorker>()
-                        .setInputData(workDataOf("workId" to id))
-                        .setConstraints(constraints)
-                        .build(),
-                )
+            enqueueAttachmentsWork(
+                id = id,
+                isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
+                replace = true,
+            )
         }
 
     suspend fun removeTrackOffline(workId: String, trackId: String) =
-        withContext(ioDispatcher) {
+        withContext(ioDispatcher + NonCancellable) {
             withWork(workId) { detail ->
                 removeTrackDownload(trackId)
                 File(library.offlineDir, trackId).delete()
@@ -490,7 +544,7 @@ class OfflineStore(
         }
 
     suspend fun removeOffline(id: String) =
-        withContext(ioDispatcher) {
+        withContext(ioDispatcher + NonCancellable) {
             try {
                 WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
             } catch (_: IllegalStateException) {}

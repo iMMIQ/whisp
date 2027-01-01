@@ -182,7 +182,13 @@ internal fun DetailDownloadManageSheet(
                     offline -> "已离线保存"
                     partialOffline ->
                         "已离线保存部分曲目 · ${summary.completedCount}/${summary.totalCount} 曲"
-                    downloadFailed -> "下载失败 · ${(downloadProgress * 100).toInt()}%"
+                    downloadFailed ->
+                        if (
+                            summary.attachmentsFailed &&
+                                summary.completedCount == summary.trackedCount
+                        )
+                            "附件下载失败"
+                        else "下载失败 · ${(downloadProgress * 100).toInt()}%"
                     downloadPaused -> "下载已暂停 · ${(downloadProgress * 100).toInt()}%"
                     else -> "离线下载中 · ${(downloadProgress * 100).toInt()}%"
                 },
@@ -205,7 +211,13 @@ internal fun DetailDownloadManageSheet(
             if (downloadFailed) {
                 WhispSheetRow(
                     icon = WhispIcons.Outlined.Refresh,
-                    title = "重试失败曲目",
+                    title =
+                        if (
+                            summary.attachmentsFailed &&
+                                summary.completedCount == summary.trackedCount
+                        )
+                            "重试下载附件与封面"
+                        else "重试失败曲目",
                     onClick = {
                         onRetryFailed()
                         dismiss()

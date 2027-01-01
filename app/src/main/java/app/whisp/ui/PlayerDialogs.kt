@@ -295,6 +295,12 @@ internal fun PlayerQueueSheet(
         var dragAccumulatedY by remember { mutableFloatStateOf(0f) }
         val latestKeys by rememberUpdatedState(resolvedKeys)
         val latestTracks by rememberUpdatedState(queueTracks)
+        LaunchedEffect(showReorder) {
+            if (!showReorder) {
+                draggingKey = null
+                dragAccumulatedY = 0f
+            }
+        }
         if (showReorder) {
             Text(
                 "按住右侧手柄上下拖动排序，或点击移除",
@@ -310,7 +316,15 @@ internal fun PlayerQueueSheet(
             items(queueTracks.size, key = { resolvedKeys[it] }) { index ->
                 val item = queueTracks[index]
                 val itemKey = resolvedKeys[index]
-                val isDragging = draggingKey == itemKey
+                val isDragging = showReorder && draggingKey == itemKey
+                DisposableEffect(itemKey) {
+                    onDispose {
+                        if (draggingKey == itemKey) {
+                            draggingKey = null
+                            dragAccumulatedY = 0f
+                        }
+                    }
+                }
                 val isActive =
                     if (resolvedActiveIndex in queueTracks.indices) index == resolvedActiveIndex
                     else item.id == activeTrackId
@@ -372,45 +386,93 @@ internal fun PlayerQueueSheet(
                                     if (isDragging) ext.accent.copy(alpha = 0.16f)
                                     else Color.Transparent,
                                 )
-                                .pointerInput(itemKey, rowHeightPx) {
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            draggingKey = itemKey
-                                            dragAccumulatedY = 0f
-                                            haptics.tick()
-                                        },
-                                        onDragEnd = {
-                                            draggingKey = null
-                                            dragAccumulatedY = 0f
-                                        },
-                                        onDragCancel = {
-                                            draggingKey = null
-                                            dragAccumulatedY = 0f
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            dragAccumulatedY += dragAmount.y
-                                            val curIdx = latestKeys.indexOf(itemKey)
-                                            if (curIdx >= 0) {
-                                                if (
-                                                    dragAccumulatedY >= rowHeightPx &&
-                                                        curIdx < latestTracks.lastIndex
-                                                ) {
-                                                    if (onMoveIndex != null) onMoveIndex(curIdx, 1)
-                                                    else onMoveTrack?.invoke(item.id, 1)
-                                                    dragAccumulatedY -= rowHeightPx
-                                                    haptics.tick()
-                                                } else if (
-                                                    dragAccumulatedY <= -rowHeightPx && curIdx > 0
-                                                ) {
-                                                    if (onMoveIndex != null) onMoveIndex(curIdx, -1)
-                                                    else onMoveTrack?.invoke(item.id, -1)
-                                                    dragAccumulatedY += rowHeightPx
-                                                    haptics.tick()
+                                .pointerInput(itemKey, rowHeightPx, showReorder) {
+                                    var dragIdx = -1
+                                    try {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                dragIdx = latestKeys.indexOf(itemKey)
+                                                draggingKey = itemKey
+                                                dragAccumulatedY = 0f
+                                                haptics.tick()
+                                            },
+                                            onDragEnd = {
+                                                dragIdx = -1
+                                                if (draggingKey == itemKey) {
+                                                    draggingKey = null
+                                                    dragAccumulatedY = 0f
                                                 }
-                                            }
-                                        },
-                                    )
+                                            },
+                                            onDragCancel = {
+                                                dragIdx = -1
+                                                if (draggingKey == itemKey) {
+                                                    draggingKey = null
+                                                    dragAccumulatedY = 0f
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (dragIdx !in latestTracks.indices) {
+                                                    dragIdx = latestKeys.indexOf(itemKey)
+                                                }
+                                                if (dragIdx in latestTracks.indices) {
+                                                    val maxUp =
+                                                        if (dragIdx == 0) 0f
+                                                        else -rowHeightPx * 1.25f
+                                                    val maxDown =
+                                                        if (dragIdx == latestTracks.lastIndex) 0f
+                                                        else rowHeightPx * 1.25f
+                                                    dragAccumulatedY =
+                                                        (dragAccumulatedY + dragAmount.y).coerceIn(
+                                                            maxUp,
+                                                            maxDown,
+                                                        )
+                                                    while (
+                                                        dragAccumulatedY >= rowHeightPx &&
+                                                            dragIdx < latestTracks.lastIndex
+                                                    ) {
+                                                        if (onMoveIndex != null) {
+                                                            onMoveIndex(dragIdx, 1)
+                                                        } else {
+                                                            onMoveTrack?.invoke(item.id, 1)
+                                                        }
+                                                        dragIdx++
+                                                        dragAccumulatedY -= rowHeightPx
+                                                        haptics.tick()
+                                                    }
+                                                    while (
+                                                        dragAccumulatedY <= -rowHeightPx &&
+                                                            dragIdx > 0
+                                                    ) {
+                                                        if (onMoveIndex != null) {
+                                                            onMoveIndex(dragIdx, -1)
+                                                        } else {
+                                                            onMoveTrack?.invoke(item.id, -1)
+                                                        }
+                                                        dragIdx--
+                                                        dragAccumulatedY += rowHeightPx
+                                                        haptics.tick()
+                                                    }
+                                                    val nextMaxUp =
+                                                        if (dragIdx == 0) 0f
+                                                        else -rowHeightPx * 1.25f
+                                                    val nextMaxDown =
+                                                        if (dragIdx == latestTracks.lastIndex) 0f
+                                                        else rowHeightPx * 1.25f
+                                                    dragAccumulatedY =
+                                                        dragAccumulatedY.coerceIn(
+                                                            nextMaxUp,
+                                                            nextMaxDown,
+                                                        )
+                                                }
+                                            },
+                                        )
+                                    } finally {
+                                        if (draggingKey == itemKey) {
+                                            draggingKey = null
+                                            dragAccumulatedY = 0f
+                                        }
+                                    }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1194,7 +1256,8 @@ internal fun SleepTimerDialog(
             if (hasActiveTimer) {
                 OutlinedButton(
                     onClick = {
-                        onSelectMinutes(0)
+                        if (stopAfterTrack) onStopAfterTrack(false)
+                        if (timerEnd > 0L || !stopAfterTrack) onSelectMinutes(0)
                         haptics.tick()
                         dismiss()
                     },

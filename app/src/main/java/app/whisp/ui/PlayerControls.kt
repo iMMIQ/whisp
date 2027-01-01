@@ -525,6 +525,7 @@ internal fun InlineAbLoopBar(
                 overflow = TextOverflow.Ellipsis,
             )
             TextButton(
+                enabled = enabled,
                 onClick = {
                     haptics.confirm()
                     playback.restoreLastClearedLoop()
@@ -536,7 +537,7 @@ internal fun InlineAbLoopBar(
                 WhispIcons.Outlined.Close,
                 "关闭提示",
                 ext.textSecondary,
-                action = playback::dismissClearedLoop,
+                action = onClose,
             )
         }
         return
@@ -567,7 +568,7 @@ internal fun InlineAbLoopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (state.loopStart >= 0L && onSaveLoop != null) {
+            if (enabled && state.loopStart >= 0L && onSaveLoop != null) {
                 IconAction(
                     WhispIcons.Outlined.BookmarkAdd,
                     "存为循环片段",
@@ -592,19 +593,19 @@ internal fun InlineAbLoopBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                SmallStepButton("A−0.5s") {
+                SmallStepButton("A−0.5s", enabled = enabled) {
                     haptics.tick()
                     playback.adjustLoop(deltaStartMs = -500L, preview = true)
                 }
-                SmallStepButton("A+0.5s") {
+                SmallStepButton("A+0.5s", enabled = enabled) {
                     haptics.tick()
                     playback.adjustLoop(deltaStartMs = 500L, preview = true)
                 }
-                SmallStepButton("B−0.5s") {
+                SmallStepButton("B−0.5s", enabled = enabled) {
                     haptics.tick()
                     playback.adjustLoop(deltaEndMs = -500L, preview = true)
                 }
-                SmallStepButton("B+0.5s") {
+                SmallStepButton("B+0.5s", enabled = enabled) {
                     haptics.tick()
                     playback.adjustLoop(deltaEndMs = 500L, preview = true)
                 }
@@ -642,17 +643,25 @@ internal fun InlineAbLoopBar(
 }
 
 @Composable
-private fun SmallStepButton(label: String, onClick: () -> Unit) {
+private fun SmallStepButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val ext = whispColors
     Box(
         Modifier.heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(ext.accent.copy(alpha = 0.14f))
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .background(ext.accent.copy(alpha = if (enabled) 0.14f else 0.06f))
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall.tnum, color = ext.textPrimary)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.tnum,
+            color = if (enabled) ext.textPrimary else ext.textSecondary.copy(alpha = 0.5f),
+        )
     }
 }
 
@@ -695,6 +704,9 @@ private fun UtilityActionSlot(
 private fun LiveSubtitleTeaserPill(
     playback: PlaybackCoordinator,
     subtitles: PlayerSubtitleViewState,
+    isActiveTrack: Boolean,
+    allowEmbeddedSubtitle: Boolean,
+    fallbackPosition: Long = 0L,
     clipStartMs: Long = 0L,
     onOpenSubtitles: () -> Unit,
 ) {
@@ -702,19 +714,28 @@ private fun LiveSubtitleTeaserPill(
     // recomposes PlayerControls or SwipeableCoverArtwork on timeline ticks.
     val timeline = playback.positionMs.collectAsStateWithLifecycle()
     val teaserText by
-        remember(subtitles.cues, subtitles.trackOffsetMs, subtitles.embeddedSubtitle, clipStartMs) {
+        remember(
+            subtitles.cues,
+            subtitles.trackOffsetMs,
+            subtitles.embeddedSubtitle,
+            isActiveTrack,
+            allowEmbeddedSubtitle,
+            fallbackPosition,
+            clipStartMs,
+        ) {
             derivedStateOf {
                 if (subtitles.cues.isNotEmpty()) {
+                    val pos = if (isActiveTrack) timeline.value + clipStartMs else fallbackPosition
                     val idx =
                         SubtitleTimeline.current(
                             subtitles.cues,
-                            (timeline.value + clipStartMs - subtitles.trackOffsetMs).coerceAtLeast(
-                                0L,
-                            ),
+                            (pos - subtitles.trackOffsetMs).coerceAtLeast(0L),
                         )
                     subtitles.cues.getOrNull(idx)?.text
-                } else {
+                } else if (isActiveTrack && allowEmbeddedSubtitle) {
                     subtitles.embeddedSubtitle.takeIf { it.isNotBlank() }
+                } else {
+                    null
                 }
             }
         }
@@ -841,6 +862,9 @@ internal fun PlayerControls(
                                 LiveSubtitleTeaserPill(
                                     playback = playback,
                                     subtitles = subtitles,
+                                    isActiveTrack = shownTrack != null,
+                                    allowEmbeddedSubtitle = track.subtitleId == null,
+                                    fallbackPosition = fallbackPosition,
                                     clipStartMs = clipStartMs,
                                     onOpenSubtitles = onSwitchToSubtitles,
                                 )

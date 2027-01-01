@@ -129,19 +129,28 @@ class MainActivity : ComponentActivity() {
 
     private fun evaluateRelockIfNeeded(graph: AppGraph, clearBackgroundStamp: Boolean) {
         if (!appLockKnown) return
+        val effectiveBackgroundedAt =
+            graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: backgroundedAtElapsedMs
+        val deviceSecure = AppLockAuthenticator.isDeviceSecure(this)
+        val forcedRelock = graph.pendingAppRelock && appLockEnabled && deviceSecure
+        if (graph.pendingAppRelock) graph.pendingAppRelock = false
         if (
-            WindowExperiencePolicy.shouldRelockOnResume(
-                appLockEnabled = appLockEnabled,
-                appLocked = appLocked,
-                backgroundedAtElapsedMs = backgroundedAtElapsedMs,
-                nowElapsedMs = SystemClock.elapsedRealtime(),
-                deviceSecure = AppLockAuthenticator.isDeviceSecure(this),
-                timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
-            )
+            forcedRelock ||
+                WindowExperiencePolicy.shouldRelockOnResume(
+                    appLockEnabled = appLockEnabled,
+                    appLocked = appLocked,
+                    backgroundedAtElapsedMs = effectiveBackgroundedAt,
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    deviceSecure = deviceSecure,
+                    timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
+                )
         ) {
             engageAppLock(graph, dismissPip = true)
         }
-        if (clearBackgroundStamp) backgroundedAtElapsedMs = 0L
+        if (clearBackgroundStamp) {
+            backgroundedAtElapsedMs = 0L
+            graph.appBackgroundedAtElapsedMs = 0L
+        }
     }
 
     private val legacyCredentialLauncher =
@@ -282,19 +291,28 @@ class MainActivity : ComponentActivity() {
                         initialLockChecked = true
                         val deviceSecure = AppLockAuthenticator.isDeviceSecure(this@MainActivity)
                         if (priorLockResolved) {
+                            val effectiveBackgroundedAt =
+                                graph.appBackgroundedAtElapsedMs.takeIf { it > 0L }
+                                    ?: backgroundedAtElapsedMs
+                            val forcedRelock = graph.pendingAppRelock && lockEnabled && deviceSecure
+                            if (graph.pendingAppRelock) graph.pendingAppRelock = false
                             if (
-                                WindowExperiencePolicy.shouldRelockOnResume(
-                                    appLockEnabled = lockEnabled,
-                                    appLocked = appLocked,
-                                    backgroundedAtElapsedMs = backgroundedAtElapsedMs,
-                                    nowElapsedMs = SystemClock.elapsedRealtime(),
-                                    deviceSecure = deviceSecure,
-                                    timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
-                                )
+                                forcedRelock ||
+                                    WindowExperiencePolicy.shouldRelockOnResume(
+                                        appLockEnabled = lockEnabled,
+                                        appLocked = appLocked,
+                                        backgroundedAtElapsedMs = effectiveBackgroundedAt,
+                                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                                        deviceSecure = deviceSecure,
+                                        timeoutMs = RELOCK_BACKGROUND_TIMEOUT_MS,
+                                    )
                             ) {
                                 engageAppLock(graph, dismissPip = true)
                             }
-                            if (activityResumed) backgroundedAtElapsedMs = 0L
+                            if (activityResumed) {
+                                backgroundedAtElapsedMs = 0L
+                                graph.appBackgroundedAtElapsedMs = 0L
+                            }
                         } else if (lockEnabled && deviceSecure) {
                             engageAppLock(graph)
                         }
@@ -505,18 +523,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         activityResumed = false
-        if (appLockEnabled && !appLocked && !isInPictureInPictureMode) {
-            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
-        }
         updateBackgroundProtection()
         super.onPause()
     }
 
     override fun onStop() {
-        (application as WhispApp).graph.markUiStopped()
+        val graph = (application as WhispApp).graph
+        graph.markUiStopped(isChangingConfigurations)
         if (!isChangingConfigurations) {
-            if (appLockEnabled && !appLocked && backgroundedAtElapsedMs == 0L) {
-                backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+            if (!graph.hasActiveUi() && appLockEnabled && !appLocked) {
+                backgroundedAtElapsedMs =
+                    graph.appBackgroundedAtElapsedMs.takeIf { it > 0L }
+                        ?: SystemClock.elapsedRealtime()
+            } else {
+                backgroundedAtElapsedMs = 0L
             }
             // On API 28 KeyguardManager and API 29 BiometricPrompt.setDeviceCredentialAllowed(true)
             // launch a system ConfirmDeviceCredentialActivity that stops this Activity; do not
@@ -546,7 +566,14 @@ class MainActivity : ComponentActivity() {
         outState.putInt("launch-counter", launchCounter)
         ExternalIntentParser.saveToBundle(pendingLaunchAction, outState, "pending-launch")
         outState.putBoolean("notification-requested", notificationRequested)
-        outState.putLong("backgrounded-at-elapsed", backgroundedAtElapsedMs)
+        val graph = (application as WhispApp).graph
+        val savedBackgroundedAt =
+            if (!graph.hasActiveUi()) {
+                graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: backgroundedAtElapsedMs
+            } else {
+                0L
+            }
+        outState.putLong("backgrounded-at-elapsed", savedBackgroundedAt)
         outState.putBoolean("app-locked", appLocked)
         outState.putBoolean("lock-state-resolved", lockStateResolved)
         outState.putBoolean("app-lock-enabled", appLockEnabled)

@@ -260,6 +260,10 @@ class PlaybackCoordinator(
         textToggle = setTextEnabled
         player.addListener(playerListener)
         playerFlow.value = player
+        if (!loopControls.hasPendingTimerJob()) {
+            pendingTimerDeadlineMs = 0L
+            pendingStopAfterTrack = false
+        }
         setVideoEnabled(videoOwners.isNotEmpty() && !audioOnly.value)
         setTextEnabled(subtitleOwners.isNotEmpty())
         refreshFromPlayer(player)
@@ -499,7 +503,7 @@ class PlaybackCoordinator(
             if (loop != null && loop.active && loop.startMs >= 0L) {
                 player.seekTo(loop.startMs)
             } else {
-                player.seekTo(0, 0)
+                player.seekTo(firstQueueWindowIndex(player), 0)
             }
         }
         if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
@@ -749,7 +753,11 @@ class PlaybackCoordinator(
 
     fun setTimer(minutes: Int) = loopControls.setTimer(minutes)
 
-    fun extendTimer(deltaMinutes: Int) = loopControls.extendTimer(deltaMinutes)
+    fun extendTimer(deltaMinutes: Int) {
+        loopControls.extendTimer(deltaMinutes)
+    }
+
+    fun extendTimerFromSystem(deltaMinutes: Int): Job = loopControls.extendTimer(deltaMinutes)
 
     fun setStopAfterTrack(enabled: Boolean) = loopControls.setStopAfterTrack(enabled)
 
@@ -827,6 +835,10 @@ class PlaybackCoordinator(
             currentTracks.groups.any { group ->
                 group.type == C.TRACK_TYPE_VIDEO && group.isSupported
             }
+        val hasEmbeddedTextTrack =
+            currentTracks.groups.any { group ->
+                group.type == C.TRACK_TYPE_TEXT && group.isSupported
+            }
         val tracksKnown =
             !currentTracks.isEmpty ||
                 player.playbackState == Player.STATE_READY ||
@@ -845,6 +857,14 @@ class PlaybackCoordinator(
             }
 
         val errorInfo = if (player.playerError != null) activeErrorInfo else null
+        val timer = activeTimer
+        val keepPendingTimer = timer == null || loopControls.hasPendingTimerJob()
+        val resolvedTimerEnd =
+            if (keepPendingTimer) timer?.deadlineMs?.takeIf { it > 0L } ?: pendingTimerDeadlineMs
+            else timer.deadlineMs
+        val resolvedStopAfterTrack =
+            if (keepPendingTimer) timer?.stopAfterTrack == true || pendingStopAfterTrack
+            else timer.stopAfterTrack
         val nextState =
             PlaybackState(
                 trackId = trackId,
@@ -852,8 +872,8 @@ class PlaybackCoordinator(
                 positionMs = pos,
                 durationMs = duration,
                 buffering = player.playbackState == Player.STATE_BUFFERING,
-                timerEnd = activeTimer?.deadlineMs?.takeIf { it > 0L } ?: pendingTimerDeadlineMs,
-                timerStopAfterTrack = activeTimer?.stopAfterTrack == true || pendingStopAfterTrack,
+                timerEnd = resolvedTimerEnd,
+                timerStopAfterTrack = resolvedStopAfterTrack,
                 timerStartAnchor =
                     activeTimer?.lastStartAnchor
                         ?: settings.sleepStartAnchor.value?.let {
@@ -871,6 +891,7 @@ class PlaybackCoordinator(
                 activeQueueIndex = activeQueueIndex,
                 clipStartMs = item?.clippingConfiguration?.startPositionMs?.coerceAtLeast(0L) ?: 0L,
                 hasVideo = hasVideo,
+                hasEmbeddedTextTrack = hasEmbeddedTextTrack,
                 videoAspectRatio = aspectRatio,
                 tracksKnown = tracksKnown,
                 speed = player.playbackParameters.speed,

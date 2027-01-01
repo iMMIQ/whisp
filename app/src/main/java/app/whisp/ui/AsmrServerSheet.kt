@@ -113,7 +113,7 @@ internal fun AsmrServerSheet(
         ) {
             val results = AsmrOneClient.probeMirrors(graph.onlineHttp, candidateMirrors)
             probes = results.associateBy { it.root.trimEnd('/') }
-            if (autoSelectFastest && manualMirrorSeq == startSeq) {
+            if (autoSelectFastest && manualMirrorSeq == startSeq && !busy) {
                 val best = results.firstOrNull { it.reachable }
                 if (best == null) {
                     errorMessage = "所有候选节点均不可达，请检查网络设置"
@@ -326,6 +326,7 @@ internal fun AsmrServerSheet(
                 Button(
                     enabled = !busy && accountInput.isNotBlank() && passwordInput.isNotEmpty(),
                     onClick = {
+                        manualMirrorSeq++
                         runBusy("登录失败") {
                             val (targetId, session) =
                                 if (liveSource != null) {
@@ -388,7 +389,10 @@ internal fun AsmrServerSheet(
                     WhispTextField(name, { name = it }, label = "名称", enabled = !busy)
                     WhispTextField(
                         value = root,
-                        onValueChange = { root = it },
+                        onValueChange = {
+                            manualMirrorSeq++
+                            root = it
+                        },
                         label = "API 地址（HTTPS）",
                         placeholder = "https://api.asmr-200.com/",
                         enabled = !busy,
@@ -430,6 +434,7 @@ internal fun AsmrServerSheet(
                 onConfirm =
                     if (hasConfigChanges) {
                         {
+                            manualMirrorSeq++
                             runBusy("保存失败", clearInfo = false) {
                                 val src = liveSource
                                 val id =

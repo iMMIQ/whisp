@@ -77,7 +77,7 @@ internal fun SubtitleActionSheet(
                     dismiss()
                 }
             }
-            row(WhispIcons.Outlined.PlayArrow, "从这里播放", canSeek, onPlayFromHere)
+            row(WhispIcons.Outlined.PlayArrow, "从这里播放", true, onPlayFromHere)
             row(WhispIcons.Outlined.BookmarkAdd, "保存这句", action = onSaveCue)
             row(WhispIcons.Outlined.Flag, "设为 A–B 起点", canSeek, onMarkLoopStart)
             onLoopCue?.let { row(WhispIcons.Outlined.RepeatOne, "单句循环", canSeek, it) }
@@ -91,7 +91,7 @@ internal fun SubtitleActionSheet(
 internal fun LiveSubtitleTuneOverlay(
     settings: Settings,
     trackOffsetMs: Long,
-    onTrackOffsetChange: (Long) -> Unit,
+    onTrackOffsetChange: ((Long) -> Unit)?,
     onUpdateSettings: ((Settings) -> Settings) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -148,7 +148,7 @@ internal fun LiveSubtitleTuneOverlay(
             }
             TextButton(onClick = onClose) { Text("完成", fontWeight = FontWeight.SemiBold) }
         }
-        SubtitleOffsetStepper(trackOffsetMs, onTrackOffsetChange, label = "本曲偏移")
+        onTrackOffsetChange?.let { SubtitleOffsetStepper(trackOffsetMs, it, label = "本曲偏移") }
         var previewSubSize by
             remember(settings.subtitleSize) { mutableIntStateOf(settings.subtitleSize) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

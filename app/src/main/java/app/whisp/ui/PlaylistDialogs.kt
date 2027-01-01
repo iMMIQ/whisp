@@ -29,6 +29,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -394,8 +396,15 @@ internal fun PlaylistDetailSheet(
         }
     }
     LaunchedEffect(resolved, draggingItemId, inFlightMoves) {
-        if (draggingItemId == null && inFlightMoves == 0) {
+        if (draggingItemId != null || inFlightMoves > 0) return@LaunchedEffect
+        val currentLocal = localOrder ?: return@LaunchedEffect
+        if (resolved.map { it.item.id } == currentLocal.map { it.item.id }) {
             localOrder = null
+        } else {
+            delay(600L)
+            if (draggingItemId == null && inFlightMoves == 0) {
+                localOrder = null
+            }
         }
     }
 
@@ -549,12 +558,16 @@ internal fun PlaylistDetailSheet(
                                             if (idx > 0) {
                                                 add(
                                                     CustomAccessibilityAction("上移") {
-                                                        scope.launch {
-                                                            graph.library.movePlaylistItem(
-                                                                playlist.id,
-                                                                entry.item.id,
-                                                                -1,
-                                                            )
+                                                        graph.scope.launch {
+                                                            withContext(NonCancellable) {
+                                                                moveMutex.withLock {
+                                                                    graph.library.movePlaylistItem(
+                                                                        playlist.id,
+                                                                        entry.item.id,
+                                                                        -1,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                         true
                                                     },
@@ -563,12 +576,16 @@ internal fun PlaylistDetailSheet(
                                             if (idx < displayItems.lastIndex) {
                                                 add(
                                                     CustomAccessibilityAction("下移") {
-                                                        scope.launch {
-                                                            graph.library.movePlaylistItem(
-                                                                playlist.id,
-                                                                entry.item.id,
-                                                                1,
-                                                            )
+                                                        graph.scope.launch {
+                                                            withContext(NonCancellable) {
+                                                                moveMutex.withLock {
+                                                                    graph.library.movePlaylistItem(
+                                                                        playlist.id,
+                                                                        entry.item.id,
+                                                                        1,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                         true
                                                     },
@@ -664,12 +681,20 @@ internal fun PlaylistDetailSheet(
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    dragAccumulatedY += dragAmount.y
                                                     val curList = localOrder ?: latestDisplayItems
                                                     val curIdx = curList.indexOfFirst {
                                                         it.item.id == entry.item.id
                                                     }
                                                     if (curIdx >= 0) {
+                                                        val maxUp =
+                                                            if (curIdx == 0) 0f
+                                                            else -rowHeightPx * 1.25f
+                                                        val maxDown =
+                                                            if (curIdx == curList.lastIndex) 0f
+                                                            else rowHeightPx * 1.25f
+                                                        dragAccumulatedY =
+                                                            (dragAccumulatedY + dragAmount.y)
+                                                                .coerceIn(maxUp, maxDown)
                                                         val delta =
                                                             when {
                                                                 dragAccumulatedY >= rowHeightPx &&
@@ -684,23 +709,42 @@ internal fun PlaylistDetailSheet(
                                                             val moved = mutable.removeAt(curIdx)
                                                             mutable.add(nextIdx, moved)
                                                             localOrder = mutable
-                                                            dragAccumulatedY -= delta * rowHeightPx
+                                                            val nextMaxUp =
+                                                                if (nextIdx == 0) 0f
+                                                                else -rowHeightPx * 1.25f
+                                                            val nextMaxDown =
+                                                                if (nextIdx == mutable.lastIndex) 0f
+                                                                else rowHeightPx * 1.25f
+                                                            dragAccumulatedY =
+                                                                (dragAccumulatedY -
+                                                                        delta * rowHeightPx)
+                                                                    .coerceIn(
+                                                                        nextMaxUp,
+                                                                        nextMaxDown,
+                                                                    )
                                                             haptics.tick()
                                                             inFlightMoves++
-                                                            scope.launch {
+                                                            graph.scope.launch {
                                                                 try {
-                                                                    moveMutex.withLock {
-                                                                        graph.library
-                                                                            .movePlaylistItem(
-                                                                                playlist.id,
-                                                                                entry.item.id,
-                                                                                delta,
-                                                                            )
+                                                                    withContext(NonCancellable) {
+                                                                        moveMutex.withLock {
+                                                                            graph.library
+                                                                                .movePlaylistItem(
+                                                                                    playlist.id,
+                                                                                    entry.item.id,
+                                                                                    delta,
+                                                                                )
+                                                                        }
                                                                     }
                                                                 } finally {
-                                                                    inFlightMoves =
-                                                                        (inFlightMoves - 1)
-                                                                            .coerceAtLeast(0)
+                                                                    withContext(
+                                                                        Dispatchers.Main.immediate +
+                                                                            NonCancellable,
+                                                                    ) {
+                                                                        inFlightMoves =
+                                                                            (inFlightMoves - 1)
+                                                                                .coerceAtLeast(0)
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -730,8 +774,10 @@ internal fun PlaylistDetailSheet(
                                 ext.textSecondary,
                                 haptic = HapticKind.Tick,
                             ) {
-                                scope.launch {
-                                    graph.library.removePlaylistItem(playlist.id, entry.item.id)
+                                graph.scope.launch {
+                                    withContext(NonCancellable) {
+                                        graph.library.removePlaylistItem(playlist.id, entry.item.id)
+                                    }
                                 }
                             }
                         }

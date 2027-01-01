@@ -169,11 +169,16 @@ data class DlsiteDetails(
                     availableFields = previous.availableFields + availableFields,
                 )
             } else {
+                val isKeyedFallback = !completeProduct && productFetchedAt == 0L
                 val mergedOriginal = previous.originalRj ?: originalRj
                 val mergedParent = previous.translationParentRj ?: translationParentRj
                 previous.copy(
-                    circleId = previous.circleId ?: circleId,
-                    circle = circle ?: previous.circle,
+                    circleId =
+                        if (isKeyedFallback) circleId ?: previous.circleId
+                        else previous.circleId ?: circleId,
+                    circle =
+                        if (isKeyedFallback) circle ?: previous.circle
+                        else previous.circle ?: circle,
                     released = previous.released ?: released,
                     ageRating = previous.ageRating ?: ageRating,
                     workType = previous.workType ?: workType,
@@ -181,8 +186,12 @@ data class DlsiteDetails(
                     packageBytes = previous.packageBytes ?: packageBytes,
                     credits = previous.credits.ifEmpty { credits },
                     genres = previous.genres.ifEmpty { genres },
-                    seriesId = previous.seriesId ?: seriesId,
-                    series = series ?: previous.series,
+                    seriesId =
+                        if (isKeyedFallback) seriesId ?: previous.seriesId
+                        else previous.seriesId ?: seriesId,
+                    series =
+                        if (isKeyedFallback) series ?: previous.series
+                        else previous.series ?: series,
                     seriesWorks = previous.seriesWorks.ifEmpty { seriesWorks },
                     relatedEditions = previous.relatedEditions.ifEmpty { relatedEditions },
                     originalRj = mergedOriginal,

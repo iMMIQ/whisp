@@ -113,6 +113,7 @@ class MediaSourceRouting(
     private val storageChanged: () -> Unit,
     streamingCacheMiBUpdates: Flow<Int>,
     wifiOnlyDownloadsUpdates: Flow<Boolean> = flowOf(true),
+    private val onWifiOnlyDisabled: () -> Unit = {},
     private val messages: MutableSharedFlow<String>,
     private val downloadCacheDir: File = File(context.filesDir, "offline/audio"),
     private val streamingCacheDir: File = File(context.cacheDir, "streaming"),
@@ -328,10 +329,12 @@ class MediaSourceRouting(
         }
         scope.launch(Dispatchers.Main.immediate) {
             wifiOnlyDownloadsUpdates.distinctUntilChanged().collect { wifiOnly ->
+                val wasWifiOnly = currentWifiOnlyDownloads
                 currentWifiOnlyDownloads = wifiOnly
                 if (downloadManagerLazy.isInitialized()) {
                     downloadManager.requirements = downloadRequirements(wifiOnly)
                 }
+                if (wasWifiOnly && !wifiOnly) onWifiOnlyDisabled()
             }
         }
         scope.launch(Dispatchers.Main.immediate) {

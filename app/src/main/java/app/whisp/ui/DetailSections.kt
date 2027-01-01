@@ -48,6 +48,7 @@ internal data class WorkDownloadSummary(
     val downloading: Boolean = false,
     val paused: Boolean = false,
     val failed: Boolean = false,
+    val attachmentsFailed: Boolean = false,
     val progress: Float = 0f,
     val completedCount: Int = 0,
     val trackedCount: Int = 0,

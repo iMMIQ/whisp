@@ -173,6 +173,10 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_app_whisp_data_SmbNative_entries(
     auto *conn = whisp_fs::from_pointer<SmbOps>(env, pointer);
     if (!conn || env->ExceptionCheck())
         return nullptr;
+    if (conn->transport_broken) {
+        SmbOps::fail(env, -EIO, nullptr);
+        return nullptr;
+    }
     auto relative = whisp_fs::copy_bytes<SmbOps>(env, path);
     if (!relative)
         return nullptr;

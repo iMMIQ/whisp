@@ -33,6 +33,7 @@ data class PlaybackState(
     val activeQueueIndex: Int = -1,
     val clipStartMs: Long = 0,
     val hasVideo: Boolean = false,
+    val hasEmbeddedTextTrack: Boolean = false,
     val videoAspectRatio: Float = 16f / 9f,
     val tracksKnown: Boolean = false,
     val speed: Float = 1f,

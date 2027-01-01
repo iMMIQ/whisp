@@ -283,8 +283,9 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
         object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != action) return
+                val expected = expectedDeadlineMs
                 val token = intent.getLongExtra(EXTRA_DEADLINE_MS, 0L)
-                if (expectedDeadlineMs > 0L && token != 0L && token != expectedDeadlineMs) return
+                if (expected <= 0L || token <= 0L || token != expected) return
                 onWakeCallback?.invoke()
             }
         }
@@ -302,7 +303,7 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
     }
 
     override fun scheduleWake(triggerAtElapsedMs: Long): Boolean =
-        scheduleWake(triggerAtElapsedMs, 0L)
+        scheduleWake(triggerAtElapsedMs, triggerAtElapsedMs.coerceAtLeast(1L))
 
     @android.annotation.SuppressLint("MissingPermission")
     override fun scheduleWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean {
@@ -314,9 +315,10 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
             expectedDeadlineMs = 0L
             return false
         }
-        expectedDeadlineMs = deadlineMs
-        val pi = pendingIntent(deadlineMs)
-        return runCatching {
+        val token = deadlineMs.takeIf { it > 0L } ?: triggerAtElapsedMs.coerceAtLeast(1L)
+        expectedDeadlineMs = token
+        val pi = pendingIntent(token)
+        val ok = runCatching {
             alarmManager.setExactAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
                 triggerAtElapsedMs,
@@ -324,13 +326,16 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
             )
         }
             .isSuccess
+        if (!ok) expectedDeadlineMs = 0L
+        return ok
     }
 
     override fun scheduleInexactWake(triggerAtElapsedMs: Long, deadlineMs: Long): Boolean {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
-        expectedDeadlineMs = deadlineMs
-        val pi = pendingIntent(deadlineMs)
-        return runCatching {
+        val token = deadlineMs.takeIf { it > 0L } ?: triggerAtElapsedMs.coerceAtLeast(1L)
+        expectedDeadlineMs = token
+        val pi = pendingIntent(token)
+        val ok = runCatching {
             alarmManager.setAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
                 triggerAtElapsedMs,
@@ -338,11 +343,23 @@ internal class AndroidSleepAlarmScheduler(private val context: Context) : SleepA
             )
         }
             .isSuccess
+        if (!ok) expectedDeadlineMs = 0L
+        return ok
     }
 
     override fun cancel() {
         expectedDeadlineMs = 0L
-        context.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent(0L))
+        val existing =
+            PendingIntent.getBroadcast(
+                context,
+                SLEEP_ALARM_REQUEST_CODE,
+                Intent(action).setPackage(context.packageName),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+            )
+        if (existing != null) {
+            context.getSystemService(AlarmManager::class.java)?.cancel(existing)
+            existing.cancel()
+        }
     }
 
     override fun unregister() {
@@ -549,22 +566,26 @@ internal class SleepTimerController(
     }
 
     private fun scheduleCurrentDeadline() {
+        timerJob?.cancel()
+        timerJob = null
+        val targetDeadline = deadlineMs
+        if (targetDeadline <= 0L) return
         val now = clock.elapsedRealtimeMs()
-        val remaining = deadlineMs - now
+        val remaining = targetDeadline - now
         val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
         val wakeLead = fadeLead + DOZE_WAKE_MARGIN_MS
         val wakeAt =
-            if (remaining > wakeLead + 2_000L) deadlineMs - wakeLead
-            else deadlineMs - fadeLead.coerceAtMost(remaining / 2)
-        val exactScheduled = alarmScheduler?.scheduleWake(wakeAt, deadlineMs) == true
+            if (remaining > wakeLead + 2_000L) targetDeadline - wakeLead
+            else targetDeadline - fadeLead.coerceAtMost(remaining / 2)
+        val exactScheduled = alarmScheduler?.scheduleWake(wakeAt, targetDeadline) == true
         if (exactScheduled) {
             handledByAlarm = true
             inexactCruiseActive = false
             return
         }
         if (remaining > wakeLead + INEXACT_DOZE_MARGIN_MS + INEXACT_REARM_GUARD_MS) {
-            val cruiseWakeAt = deadlineMs - wakeLead - INEXACT_DOZE_MARGIN_MS
-            if (alarmScheduler?.scheduleInexactWake(cruiseWakeAt, deadlineMs) == true) {
+            val cruiseWakeAt = targetDeadline - wakeLead - INEXACT_DOZE_MARGIN_MS
+            if (alarmScheduler?.scheduleInexactWake(cruiseWakeAt, targetDeadline) == true) {
                 handledByAlarm = true
                 inexactCruiseActive = true
                 return
@@ -575,13 +596,13 @@ internal class SleepTimerController(
         timerJob = scope.launch {
             val wait = wakeAt - clock.elapsedRealtimeMs()
             if (wait > 0L) delay(wait)
-            if (isActive && deadlineMs > 0L) onWakeForDeadline()
+            if (isActive && deadlineMs == targetDeadline) onWakeForDeadline()
         }
     }
 
     internal fun onWakeForDeadline() {
         val target = deadlineMs
-        if (target <= 0L) return
+        if (target <= 0L || fading) return
         val now = clock.elapsedRealtimeMs()
         val remaining = target - now
         val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)

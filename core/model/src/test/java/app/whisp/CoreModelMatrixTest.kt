@@ -174,4 +174,42 @@ class CoreModelMatrixTest {
         assertEquals(45L, stats.reviews)
         assertEquals(1_320L, stats.priceYen)
     }
+
+    @Test
+    fun dlsiteDetailsPreservingStaleSnapshotKeepsNewerCircleAndSeries() {
+        val olderStored =
+            DlsiteDetails(
+                rj = "RJ01234567",
+                circle = "Old Circle",
+                circleId = "RG00001",
+                series = "Old Series",
+                seriesId = "SRI00001",
+                productFetchedAt = 1_000L,
+                completeProduct = true,
+            )
+        val newerCurrent =
+            DlsiteDetails(
+                rj = "RJ01234567",
+                circle = "New Circle",
+                circleId = "RG00002",
+                series = "New Series",
+                seriesId = "SRI00002",
+                productFetchedAt = 2_000L,
+                completeProduct = true,
+            )
+        val merged = olderStored.preserving(newerCurrent)
+        assertEquals("New Circle", merged.circle)
+        assertEquals("RG00002", merged.circleId)
+        assertEquals("New Series", merged.series)
+        assertEquals("SRI00002", merged.seriesId)
+    }
+
+    @Test
+    fun shakeStateMachineRejectsNonFiniteAccelerationValues() {
+        val sm = app.whisp.system.ShakeStateMachine()
+        assertFalse(sm.onAcceleration(Float.NaN, 0f, 0f, 1_000L))
+        assertFalse(sm.onAcceleration(Float.NaN, 0f, 0f, 1_200L))
+        assertFalse(sm.onAcceleration(Float.POSITIVE_INFINITY, 0f, 0f, 1_400L))
+        assertFalse(sm.onAcceleration(Float.MAX_VALUE, Float.MAX_VALUE, 0f, 1_600L))
+    }
 }

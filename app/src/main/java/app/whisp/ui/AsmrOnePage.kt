@@ -401,7 +401,11 @@ internal fun AsmrOnePage(
                         }
                     }
                 }
-                if (state.refreshError != null && state.items.isNotEmpty()) {
+                if (
+                    state.refreshError != null &&
+                        state.items.isNotEmpty() &&
+                        !requiresAuthForActiveTab
+                ) {
                     WhispErrorBanner(
                         message = if (state.authRequired) state.refreshError ?: "登录已过期" else "刷新失败",
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

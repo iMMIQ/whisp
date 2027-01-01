@@ -456,7 +456,7 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
             override fun read(buffer: ByteArray, offset: Long, bufferOffset: Int, count: Int): Int {
                 val activeReader =
                     synchronized(handleLock) {
-                        if (closed) throw IOException("连接已关闭")
+                        if (closed || broken) throw IOException("连接已关闭")
                         activeReads++
                         currentReader
                     }

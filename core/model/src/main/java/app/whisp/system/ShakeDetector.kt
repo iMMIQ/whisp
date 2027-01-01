@@ -37,7 +37,7 @@ class ShakeStateMachine(
 
     fun onAcceleration(ax: Float, ay: Float, az: Float, nowMs: Long): Boolean {
         val gForce = sqrt(ax * ax + ay * ay + az * az) / SensorManager.GRAVITY_EARTH
-        if (gForce < gravityThreshold) return false
+        if (!gForce.isFinite() || gForce < gravityThreshold) return false
         if (lastTriggerMs > 0L && nowMs - lastTriggerMs < cooldownMs) return false
         if (lastPeakMs > 0L && nowMs - lastPeakMs < MIN_PEAK_GAP_MS) return false
         if (lastPeakMs > 0L && nowMs - lastPeakMs <= doubleShakeWindowMs) {

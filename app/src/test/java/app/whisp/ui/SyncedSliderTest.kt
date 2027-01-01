@@ -63,4 +63,50 @@ class SyncedSliderTest {
             committed > 60f && commits.last() > 60f,
         )
     }
+
+    @Test
+    fun continuingDragAfterDebounceEchoDoesNotSnapBackOnRelease() {
+        var committed by mutableFloatStateOf(10f)
+        val commits = mutableListOf<Float>()
+        val previews = mutableListOf<Float>()
+        composeRule.setContent {
+            WhispTheme {
+                Box(Modifier.width(300.dp)) {
+                    SyncedSlider(
+                        value = committed,
+                        range = 0f..100f,
+                        debounceCommitMs = 180L,
+                        onPreview = { previews += it },
+                        onValueChange = { next ->
+                            commits += next
+                            // Simulate synchronous echo only for the mid-drag debounce commit,
+                            // while final commit is asynchronous (does not update committed yet).
+                            if (commits.size == 1) committed = next
+                        },
+                    )
+                }
+            }
+        }
+
+        val slider = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        slider.performTouchInput {
+            down(Offset(width * 0.1f, centerY))
+            moveTo(Offset(width * 0.5f, centerY), delayMillis = 50L)
+            advanceEventTime(250L)
+        }
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.waitForIdle()
+        assertTrue("Mid-drag debounce should echo around 50, got $committed", committed in 35f..65f)
+
+        slider.performTouchInput {
+            moveTo(Offset(width * 0.9f, centerY), delayMillis = 50L)
+            up()
+        }
+        composeRule.mainClock.advanceTimeBy(50L)
+        composeRule.waitForIdle()
+        assertTrue(
+            "Release must commit near 90 without snapping back to mid-drag value $committed, previews=${previews.takeLast(3)} commits=$commits",
+            commits.last() > 75f && previews.last() > 75f,
+        )
+    }
 }
