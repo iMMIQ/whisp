@@ -95,6 +95,37 @@ class OfflineStore(
      * Mutates the in-process [DownloadManager] directly so background cleanups (e.g. ScanWorker)
      * never fail with ForegroundServiceStartNotAllowedException on API 26–36.
      */
+    internal suspend fun removeTrackDownloadsNow(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val wasPendingMap = HashMap<String, Boolean>(ids.size)
+        for (id in ids) {
+            val wasPendingAdd = pendingAddedDownloads.remove(id)
+            val known =
+                wasPendingAdd || id in media.downloads.value || id in media.completedDownloads.value
+            if (known) pendingRemovedDownloads.add(id)
+            wasPendingMap[id] = wasPendingAdd
+        }
+        withContext(Dispatchers.Main.immediate) {
+            for (id in ids) {
+                if (wasPendingMap[id] == true) {
+                    pendingRemovedDownloads.add(id)
+                    media.downloadManager.removeDownload(id)
+                    continue
+                }
+                val stillInIndex =
+                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
+                        runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
+                            .getOrDefault(false)
+                if (stillInIndex) {
+                    pendingRemovedDownloads.add(id)
+                    media.downloadManager.removeDownload(id)
+                } else {
+                    pendingRemovedDownloads.remove(id)
+                }
+            }
+        }
+    }
+
     fun removeTrackDownload(id: String) {
         val wasPendingAdd = pendingAddedDownloads.remove(id)
         val known =
@@ -162,10 +193,12 @@ class OfflineStore(
         withContext(ioDispatcher) {
             library.withWorkLock(id) {
                 val detail = library.dao.details(id) ?: throw IllegalStateException("作品已移除")
-                require(detail.work.sourceId != null) { "作品来源已移除，无法重试附件下载" }
+                val sourceId =
+                    detail.work.sourceId ?: throw IllegalArgumentException("作品来源已移除，无法重试附件下载")
+                val sourceKind = library.dao.source(sourceId)?.kindType ?: detail.work.originKind
                 enqueueAttachmentsWork(
                     id = id,
-                    isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
+                    isRemoteOrigin = sourceKind != SourceKind.LOCAL,
                     replace = true,
                 )
             }
@@ -234,9 +267,11 @@ class OfflineStore(
                 resumeDownloads()
             }
             if (toDownload.isNotEmpty() || !detail.work.offlineAttachments) {
+                val sourceKind =
+                    library.dao.source(detail.work.sourceId)?.kindType ?: detail.work.originKind
                 enqueueAttachmentsWork(
                     id = id,
-                    isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
+                    isRemoteOrigin = sourceKind != SourceKind.LOCAL,
                     replace = true,
                 )
             }
@@ -245,7 +280,7 @@ class OfflineStore(
     suspend fun removeTrackOffline(workId: String, trackId: String) =
         withContext(ioDispatcher + NonCancellable) {
             withWork(workId) { detail ->
-                removeTrackDownload(trackId)
+                removeTrackDownloadsNow(listOf(trackId))
                 File(library.offlineDir, trackId).delete()
                 val activeOrCompletedIds =
                     (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedDownloads) -
@@ -570,10 +605,8 @@ class OfflineStore(
                 try {
                     WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
                 } catch (_: IllegalStateException) {}
-                detail.tracks.forEach {
-                    removeTrackDownload(it.id)
-                    File(library.offlineDir, it.id).delete()
-                }
+                removeTrackDownloadsNow(detail.tracks.map { it.id })
+                detail.tracks.forEach { File(library.offlineDir, it.id).delete() }
                 detail.attachments
                     .filterNot {
                         it.relativePath.startsWith("_external/") ||

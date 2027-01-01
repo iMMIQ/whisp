@@ -279,6 +279,22 @@ internal fun SubtitleOffsetStepper(
 ) {
     val ext = whispColors
     val haptics = rememberWhispHaptics()
+    var localOffsetMs by remember { mutableLongStateOf(offsetMs) }
+    var pendingTargetMs by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(offsetMs) {
+        val pending = pendingTargetMs
+        if (pending == null || offsetMs == pending) {
+            localOffsetMs = offsetMs
+            pendingTargetMs = null
+        }
+    }
+    LaunchedEffect(pendingTargetMs) {
+        if (pendingTargetMs != null) {
+            kotlinx.coroutines.delay(1_500L)
+            localOffsetMs = offsetMs
+            pendingTargetMs = null
+        }
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.fillMaxWidth(),
@@ -288,14 +304,16 @@ internal fun SubtitleOffsetStepper(
             Text(label, style = MaterialTheme.typography.labelLarge, color = ext.textSecondary)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (offsetMs > 0L) "+${offsetMs} ms" else "$offsetMs ms",
+                    if (localOffsetMs > 0L) "+${localOffsetMs} ms" else "$localOffsetMs ms",
                     style = MaterialTheme.typography.labelLarge.tnum,
-                    color = if (offsetMs != 0L) ext.accent else ext.textSecondary,
+                    color = if (localOffsetMs != 0L) ext.accent else ext.textSecondary,
                 )
-                if (offsetMs != 0L) {
+                if (localOffsetMs != 0L) {
                     TextButton(
                         onClick = {
                             haptics.tick()
+                            localOffsetMs = 0L
+                            pendingTargetMs = 0L
                             onChange(0L)
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -315,7 +333,10 @@ internal fun SubtitleOffsetStepper(
                 OutlinedButton(
                     onClick = {
                         haptics.tick()
-                        onChange(offsetMs + delta)
+                        val next = (localOffsetMs + delta).coerceIn(-10_000L, 10_000L)
+                        localOffsetMs = next
+                        pendingTargetMs = next
+                        onChange(next)
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),

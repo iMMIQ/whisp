@@ -12,6 +12,7 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -1115,6 +1116,156 @@ class CombinationRegressionTest {
                     "PlaybackRuntime.start() must schedule idle service timeout for idle sessions",
                     env.idleServiceTimeoutCount >= 1,
                 )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun failedOpenResyncsOptimisticPlayWhenReadyFromActivePlayer() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val playingWork = seedWork(env, workId = "w-playing")
+                env.playback.playWork(playingWork)
+                runCurrent()
+                assertTrue(env.fakePlayer.playWhenReady)
+                assertTrue(env.playback.state.value.playWhenReady)
+
+                // Start opening an unplayable detached work, toggle play optimistically while
+                // opening, then let open fail.
+                val brokenWork =
+                    WorkDetails(
+                        work =
+                            WorkEntity(
+                                id = "w-broken",
+                                rj = null,
+                                title = "Broken",
+                                originalTitle = "Broken",
+                                sourceId = null,
+                            ),
+                        tracks =
+                            listOf(
+                                TrackEntity(
+                                    id = "t-broken",
+                                    workId = "w-broken",
+                                    title = "Missing",
+                                    fileName = "01.mp3",
+                                    relativePath = "01.mp3",
+                                    order = 1,
+                                    durationMs = 10_000L,
+                                    uri = "file:///missing.mp3",
+                                ),
+                            ),
+                        attachments = emptyList(),
+                    )
+                env.playback.playWork(brokenWork)
+                // Toggle play while opening is in flight before coroutines drain.
+                env.playback.togglePlay()
+                assertFalse(env.playback.state.value.playWhenReady)
+
+                runCurrent()
+                assertTrue(
+                    "Failed open must restore state.playWhenReady to live activePlayer.playWhenReady",
+                    env.playback.state.value.playWhenReady,
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun asmrCatalogControllerClearsFacetsWhenSwitchingSources() =
+        runTest(StandardTestDispatcher()) {
+            val controller =
+                app.whisp.ui.AsmrCatalogController(
+                    scope = backgroundScope,
+                    fetchPage = { query, _ ->
+                        if (query.sourceId == "s1") {
+                            AsmrPage(
+                                works =
+                                    listOf(
+                                        AsmrWork(
+                                            id = 1L,
+                                            title = "Work S1",
+                                            rj = "RJ000001",
+                                            artist = "Circle S1",
+                                            coverUrl = null,
+                                            facets =
+                                                listOf(
+                                                    AsmrFacet("circle", "Circle S1"),
+                                                    AsmrFacet("va", "VA S1"),
+                                                    AsmrFacet("tagw", "Tag S1"),
+                                                ),
+                                        ),
+                                    ),
+                                hasMore = false,
+                                totalCount = 1,
+                            )
+                        } else {
+                            AsmrPage(works = emptyList(), hasMore = false, totalCount = 0)
+                        }
+                    },
+                    rememberSearch = {},
+                )
+            controller.submit(AsmrQuery("s1"))
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (controller.facets.value.isEmpty() && System.currentTimeMillis() < deadline) {
+                runCurrent()
+                Thread.sleep(10)
+            }
+            assertTrue(controller.facets.value.any { it.name == "VA S1" })
+
+            controller.submit(AsmrQuery("s2"))
+            runCurrent()
+            assertTrue(
+                "Switching sources must clear previous source facets immediately",
+                controller.facets.value.isEmpty(),
+            )
+        }
+
+    @Test
+    fun positiveSubtitleOffsetHidesZeroStartCueDuringLeadInAndSchedulesBoundary() {
+        val cues = listOf(Cue(0L, 5_000L, "Opening line"))
+        // With +3000ms offset, at playback position 1000ms adjusted time is -2000ms (not yet
+        // active).
+        assertEquals(-1, SubtitleTimeline.current(cues, 1_000L - 3_000L))
+        // At 2850ms with +3000ms offset, adjusted time is -150ms -> boundary 0ms is 150ms away!
+        val delayMs =
+            PlaybackCoordinator.computeTimelinePollDelayMs(
+                positionMs = 2_850L,
+                durationMs = 60_000L,
+                speed = 1f,
+                cues = cues,
+                subtitleOffsetMs = 3_000L,
+            )
+        assertEquals(150L, delayMs)
+    }
+
+    @Test
+    fun rapidSubtitleOffsetUpdatesAlwaysPersistLatestValue() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val detail = seedWork(env, workId = "w-off")
+                val trackId = detail.tracks.first().id
+                val j1 =
+                    backgroundScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        env.library.setTrackSubtitleOffset(trackId, 250L)
+                    }
+                val j2 =
+                    backgroundScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        env.library.setTrackSubtitleOffset(trackId, 500L)
+                    }
+                val j3 =
+                    backgroundScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        env.library.setTrackSubtitleOffset(trackId, 750L)
+                    }
+                runCurrent()
+                j1.join()
+                j2.join()
+                j3.join()
+                assertEquals(750L, env.library.loadSubtitleOffset(trackId))
             } finally {
                 env.close()
             }

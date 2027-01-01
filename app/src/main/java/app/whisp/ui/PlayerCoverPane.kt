@@ -381,12 +381,15 @@ private fun SwipeableCoverArtwork(
             .pointerInput(swipeThresholdPx, reduced, haptics) {
                 val tracker = VelocityTracker()
                 var crossed = false
+                var seededVelocity = false
                 try {
                     detectHorizontalDragGestures(
                         onDragStart = {
                             settleJob?.cancel()
                             settleJob = null
+                            dragX = settleX.value
                             tracker.resetTracking()
+                            seededVelocity = false
                             crossed = false
                             dragging = true
                         },
@@ -413,6 +416,13 @@ private fun SwipeableCoverArtwork(
                             val next = (dragX + dragAmount).coerceIn(minX, maxX)
                             dragX = next
                             change.consume()
+                            if (!seededVelocity) {
+                                tracker.addPosition(
+                                    change.previousUptimeMillis,
+                                    change.previousPosition,
+                                )
+                                seededVelocity = true
+                            }
                             tracker.addPosition(change.uptimeMillis, change.position)
                             val nowCrossed =
                                 (next <= -swipeThresholdPx && currentHasNext) ||

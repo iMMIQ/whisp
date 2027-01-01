@@ -445,7 +445,13 @@ internal fun PlayerSheetsHost(
                 if (isExternalWork) null
                 else {
                     { nextOffset ->
-                        scope.launch { graph.library.setTrackSubtitleOffset(track.id, nextOffset) }
+                        graph.scope.launch(
+                            start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED,
+                        ) {
+                            withContext(NonCancellable) {
+                                graph.library.setTrackSubtitleOffset(track.id, nextOffset)
+                            }
+                        }
                     }
                 },
             onSpeedChange = playback::setPlaybackSpeed,

@@ -294,6 +294,7 @@ object LibraryIndexer {
         files: List<FileEntry>,
         sourceId: String,
         workOverride: WorkEntity? = null,
+        origin: String = SourceKind.LOCAL.raw,
     ): IndexedLibrary {
         val fileGroups =
             files.filterNot { it.directory }.groupBy { workOverride?.rj ?: rootOf(it.path) }
@@ -391,6 +392,7 @@ object LibraryIndexer {
                         originalTitle = title,
                         series = series,
                         coverId = cover,
+                        origin = origin,
                         sourceId = sourceId,
                     )
             for (res in resources) attachments.add(res.attachment)

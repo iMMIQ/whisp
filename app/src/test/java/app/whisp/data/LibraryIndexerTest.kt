@@ -347,4 +347,27 @@ class LibraryIndexerTest {
             )
         assertEquals(korIndexed.attachments.single().id, p2)
     }
+
+    @Test
+    fun indexPreservesRemoteSourceOriginKind() {
+        val smb =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry(
+                        "RJ00000040 NAS/01.mp3",
+                        "whisp-smb://s1/RJ00000040%20NAS/01.mp3",
+                        false,
+                    ),
+                ),
+                sourceId = "s1",
+                origin = SourceKind.SMB.raw,
+            )
+        assertEquals(SourceKind.SMB, smb.works.single().originKind)
+        val local =
+            LibraryIndexer.index(
+                listOf(FileEntry("RJ00000041 Local/01.mp3", "content://1", false)),
+                sourceId = "s2",
+            )
+        assertEquals(SourceKind.LOCAL, local.works.single().originKind)
+    }
 }

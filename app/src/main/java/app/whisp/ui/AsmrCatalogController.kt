@@ -56,6 +56,10 @@ class AsmrCatalogController(
 
     fun submit(next: AsmrQuery) {
         val previous = query.value
+        if (previous != null && previous.sourceId != next.sourceId) {
+            knownFacets.clear()
+            facets.value = emptyList()
+        }
         query.value = next
         if (next.mode == AsmrQueryMode.CATALOG && next.text.isNotBlank()) {
             scope.launch { rememberSearch(next.text) }
@@ -65,6 +69,11 @@ class AsmrCatalogController(
 
     /** Switches the active query without starting a request and cancels any in-flight work. */
     fun selectWithoutLoad(next: AsmrQuery) {
+        val previous = query.value
+        if (previous != null && previous.sourceId != next.sourceId) {
+            knownFacets.clear()
+            facets.value = emptyList()
+        }
         refreshJob?.cancel()
         refreshJob = null
         appendJob?.cancel()

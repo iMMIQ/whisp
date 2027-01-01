@@ -80,6 +80,8 @@ object LanDiscovery {
                     Dispatchers.IO.limitedParallelism(1).asExecutor()
                 } else null
             val infoCallbacks = ConcurrentHashMap<String, Any>()
+            val activeLegacyServices = HashMap<String, Long>()
+            val legacyGeneration = java.util.concurrent.atomic.AtomicLong(0L)
             val closed = AtomicBoolean(false)
             val callbackLock = Any()
 
@@ -103,11 +105,24 @@ object LanDiscovery {
             }
 
             val legacyQueue =
-                if (Build.VERSION.SDK_INT < 34) Channel<NsdServiceInfo>(Channel.UNLIMITED) else null
+                if (Build.VERSION.SDK_INT < 34)
+                    Channel<Triple<NsdServiceInfo, String, Long>>(Channel.UNLIMITED)
+                else null
             val legacyWorker = legacyQueue?.let { queue ->
                 launch {
-                    for (serviceInfo in queue) {
-                        resolveLegacySingle(nsd, serviceInfo, ::record)
+                    for ((serviceInfo, key, token) in queue) {
+                        val stillActive =
+                            synchronized(callbackLock) {
+                                !closed.get() && activeLegacyServices[key] == token
+                            }
+                        if (!stillActive) continue
+                        resolveLegacySingle(nsd, serviceInfo) { resolvedInfo, host ->
+                            synchronized(callbackLock) {
+                                if (!closed.get() && activeLegacyServices[key] == token) {
+                                    record(resolvedInfo, host)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -149,7 +164,14 @@ object LanDiscovery {
                                 onLost = { removeByName(rawName) },
                             )
                         } else {
-                            legacyQueue?.trySend(serviceInfo)
+                            val token =
+                                synchronized(callbackLock) {
+                                    if (closed.get()) return
+                                    val next = legacyGeneration.incrementAndGet()
+                                    activeLegacyServices[normalizedKey] = next
+                                    next
+                                }
+                            legacyQueue?.trySend(Triple(serviceInfo, normalizedKey, token))
                         }
                     }
 
@@ -159,6 +181,8 @@ object LanDiscovery {
                         synchronized(callbackLock) {
                             if (Build.VERSION.SDK_INT >= 34 && normalizedKey != null) {
                                 unregisterApi34Callback(nsd, infoCallbacks, normalizedKey)
+                            } else if (normalizedKey != null) {
+                                activeLegacyServices.remove(normalizedKey)
                             }
                             removeByName(rawName)
                         }
@@ -191,6 +215,7 @@ object LanDiscovery {
                         unregisterApi34Callbacks(nsd, infoCallbacks)
                     }
                     infoCallbacks.clear()
+                    activeLegacyServices.clear()
                 }
                 try {
                     nsd.stopServiceDiscovery(discoveryListener)

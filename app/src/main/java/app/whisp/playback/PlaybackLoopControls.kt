@@ -89,7 +89,7 @@ internal class PlaybackLoopControls(
                 ?: item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() && it != "正在收听" }
         scope.launch {
             val offsetMs = library.loadSubtitleOffset(trackId)
-            val cueIndex = SubtitleTimeline.anchor(cues, (pos - offsetMs).coerceAtLeast(0L))
+            val cueIndex = SubtitleTimeline.current(cues, pos - offsetMs)
             val title =
                 cues.getOrNull(cueIndex)?.text?.takeIf { it.isNotBlank() }
                     ?: fallbackTitle

@@ -92,7 +92,7 @@ internal fun rememberScrubCaptionProvider(
                     bookmarks
                         .minByOrNull { abs(it.positionMs - trackPosMs) }
                         ?.takeIf { abs(it.positionMs - trackPosMs) <= 2_500L }
-                val adjusted = (trackPosMs - subtitleOffsetMs).coerceAtLeast(0L)
+                val adjusted = trackPosMs - subtitleOffsetMs
                 val cueText =
                     if (cues.isNotEmpty())
                         cues.getOrNull(SubtitleTimeline.current(cues, adjusted))?.text
@@ -734,7 +734,7 @@ private fun LiveSubtitleTeaserPill(
                     val idx =
                         SubtitleTimeline.current(
                             subtitles.cues,
-                            (pos - subtitles.trackOffsetMs).coerceAtLeast(0L),
+                            pos - subtitles.trackOffsetMs,
                         )
                     subtitles.cues.getOrNull(idx)?.text
                 } else if (isActiveTrack && allowEmbeddedSubtitle) {

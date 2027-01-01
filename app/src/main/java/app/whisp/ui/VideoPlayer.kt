@@ -34,7 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -319,8 +319,8 @@ internal fun FullScreenVideo(
     }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { keyEvent ->
-            if (keyEvent.type != KeyEventType.KeyDown || locked) return@onPreviewKeyEvent false
+        Modifier.fillMaxSize().background(Color.Black).onKeyEvent { keyEvent ->
+            if (keyEvent.type != KeyEventType.KeyDown || locked) return@onKeyEvent false
             when (keyEvent.key) {
                 Key.Spacebar,
                 Key.MediaPlayPause -> {
@@ -328,15 +328,33 @@ internal fun FullScreenVideo(
                     interaction++
                     true
                 }
-                Key.DirectionLeft -> {
+                Key.MediaRewind -> {
                     if (active) playback.skip(-skipSeconds * 1000L)
                     interaction++
-                    true
+                    active
                 }
-                Key.DirectionRight -> {
+                Key.MediaFastForward -> {
                     if (active) playback.skip(skipSeconds * 1000L)
                     interaction++
-                    true
+                    active
+                }
+                Key.DirectionLeft -> {
+                    if (!controls && active) {
+                        playback.skip(-skipSeconds * 1000L)
+                        interaction++
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key.DirectionRight -> {
+                    if (!controls && active) {
+                        playback.skip(skipSeconds * 1000L)
+                        interaction++
+                        true
+                    } else {
+                        false
+                    }
                 }
                 Key.Escape -> {
                     exit()

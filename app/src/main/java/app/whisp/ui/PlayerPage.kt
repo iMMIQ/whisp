@@ -27,7 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -502,24 +502,23 @@ internal fun PlayerPage(
                         }
                         .background(bg)
                         .navigationBarsPadding()
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type != KeyEventType.KeyDown)
-                                return@onPreviewKeyEvent false
+                        .onKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
                             when (keyEvent.key) {
                                 Key.Spacebar,
                                 Key.MediaPlayPause -> {
                                     playback.togglePlay()
                                     true
                                 }
-                                Key.DirectionLeft -> {
+                                Key.MediaRewind -> {
                                     if (shownTrack != null)
                                         playback.skip(-settings.skipSeconds * 1000L)
-                                    true
+                                    shownTrack != null
                                 }
-                                Key.DirectionRight -> {
+                                Key.MediaFastForward -> {
                                     if (shownTrack != null)
                                         playback.skip(settings.skipSeconds * 1000L)
-                                    true
+                                    shownTrack != null
                                 }
                                 Key.Escape -> {
                                     back()
@@ -903,8 +902,12 @@ internal fun PlayerPage(
                         if (isExternalWork) null
                         else {
                             { nextOffset ->
-                                scope.launch {
-                                    graph.library.setTrackSubtitleOffset(track.id, nextOffset)
+                                graph.scope.launch(
+                                    start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED,
+                                ) {
+                                    withContext(NonCancellable) {
+                                        graph.library.setTrackSubtitleOffset(track.id, nextOffset)
+                                    }
                                 }
                             }
                         },
@@ -987,7 +990,7 @@ private fun FullscreenVideoHost(
                 val pos =
                     if (state.trackId == track.id) timeline.value + clipStartMs
                     else fallbackPosition
-                val current = SubtitleTimeline.current(cues, (pos - trackOffsetMs).coerceAtLeast(0))
+                val current = SubtitleTimeline.current(cues, pos - trackOffsetMs)
                 val matched = displayCues.getOrNull(current)
                 if (matched != null) matched.text to matched.secondaryText
                 else

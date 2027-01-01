@@ -371,46 +371,56 @@ class PlaybackCoordinator(
                     )
                     .buildAsync()
                     .also { controllerFuture = it }
-        if (!future.isDone) {
-            controllerWaiters++
-            try {
-                withTimeout(10_000L) {
-                    suspendCancellableCoroutine<Unit> { continuation ->
-                        future.addListener(
-                            {
-                                try {
-                                    future.get()
-                                    if (continuation.isActive) continuation.resume(Unit)
-                                } catch (e: Exception) {
-                                    if (controllerFuture === future) {
-                                        MediaController.releaseFuture(future)
-                                        controllerFuture = null
-                                    }
-                                    if (continuation.isActive) continuation.resumeWithException(e)
-                                }
-                            },
-                            { runnable -> scope.launch { runnable.run() } },
-                        )
-                    }
+        suspend fun releaseIfLastWaiter() {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                if (activePlayer == null && controllerFuture === future && controllerWaiters <= 1) {
+                    MediaController.releaseFuture(future)
+                    controllerFuture = null
                 }
-            } catch (e: CancellationException) {
-                // Always run MediaController.releaseFuture on the Main application looper.
-                withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    if (
-                        activePlayer == null &&
-                            controllerFuture === future &&
-                            controllerWaiters <= 1
-                    ) {
-                        MediaController.releaseFuture(future)
-                        controllerFuture = null
-                    }
-                }
-                throw e
-            } finally {
-                controllerWaiters = (controllerWaiters - 1).coerceAtLeast(0)
             }
         }
-        return activePlayer ?: withTimeout(10_000L) { playerFlow.filterNotNull().first() }
+        controllerWaiters++
+        try {
+            if (!future.isDone) {
+                val connected =
+                    withTimeoutOrNull(10_000L) {
+                        suspendCancellableCoroutine<Unit> { continuation ->
+                            future.addListener(
+                                {
+                                    try {
+                                        future.get()
+                                        if (continuation.isActive) continuation.resume(Unit)
+                                    } catch (e: Exception) {
+                                        if (controllerFuture === future) {
+                                            MediaController.releaseFuture(future)
+                                            controllerFuture = null
+                                        }
+                                        if (continuation.isActive) {
+                                            continuation.resumeWithException(e)
+                                        }
+                                    }
+                                },
+                                { runnable -> scope.launch { runnable.run() } },
+                            )
+                        }
+                    }
+                if (connected == null) {
+                    releaseIfLastWaiter()
+                    throw IllegalStateException("播放服务连接超时")
+                }
+            }
+            return activePlayer
+                ?: withTimeoutOrNull(10_000L) { playerFlow.filterNotNull().first() }
+                ?: run {
+                    releaseIfLastWaiter()
+                    throw IllegalStateException("播放服务响应超时")
+                }
+        } catch (e: CancellationException) {
+            releaseIfLastWaiter()
+            throw e
+        } finally {
+            controllerWaiters = (controllerWaiters - 1).coerceAtLeast(0)
+        }
     }
 
     /**
@@ -492,7 +502,7 @@ class PlaybackCoordinator(
             val realToNextSec = (mediaToNextSec / safeSpeed).toLong().coerceAtLeast(1L)
             if (cues.isNotEmpty()) {
                 val absolutePos = safePos + clipStartMs.coerceAtLeast(0L)
-                val adjustedPos = (absolutePos - subtitleOffsetMs).coerceAtLeast(0L)
+                val adjustedPos = absolutePos - subtitleOffsetMs
                 val nextBoundary = nextCueBoundaryMs(cues, adjustedPos)
                 val realToNextCue =
                     if (nextBoundary != null) {
@@ -829,6 +839,13 @@ class PlaybackCoordinator(
 
     internal fun reportError(message: String) {
         error.value = message
+    }
+
+    internal fun syncPlayWhenReadyFromPlayer() {
+        val actual = activePlayer?.playWhenReady == true
+        if (state.value.playWhenReady != actual) {
+            state.update { it.copy(playWhenReady = actual) }
+        }
     }
 
     internal fun refreshFromPlayer(player: Player, queueDirty: Boolean = true) {

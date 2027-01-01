@@ -477,7 +477,6 @@ internal fun SourcesPage(
             AsmrServerSheet(
                 graph = graph,
                 existing = editing,
-                onChanged = { id -> graph.refreshAsmrCatalogs(id, clearItems = true) },
                 onSaved = { id ->
                     asmrSheetOpen = false
                     editingAsmrSourceId = null

@@ -139,7 +139,7 @@ class LibrarySync(
             }
             val indexed = run {
                 val entries = sources.walk(source)
-                val built = LibraryIndexer.index(entries, id)
+                val built = LibraryIndexer.index(entries, id, origin = source.kind)
                 Log.i(
                     "WhispScan",
                     "Listed ${entries.size} files; indexed ${built.works.size} works, ${built.tracks.size} tracks",

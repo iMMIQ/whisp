@@ -174,6 +174,7 @@ internal fun WhispImageLightbox(
                             settlingDismiss = false
                         }
                         val velocityTracker = VelocityTracker()
+                        var seededVelocity = false
                         var crossedThreshold = false
                         var dismissing = false
                         var zoomingOrPanning = false
@@ -200,6 +201,7 @@ internal fun WhispImageLightbox(
                             ) {
                                 zoomingOrPanning = true
                                 dismissing = false
+                                seededVelocity = false
                                 val nextScale = (liveScale * zoomChange).coerceIn(1f, 4f)
                                 val clamped =
                                     clampOffset(
@@ -220,6 +222,13 @@ internal fun WhispImageLightbox(
                                 dismissing = true
                                 val nextY = liveDismissY + panChange.y
                                 event.changes.firstOrNull()?.let {
+                                    if (!seededVelocity) {
+                                        velocityTracker.addPosition(
+                                            it.previousUptimeMillis,
+                                            it.previousPosition,
+                                        )
+                                        seededVelocity = true
+                                    }
                                     velocityTracker.addPosition(it.uptimeMillis, it.position)
                                     if (it.positionChanged()) it.consume()
                                 }

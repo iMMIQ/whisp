@@ -214,7 +214,7 @@ internal fun PlayerSubtitles(
                         scrubPreviewState.value?.let { it + clipStartMs }
                             ?: if (activeTrackId == track.id) timeline.value + clipStartMs
                             else fallbackPosition
-                    val position = (pos - subtitles.trackOffsetMs).coerceAtLeast(0)
+                    val position = pos - subtitles.trackOffsetMs
                     SubtitleTimeline.anchor(subtitles.cues, position) to
                         SubtitleTimeline.current(subtitles.cues, position)
                 }

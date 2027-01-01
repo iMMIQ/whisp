@@ -123,27 +123,35 @@ class LibraryStore(
 
     private val orphanSyncMutex = Mutex()
     private var syncedOrphanOverflow: Set<String>? = null
+    private val subtitleOffsetLocks = KeyedMutex<String>()
+    private val latestSubtitleOffsetTargets = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    private suspend fun prepareOrphanQueryArgs(
-        orphanIds: Set<String>,
-    ): Pair<Boolean, List<String>> {
-        val inline = orphanIds.take(800)
-        val overflowSet = if (orphanIds.size > 800) orphanIds.drop(800).toSet() else emptySet()
-        orphanSyncMutex.withLock {
-            if (overflowSet != syncedOrphanOverflow) {
-                if (overflowSet.isNotEmpty()) {
-                    val rows = overflowSet.map { OrphanOfflineCacheEntity(it) }
-                    database.withTransaction {
-                        dao.clearOrphanOfflineCache()
-                        rows.chunked(500).forEach { dao.putOrphanOfflineCache(it) }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val syncedOrphanQueryArgs: SharedFlow<Pair<Boolean, List<String>>> by lazy {
+        orphanOfflineWorkIds
+            .mapLatest { orphanIds ->
+                val inline = orphanIds.take(800)
+                val overflowSet =
+                    if (orphanIds.size > 800) orphanIds.drop(800).toSet() else emptySet()
+                orphanSyncMutex.withLock {
+                    if (orphanIds != orphanOfflineWorkIds.value) return@withLock
+                    if (overflowSet != syncedOrphanOverflow) {
+                        if (overflowSet.isNotEmpty()) {
+                            val rows = overflowSet.map { OrphanOfflineCacheEntity(it) }
+                            database.withTransaction {
+                                dao.clearOrphanOfflineCache()
+                                rows.chunked(500).forEach { dao.putOrphanOfflineCache(it) }
+                            }
+                        } else if (syncedOrphanOverflow != null || dao.hasOrphanOfflineCache()) {
+                            dao.clearOrphanOfflineCache()
+                        }
+                        syncedOrphanOverflow = overflowSet
                     }
-                } else if (syncedOrphanOverflow != null || dao.hasOrphanOfflineCache()) {
-                    dao.clearOrphanOfflineCache()
                 }
-                syncedOrphanOverflow = overflowSet
+                inline.isNotEmpty() to inline.ifEmpty { listOf("") }
             }
-        }
-        return inline.isNotEmpty() to inline.ifEmpty { listOf("") }
+            .distinctUntilChanged()
+            .shareIn(scope, SharingStarted.WhileSubscribed(5_000L), replay = 1)
     }
 
     val workCountsBySource: StateFlow<Map<String, Int>> by lazy {
@@ -155,22 +163,16 @@ class LibraryStore(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val visibleWorkCount: StateFlow<Int> by lazy {
-        orphanOfflineWorkIds
-            .flatMapLatest { orphanIds ->
-                val (hasOrphan, list) = prepareOrphanQueryArgs(orphanIds)
-                dao.observeVisibleWorkCount(hasOrphan, list)
-            }
+        syncedOrphanQueryArgs
+            .flatMapLatest { (hasOrphan, list) -> dao.observeVisibleWorkCount(hasOrphan, list) }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), 0)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val seriesSummaries: StateFlow<List<SeriesSummary>> by lazy {
-        orphanOfflineWorkIds
-            .flatMapLatest { orphanIds ->
-                val (hasOrphan, list) = prepareOrphanQueryArgs(orphanIds)
-                dao.observeSeriesSummaries(hasOrphan, list)
-            }
+        syncedOrphanQueryArgs
+            .flatMapLatest { (hasOrphan, list) -> dao.observeSeriesSummaries(hasOrphan, list) }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
     }
@@ -324,9 +326,8 @@ class LibraryStore(
             val needsProgressTable =
                 filter.listenFilter != ListenFilter.ALL || sort == LibrarySort.RECENT
             val cached =
-                orphanOfflineWorkIds
-                    .flatMapLatest { orphanIds ->
-                        val (hasOrphan, orphanList) = prepareOrphanQueryArgs(orphanIds)
+                syncedOrphanQueryArgs
+                    .flatMapLatest { (hasOrphan, orphanList) ->
                         val trimmed = filter.query.trim()
                         val fts = if (trimmed.isNotEmpty()) buildFtsQueryOrNull(trimmed) else null
                         val like = if (trimmed.isNotEmpty()) escapeLikePattern(trimmed) else null
@@ -533,8 +534,7 @@ class LibraryStore(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeWorksByRj(rj: String): Flow<List<WorkEntity>> =
-        orphanOfflineWorkIds.flatMapLatest { orphanIds ->
-            val (hasOrphan, list) = prepareOrphanQueryArgs(orphanIds)
+        syncedOrphanQueryArgs.flatMapLatest { (hasOrphan, list) ->
             dao.observeWorksByRj(rj, hasOrphan, list)
         }
 
@@ -600,7 +600,11 @@ class LibraryStore(
 
     suspend fun setTrackSubtitleOffset(trackId: String, offsetMs: Long) {
         val clamped = offsetMs.coerceIn(-10_000L, 10_000L)
-        dao.upsertTrackSubtitleOffset(trackId, clamped, System.currentTimeMillis())
+        latestSubtitleOffsetTargets[trackId] = clamped
+        subtitleOffsetLocks.withLock(trackId) {
+            val latest = latestSubtitleOffsetTargets[trackId] ?: clamped
+            dao.upsertTrackSubtitleOffset(trackId, latest, System.currentTimeMillis())
+        }
     }
 
     suspend fun setTrackSubtitleSelection(trackId: String, selection: TrackSubtitleSelection?) {

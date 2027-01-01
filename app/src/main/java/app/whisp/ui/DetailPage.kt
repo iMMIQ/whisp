@@ -584,7 +584,7 @@ internal fun WorkDetailScreen(
                         onOpenAsmrReview = { showAsmrReviewSheet = true },
                         onOpenPreviewServerSheet = {
                             serverSheetSourceId = asmrSourceForReview?.id
-                            showPreviewServerSheet = true
+                            showReviewServerSheet = true
                         },
                         onOpenWork = openWork,
                         onLinkSiblingSubtitles = ::linkSiblingSubtitles,
@@ -760,7 +760,7 @@ internal fun WorkDetailScreen(
                             onOpenAsmrReview = { showAsmrReviewSheet = true },
                             onOpenPreviewServerSheet = {
                                 serverSheetSourceId = asmrSourceForReview?.id
-                                showPreviewServerSheet = true
+                                showReviewServerSheet = true
                             },
                             onOpenWork = openWork,
                             onLinkSiblingSubtitles = ::linkSiblingSubtitles,

@@ -125,6 +125,7 @@ internal fun AsmrServerSheet(
                         infoMessage =
                             if (cleared) "已切换至 ${best.host}（${best.latencyMs} ms），跨站点凭证已清除"
                             else "已切换至最快节点 ${best.host}（${best.latencyMs} ms）"
+                        graph.refreshAsmrCatalogs(src.id, clearItems = true)
                         onChanged(src.id)
                     } else {
                         infoMessage = "当前最快节点：${best.host}（${best.latencyMs} ms）"
@@ -144,6 +145,7 @@ internal fun AsmrServerSheet(
             val cleared = graph.library.switchAsmrMirror(src.id, preset)
             val host = preset.toHttpUrlOrNull()?.host ?: preset
             infoMessage = if (cleared) "已切换至 $host，跨站点登录凭证已清除" else "已切换节点至 $host"
+            graph.refreshAsmrCatalogs(src.id, clearItems = true)
             onChanged(src.id)
         }
     }
@@ -282,6 +284,7 @@ internal fun AsmrServerSheet(
                                 runBusy("会话校验失败") {
                                     val session = graph.library.verifyAsmrSession(liveSource.id)
                                     infoMessage = "会话有效：${session.username.ifBlank { "已认证" }}"
+                                    graph.refreshAsmrCatalogs(liveSource.id, clearItems = true)
                                     onChanged(liveSource.id)
                                 }
                             },
@@ -296,6 +299,7 @@ internal fun AsmrServerSheet(
                                 runBusy("退出失败") {
                                     graph.library.logoutAsmrOne(liveSource.id)
                                     infoMessage = "已退出当前账号"
+                                    graph.refreshAsmrCatalogs(liveSource.id, clearItems = true)
                                     onChanged(liveSource.id)
                                 }
                             },
@@ -348,6 +352,7 @@ internal fun AsmrServerSheet(
                             activeSourceId = targetId
                             passwordInput = ""
                             infoMessage = "登录成功：${session.username}"
+                            graph.refreshAsmrCatalogs(targetId, clearItems = true)
                             onChanged(targetId)
                             if (existing == null) onSaved(targetId)
                         }
@@ -459,6 +464,7 @@ internal fun AsmrServerSheet(
                                     } else {
                                         graph.library.addAsmrOne(name, root, manualToken.trim())
                                     }
+                                graph.refreshAsmrCatalogs(id, clearItems = true)
                                 onChanged(id)
                                 onSaved(id)
                             }

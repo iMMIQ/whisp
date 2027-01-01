@@ -137,14 +137,23 @@ private class PdfSession(
                 runCatching {
                     renderer.openPage(index).use { page ->
                         val aspect =
-                            if (page.width > 0) page.height.toFloat() / page.width.toFloat()
-                            else 1.414f
+                            if (page.width > 0 && page.height > 0) {
+                                page.height.toFloat() / page.width.toFloat()
+                            } else {
+                                1.414f
+                            }
                         if (page.width > 0 && page.height > 0) {
-                            aspectRatios[index] =
-                                (page.width.toFloat() / page.height.toFloat()).coerceIn(0.35f, 2.5f)
+                            aspectRatios[index] = page.width.toFloat() / page.height.toFloat()
                         }
-                        val height = (width * aspect).toInt().coerceIn(320, 4096)
-                        val bitmap = createBitmap(width, height)
+                        val desiredHeight = (width * aspect).toInt()
+                        val (renderWidth, renderHeight) =
+                            if (desiredHeight > 4096) {
+                                val scaledW = (4096f / aspect).toInt().coerceIn(240, width)
+                                scaledW to 4096
+                            } else {
+                                width to desiredHeight.coerceAtLeast(1)
+                            }
+                        val bitmap = createBitmap(renderWidth, renderHeight)
                         Canvas(bitmap).drawColor(AndroidColor.WHITE)
                         page.render(
                             bitmap,
@@ -575,11 +584,19 @@ private fun PdfPageCard(
     nightInvert: Boolean,
 ) {
     var bitmap by remember(session, pageIndex) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(session, pageIndex, targetWidthPx) {
-        bitmap = session.renderPage(pageIndex, targetWidthPx)
+    var failed by remember(session, pageIndex) { mutableStateOf(false) }
+    var retryTick by remember(session, pageIndex) { mutableIntStateOf(0) }
+    LaunchedEffect(session, pageIndex, targetWidthPx, retryTick) {
+        failed = false
+        val rendered = session.renderPage(pageIndex, targetWidthPx)
+        if (rendered != null) {
+            bitmap = rendered
+        } else if (bitmap == null) {
+            failed = true
+        }
     }
     val shape = RoundedCornerShape(12.dp)
-    val cachedAspect = session.cachedWidthOverHeight(pageIndex)
+    val cachedAspect = session.cachedWidthOverHeight(pageIndex).coerceIn(0.15f, 4.0f)
     Box(
         Modifier.fillMaxWidth()
             .clip(shape)
@@ -597,8 +614,22 @@ private fun PdfPageCard(
                 contentDescription = "第 ${pageIndex + 1} 页",
                 contentScale = ContentScale.FillWidth,
                 colorFilter = if (nightInvert) NightInvertColorFilter else null,
-                modifier = Modifier.fillMaxWidth().aspectRatio(aspect.coerceIn(0.35f, 2.5f)),
+                modifier = Modifier.fillMaxWidth().aspectRatio(aspect.coerceAtLeast(0.05f)),
             )
+        } else if (failed) {
+            Column(
+                Modifier.fillMaxWidth().aspectRatio(cachedAspect).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    "第 ${pageIndex + 1} 页渲染失败",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = whispColors.textSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                FilledTonalButton(onClick = { retryTick++ }) { Text("重试") }
+            }
         } else {
             Box(
                 Modifier.fillMaxWidth().aspectRatio(cachedAspect),

@@ -48,8 +48,10 @@ internal fun AsmrOnePage(
 ) {
     val catalog = remember(graph, catalogScopeKey) { graph.asmrCatalogFor(catalogScopeKey) }
     val active by catalog.query.collectAsStateWithLifecycle()
-    val state by catalog.state.collectAsStateWithLifecycle()
+    val rawState by catalog.state.collectAsStateWithLifecycle()
+    val sourceMatches = active?.sourceId == sourceId
     val query = active?.takeIf { it.sourceId == sourceId } ?: AsmrQuery(sourceId)
+    val state = if (sourceMatches) rawState else AsmrCatalogState(refreshing = true)
     val sources by graph.library.sourceList.collectAsStateWithLifecycle()
     val source = remember(sources, sourceId) { sources.firstOrNull { it.id == sourceId } }
     val isLoggedIn = source?.secret?.isNotBlank() == true
@@ -66,7 +68,8 @@ internal fun AsmrOnePage(
         rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf<Boolean?>(null) }
     val useListView = listViewOverride ?: (query.searching || query.isReviews || query.isPlaylist)
     val history by graph.settings.asmrSearchHistory.collectAsStateWithLifecycle()
-    val facets by catalog.facets.collectAsStateWithLifecycle()
+    val rawFacets by catalog.facets.collectAsStateWithLifecycle()
+    val facets = if (sourceMatches) rawFacets else emptyList()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val haptics = rememberWhispHaptics()
@@ -94,19 +97,6 @@ internal fun AsmrOnePage(
 
     var displayedQuery by
         rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf(encodeAsmrQuery(query)) }
-    LaunchedEffect(query, useListView, requiresAuthForActiveTab, scrollTopNonce) {
-        val encoded = encodeAsmrQuery(query)
-        val queryChanged = displayedQuery != encoded
-        val needsScroll = queryChanged || scrollTopNonce != handledScrollNonce
-        if (queryChanged) {
-            text = query.text
-        }
-        if (needsScroll && !requiresAuthForActiveTab) {
-            if (useListView) list.scrollToItem(0) else grid.scrollToItem(0)
-        }
-        if (queryChanged) displayedQuery = encoded
-        handledScrollNonce = scrollTopNonce
-    }
     LaunchedEffect(sourceId, initialFacet, catalog) {
         val saved = decodeAsmrQuery(displayedQuery)?.takeIf { it.sourceId == sourceId }
         if (catalog.query.value == null && saved != null && saved != AsmrQuery(sourceId)) {
@@ -116,6 +106,20 @@ internal fun AsmrOnePage(
         } else if (catalog.query.value?.sourceId != sourceId) {
             catalog.submit(saved ?: AsmrQuery(sourceId))
         }
+    }
+    LaunchedEffect(active, useListView, requiresAuthForActiveTab, scrollTopNonce) {
+        val matchedActive = active?.takeIf { it.sourceId == sourceId } ?: return@LaunchedEffect
+        val encoded = encodeAsmrQuery(matchedActive)
+        val queryChanged = displayedQuery != encoded
+        val needsScroll = queryChanged || scrollTopNonce != handledScrollNonce
+        if (queryChanged) {
+            text = matchedActive.text
+        }
+        if (needsScroll && !requiresAuthForActiveTab) {
+            if (useListView) list.scrollToItem(0) else grid.scrollToItem(0)
+        }
+        if (queryChanged) displayedQuery = encoded
+        handledScrollNonce = scrollTopNonce
     }
 
     // Trigger next-page pagination when scrolling near the end of either list or grid.
@@ -411,7 +415,7 @@ internal fun AsmrOnePage(
                         !requiresAuthForActiveTab
                 ) {
                     WhispErrorBanner(
-                        message = if (state.authRequired) state.refreshError ?: "登录已过期" else "刷新失败",
+                        message = if (state.authRequired) state.refreshError else "刷新失败",
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
                         if (state.authRequired) {
@@ -580,7 +584,6 @@ internal fun AsmrOnePage(
         AsmrServerSheet(
             graph = graph,
             existing = source,
-            onChanged = { graph.refreshAsmrCatalogs(sourceId, clearItems = true) },
             onSaved = { showServerSheet = false },
             onDismiss = { showServerSheet = false },
         )

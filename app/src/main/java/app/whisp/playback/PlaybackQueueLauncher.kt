@@ -65,6 +65,7 @@ internal class PlaybackQueueLauncher(
         openJob = null
         cancelPendingAppends()
         coordinator.openingTrackId.value = null
+        coordinator.syncPlayWhenReadyFromPlayer()
     }
 
     private fun launchOpen(
@@ -86,6 +87,7 @@ internal class PlaybackQueueLauncher(
             } finally {
                 if (openJob === currentCoroutineContext()[Job]) {
                     coordinator.openingTrackId.value = null
+                    coordinator.syncPlayWhenReadyFromPlayer()
                 }
             }
         }
