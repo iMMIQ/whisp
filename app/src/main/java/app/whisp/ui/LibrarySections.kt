@@ -227,6 +227,7 @@ internal fun PlaylistTabContent(
     playlists: List<PlaylistSummary>,
     state: LazyListState,
     modifier: Modifier = Modifier,
+    searching: Boolean = false,
     onCreate: () -> Unit,
     onOpen: (PlaylistSummary) -> Unit,
     onPlay: (PlaylistSummary) -> Unit,
@@ -235,15 +236,23 @@ internal fun PlaylistTabContent(
     val reduced = LocalReducedMotion.current
     if (playlists.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            WhispEmptyState(
-                icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
-                title = "暂无自定义歌单",
-                subtitle = "把不同作品的曲目或片段加入同一歌单播放",
-            ) {
-                FilledTonalButton(onClick = onCreate) {
-                    Icon(WhispIcons.Outlined.Add, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("新建歌单")
+            if (searching) {
+                WhispEmptyState(
+                    icon = WhispIcons.Outlined.Search,
+                    title = "未找到匹配的歌单",
+                    subtitle = "试试其他关键词或清空搜索",
+                )
+            } else {
+                WhispEmptyState(
+                    icon = WhispIcons.AutoMirrored.Outlined.QueueMusic,
+                    title = "暂无自定义歌单",
+                    subtitle = "把不同作品的曲目或片段加入同一歌单播放",
+                ) {
+                    FilledTonalButton(onClick = onCreate) {
+                        Icon(WhispIcons.Outlined.Add, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("新建歌单")
+                    }
                 }
             }
         }

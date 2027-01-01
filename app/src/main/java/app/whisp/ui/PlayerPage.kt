@@ -895,7 +895,6 @@ internal fun PlayerPage(
                 val canSearchSubtitles =
                     displayCues.isNotEmpty() ||
                         subtitleCandidates.isNotEmpty() ||
-                        hasAnySubtitles ||
                         detail.attachments.any { it.kind == "subtitle" }
                 LiveSubtitleTuneOverlay(
                     settings = settings,

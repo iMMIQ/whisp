@@ -21,7 +21,7 @@ object DlsiteFileTree {
         fun resourceInfo(optimized: JsonObject): Pair<String, Long> {
             val name = optimized.str("name")
             require(safeNamePattern.matches(name) && !name.contains("..")) { "DLsite 文件标识无效" }
-            val size = optimized["length"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(0) ?: 0L
+            val size = (optimized["length"] as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0) ?: 0L
             return "dlsite-resource://${work.workno}/optimized/$name" to size
         }
 
@@ -84,7 +84,7 @@ object DlsiteFileTree {
                             .filter(String::isNotBlank)
                             .joinToString("/")
                     val id = stableId("${entity.id}|$uniquePath|$hash")
-                    val seconds = optimized["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                    val seconds = (optimized["duration"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
                     val subtitleId =
                         audio.str("vtt").takeIf(String::isNotBlank)?.let {
                             subtitle(

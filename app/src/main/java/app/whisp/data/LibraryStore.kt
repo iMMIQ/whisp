@@ -233,11 +233,17 @@ class LibraryStore(
 
     private fun scheduleIdleEviction(key: PagedWorksKey, entry: CachedPagedWorks) {
         entry.idleJob?.cancel()
-        entry.idleJob = scope.launch {
+        var scheduled: Job? = null
+        scheduled = scope.launch {
             delay(15_000L)
             val shouldCancel =
                 synchronized(pagedWorksCache) {
-                    if (entry.activeCollectors.get() == 0) {
+                    if (
+                        entry.idleJob === scheduled &&
+                            entry.activeCollectors.get() == 0 &&
+                            !entry.evicted.get()
+                    ) {
+                        entry.idleJob = null
                         if (pagedWorksCache[key] === entry) pagedWorksCache.remove(key)
                         entry.evicted.set(true)
                         true
@@ -247,6 +253,7 @@ class LibraryStore(
                 }
             if (shouldCancel) entry.cacheScope.cancel()
         }
+        entry.idleJob = scheduled
     }
 
     private val pagedWorksCache: LinkedHashMap<PagedWorksKey, CachedPagedWorks> =
@@ -262,16 +269,20 @@ class LibraryStore(
                             entry.idleJob?.cancel()
                             // Grace window so a caller that just received this flow can still
                             // start collecting before the evicted scope is torn down.
-                            entry.idleJob = scope.launch {
+                            var graceJob: Job? = null
+                            graceJob = scope.launch {
                                 delay(5_000L)
                                 val shouldCancel =
                                     synchronized(pagedWorksCache) {
-                                        entry.activeCollectors.get() == 0 && entry.evicted.get()
+                                        entry.idleJob === graceJob &&
+                                            entry.activeCollectors.get() == 0 &&
+                                            entry.evicted.get()
                                     }
                                 if (shouldCancel) {
                                     entry.cacheScope.cancel()
                                 }
                             }
+                            entry.idleJob = graceJob
                         }
                     }
                     return true

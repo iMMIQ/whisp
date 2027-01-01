@@ -121,11 +121,23 @@ internal fun AsmrServerSheet(
                     root = best.root
                     val src = currentLiveSource
                     if (src != null && src.root.trimEnd('/') != best.root.trimEnd('/')) {
+                        val oldHost = src.root.toHttpUrlOrNull()?.host.orEmpty()
+                        val newHost = best.root.toHttpUrlOrNull()?.host.orEmpty()
+                        val clusterChanged =
+                            oldHost.isNotEmpty() &&
+                                newHost.isNotEmpty() &&
+                                !AsmrOneClient.sameTrustCluster(oldHost, newHost)
                         val cleared = graph.library.switchAsmrMirror(src.id, best.root)
+                        val resetUserScoped = cleared || clusterChanged
                         infoMessage =
                             if (cleared) "已切换至 ${best.host}（${best.latencyMs} ms），跨站点凭证已清除"
                             else "已切换至最快节点 ${best.host}（${best.latencyMs} ms）"
-                        graph.refreshAsmrCatalogs(src.id, clearItems = true)
+                        graph.refreshAsmrCatalogs(
+                            src.id,
+                            clearItems = true,
+                            resetPlaylist = resetUserScoped,
+                            resetReviews = resetUserScoped,
+                        )
                         onChanged(src.id)
                     } else {
                         infoMessage = "当前最快节点：${best.host}（${best.latencyMs} ms）"
@@ -142,10 +154,22 @@ internal fun AsmrServerSheet(
         val src = liveSource ?: return
         if (src.root.trimEnd('/') == preset.trimEnd('/') || busy) return
         runBusy("切换节点失败", clearInfo = false) {
+            val oldHost = src.root.toHttpUrlOrNull()?.host.orEmpty()
+            val newHost = preset.toHttpUrlOrNull()?.host.orEmpty()
+            val clusterChanged =
+                oldHost.isNotEmpty() &&
+                    newHost.isNotEmpty() &&
+                    !AsmrOneClient.sameTrustCluster(oldHost, newHost)
             val cleared = graph.library.switchAsmrMirror(src.id, preset)
-            val host = preset.toHttpUrlOrNull()?.host ?: preset
+            val resetUserScoped = cleared || clusterChanged
+            val host = newHost.ifEmpty { preset }
             infoMessage = if (cleared) "已切换至 $host，跨站点登录凭证已清除" else "已切换节点至 $host"
-            graph.refreshAsmrCatalogs(src.id, clearItems = true)
+            graph.refreshAsmrCatalogs(
+                src.id,
+                clearItems = true,
+                resetPlaylist = resetUserScoped,
+                resetReviews = resetUserScoped,
+            )
             onChanged(src.id)
         }
     }

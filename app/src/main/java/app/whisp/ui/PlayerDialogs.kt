@@ -1486,7 +1486,14 @@ internal fun PlayerMoreSheet(
             }
             Spacer(Modifier.height(4.dp))
             onOpenDetail?.let { openDetail ->
-                actionRow(WhispIcons.Outlined.Info, "查看作品详情", "简介、声优、标签、台本与特典", openDetail)
+                WhispSheetRow(
+                    icon = WhispIcons.Outlined.Info,
+                    title = "查看作品详情",
+                    subtitle = "简介、声优、标签、台本与特典",
+                ) {
+                    onDismiss()
+                    openDetail()
+                }
             }
             if (hasWorkSubtitles) {
                 actionRow(

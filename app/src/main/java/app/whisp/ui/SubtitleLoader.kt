@@ -81,6 +81,7 @@ class SubtitleLoader(
     private var lastSelection: TrackSubtitleSelection? = null
     private var lastDefaultSubtitleId: String? = null
     private var selectionInitializedForTrack: String? = null
+    private var roomObservedForTrack: String? = null
 
     init {
         scope.launch {
@@ -131,6 +132,7 @@ class SubtitleLoader(
                     val active = currentTrackId ?: return@collect
                     if (trackId != active) return@collect
                     activeSubtitleOffsetMs.value = offsetMs
+                    roomObservedForTrack = active
                     if (selectionInitializedForTrack != active) {
                         selectionInitializedForTrack = active
                         lastSelection = next
@@ -325,6 +327,7 @@ class SubtitleLoader(
             lastSelection = null
             lastDefaultSubtitleId = null
             selectionInitializedForTrack = null
+            roomObservedForTrack = null
         }
         cues.value = emptyList()
         displayCues.value = emptyList()
@@ -343,12 +346,27 @@ class SubtitleLoader(
                 try {
                     val track = library.track(id) ?: return@launch
                     val effectiveSelection = library.loadSubtitleSelection(id)
+                    val resolvedSelection: TrackSubtitleSelection?
+                    val resolvedDefaultSubId: String?
                     if (currentTrackId == id) {
-                        selectionInitializedForTrack = id
-                        lastSelection = effectiveSelection
-                        lastDefaultSubtitleId = track.subtitleId
+                        if (roomObservedForTrack == id) {
+                            resolvedSelection = lastSelection
+                            resolvedDefaultSubId = lastDefaultSubtitleId
+                        } else {
+                            selectionInitializedForTrack = id
+                            lastSelection = effectiveSelection
+                            lastDefaultSubtitleId = track.subtitleId
+                            resolvedSelection = effectiveSelection
+                            resolvedDefaultSubId = track.subtitleId
+                        }
+                    } else {
+                        return@launch
                     }
-                    val (primaryId, secondaryId) = resolveSubtitleIds(track, effectiveSelection)
+                    val effectiveTrack =
+                        if (track.subtitleId == resolvedDefaultSubId) track
+                        else track.copy(subtitleId = resolvedDefaultSubId)
+                    val (primaryId, secondaryId) =
+                        resolveSubtitleIds(effectiveTrack, resolvedSelection)
                     if (currentTrackId == id) {
                         activePrimaryId.value = primaryId
                         activeSecondaryId.value = secondaryId
@@ -486,7 +504,7 @@ class SubtitleLoader(
         requestedEncoding: String,
     ): List<Cue>? {
         val attachment = library.dao.attachment(attachmentId) ?: return null
-        val bytes = library.readAsset(attachment.id)
+        val bytes = library.readAsset(attachment.id, 16 * 1024 * 1024)
         return withContext(Dispatchers.Default) {
             SubtitleTimeline.parse(
                 TextEncoding.decode(bytes, requestedEncoding),

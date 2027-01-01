@@ -93,6 +93,13 @@ internal class LibrarySourceMutations(
     suspend fun ensureDefaultAsmrOne(): String {
         val defaultId = stableId("asmr.one")
         if (dao.source(defaultId) != null) return defaultId
+        val existingOfficial =
+            dao.sources().firstOrNull { src ->
+                src.kindType == SourceKind.ASMRONE &&
+                    src.root.toHttpUrlOrNull()?.host?.let(AsmrOneClient::isOfficialMirrorHost) ==
+                        true
+            }
+        if (existingOfficial != null) return existingOfficial.id
         return addAsmrOne()
     }
 

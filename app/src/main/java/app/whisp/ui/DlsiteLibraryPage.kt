@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkManager
 import app.whisp.AppGraph
 import app.whisp.DlsiteLoginActivity
 import app.whisp.R
@@ -29,6 +30,8 @@ import app.whisp.data.WhispImage
 import app.whisp.data.WorkEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,7 +57,17 @@ internal fun DlsiteLibraryPage(
     val sources by graph.library.sourceList.collectAsStateWithLifecycle()
     val busy by graph.sync.busy.collectAsStateWithLifecycle()
     val source = sources.firstOrNull { it.id == sourceId }
-    val synchronizing = sourceId in busy || source?.lastScan == 0L && source.error == null
+    val scanWorkActive by
+        remember(sourceId, graph.context) {
+                runCatching {
+                        WorkManager.getInstance(graph.context)
+                            .getWorkInfosForUniqueWorkFlow("scan-$sourceId")
+                            .map { infos -> infos.any { !it.state.isFinished } }
+                    }
+                    .getOrDefault(flowOf(false))
+            }
+            .collectAsStateWithLifecycle(initialValue = false)
+    val synchronizing = sourceId in busy || scanWorkActive
     var query by rememberSaveable(sourceId) { mutableStateOf("") }
     var sortByTitle by rememberSaveable(sourceId) { mutableStateOf(false) }
     var actionsSheet by rememberSaveable(sourceId) { mutableStateOf(false) }
@@ -190,7 +203,23 @@ internal fun DlsiteLibraryPage(
                                 if (query.isBlank()) WhispIcons.Outlined.AccountCircle
                                 else WhispIcons.Outlined.Search,
                             title = if (query.isBlank()) "暂无已购音声" else "没有匹配的作品",
-                        )
+                            subtitle =
+                                if (
+                                    query.isBlank() &&
+                                        source?.lastScan == 0L &&
+                                        source.error == null
+                                )
+                                    "尚未完成同步，点击下方按钮立即同步"
+                                else null,
+                        ) {
+                            if (query.isBlank() && source?.error == null) {
+                                FilledTonalButton(onClick = { graph.sync.scheduleScan(sourceId) }) {
+                                    Icon(WhispIcons.Outlined.Refresh, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("立即同步")
+                                }
+                            }
+                        }
                     }
                 settings.libraryLayout == LibraryLayout.LIST ->
                     WorkList(

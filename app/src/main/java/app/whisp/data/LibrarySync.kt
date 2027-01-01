@@ -555,7 +555,9 @@ class LibrarySync(
                     val uniqueLateTracks = lateObsoleteTracks.toSet()
                     uniqueLateTracks.forEach { trackId ->
                         media.streamingCache.removeResource(trackId)
-                        offline.removeTrackDownload(trackId)
+                        if (trackId !in tracksToDetach) {
+                            offline.removeTrackDownload(trackId)
+                        }
                     }
                     if (purgedWorkAssets.isNotEmpty()) {
                         images.purgeBatch(purgedWorkAssets)

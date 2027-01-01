@@ -5,6 +5,9 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +26,7 @@ import app.whisp.data.TrackEntity
 import app.whisp.data.WorkDetails
 import app.whisp.data.WorkEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -142,5 +146,70 @@ class PlayerInteractionsRegressionTest {
         composeRule.mainClock.advanceTimeBy(2_000L)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("+500 ms").assertIsDisplayed()
+    }
+
+    @Test
+    fun whispSheetReExpandsWhenDismissibleFlipsFalseMidHide() {
+        var open by mutableStateOf(true)
+        var busy by mutableStateOf(false)
+        var dismissCalls = 0
+        composeRule.setContent {
+            WhispTheme {
+                if (open) {
+                    WhispSheet(
+                        onDismissRequest = {
+                            if (!busy) {
+                                dismissCalls++
+                                open = false
+                            }
+                        },
+                        dismissible = !busy,
+                    ) { dismiss ->
+                        TextButton(onClick = dismiss) { Text("取消") }
+                        TextButton(onClick = { busy = true }) { Text("开始保存") }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("取消").assertIsDisplayed()
+
+        // Start hide animation, then flip busy = true (dismissible = false) mid-animation.
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.mainClock.advanceTimeBy(50L)
+        busy = true
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertTrue("Sheet must stay open while busy", open)
+        assertEquals(0, dismissCalls)
+        composeRule.onNodeWithText("开始保存").assertIsDisplayed()
+
+        // Once busy finishes, sheet can dismiss cleanly.
+        busy = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.waitForIdle()
+        assertFalse("Sheet must close cleanly once dismissible again", open)
+        assertEquals(1, dismissCalls)
+    }
+
+    @Test
+    fun playlistTabContentShowsSearchEmptyStateWhenFiltering() {
+        composeRule.setContent {
+            WhispTheme {
+                PlaylistTabContent(
+                    playlists = emptyList(),
+                    state = rememberLazyListState(),
+                    searching = true,
+                    onCreate = {},
+                    onOpen = {},
+                    onPlay = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("未找到匹配的歌单").assertIsDisplayed()
     }
 }

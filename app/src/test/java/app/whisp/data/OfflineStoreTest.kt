@@ -289,4 +289,95 @@ class OfflineStoreTest {
                 env.close()
             }
         }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun pendingDownloadOpsSurviveDuplicateRemovalsAndRestartingTransitionsWithoutLeaking() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val daemonExecutor =
+                    java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                        Thread(r, "test-wm-ops").apply { isDaemon = true }
+                    }
+                try {
+                    androidx.work.WorkManager.initialize(
+                        env.context,
+                        androidx.work.Configuration.Builder().setExecutor(daemonExecutor).build(),
+                    )
+                } catch (_: IllegalStateException) {}
+                env.library.dao.putSource(SourceEntity("s1", "NAS", "smb", "smb://nas/share/"))
+                env.library.dao.putWorks(
+                    listOf(WorkEntity("w-r", "RJ999999", "W", "W", sourceId = "s1")),
+                )
+                env.library.dao.putTracks(
+                    listOf(
+                        TrackEntity(
+                            "t-dup",
+                            "w-r",
+                            "T0",
+                            "00.mp3",
+                            "00.mp3",
+                            0,
+                            10_000L,
+                            uri = "https://example.invalid/00.mp3",
+                        ),
+                        TrackEntity(
+                            "t-restart",
+                            "w-r",
+                            "T1",
+                            "01.mp3",
+                            "01.mp3",
+                            1,
+                            10_000L,
+                            uri = "https://example.invalid/01.mp3",
+                        ),
+                    ),
+                )
+
+                // Path B: duplicate removeTrackDownload calls while a download is pending/stored
+                // must collapse idempotently and clear on a single onDownloadRemoved callback.
+                env.offline.downloadTracks("w-r", listOf("t-dup"))
+                assertTrue("t-dup" in env.offline.pendingAddedSnapshot())
+                env.offline.removeTrackDownload("t-dup")
+                env.offline.removeTrackDownload("t-dup")
+                assertTrue("t-dup" in env.offline.pendingRemovedSnapshot())
+                env.offline.onDownloadRemoved("t-dup")
+                assertFalse(
+                    "Single onDownloadRemoved must clear duplicate remove requests",
+                    "t-dup" in env.offline.pendingRemovedSnapshot(),
+                )
+
+                // Path A: remove -> re-add transitions STATE_REMOVING -> STATE_RESTARTING without
+                // ever firing onDownloadRemoved; onDownloadChanged(STATE_RESTARTING) must clear
+                // pendingAdded without leaking either map.
+                env.offline.downloadTracks("w-r", listOf("t-restart"))
+                env.offline.removeTrackDownload("t-restart")
+                assertTrue("t-restart" in env.offline.pendingRemovedSnapshot())
+                env.offline.downloadTracks("w-r", listOf("t-restart"))
+                assertFalse("t-restart" in env.offline.pendingRemovedSnapshot())
+                assertTrue("t-restart" in env.offline.pendingAddedSnapshot())
+
+                env.offline.onDownloadChanged(
+                    "t-restart",
+                    androidx.media3.exoplayer.offline.Download.STATE_REMOVING,
+                )
+                assertTrue(
+                    "STATE_REMOVING must not prematurely clear pending ADDING",
+                    "t-restart" in env.offline.pendingAddedSnapshot(),
+                )
+                env.offline.onDownloadChanged(
+                    "t-restart",
+                    androidx.media3.exoplayer.offline.Download.STATE_RESTARTING,
+                )
+                assertFalse(
+                    "STATE_RESTARTING must clear pending ADDING without waiting for onDownloadRemoved",
+                    "t-restart" in env.offline.pendingAddedSnapshot(),
+                )
+                assertFalse("t-restart" in env.offline.pendingRemovedSnapshot())
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            } finally {
+                env.close()
+            }
+        }
 }

@@ -152,8 +152,13 @@ internal fun PlayerSheetsHost(
             detail = detail,
             onSwitchSectionTrack = { targetTrackId ->
                 scope.launch {
-                    val savedPos = graph.library.loadSavedTrackPosition(targetTrackId)
-                    playback.playWork(detail, targetTrackId, startPosition = savedPos)
+                    val rawPos =
+                        graph.library.loadSavedTrackPosition(targetTrackId).coerceAtLeast(0L)
+                    val durationMs =
+                        detail.tracks.firstOrNull { it.id == targetTrackId }?.durationMs ?: 0L
+                    val startPos =
+                        if (durationMs > 0L && rawPos >= durationMs - 500L) 0L else rawPos
+                    playback.playWork(detail, targetTrackId, startPosition = startPos)
                 }
             },
         )
@@ -344,14 +349,15 @@ internal fun PlayerSheetsHost(
             onResetAuto = {
                 scope.launch { graph.library.setTrackSubtitleSelection(track.id, null) }
             },
-            onImportExternal =
-                if (isExternalWork) null else ({ importSubtitleLauncher.launch(arrayOf("*/*")) }),
+            onImportExternal = if (isExternalWork) null else importSubtitleLauncher,
             onDismiss = { sheets.subtitlePicker = false },
         )
     }
-    val hasWorkSubtitles = hasAnySubtitles || detail.attachments.any { it.kind == "subtitle" }
-    val canSearchSubtitles =
-        displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty() || hasWorkSubtitles
+    val hasSearchableSubtitles =
+        displayCues.isNotEmpty() ||
+            subtitleCandidates.isNotEmpty() ||
+            detail.attachments.any { it.kind == "subtitle" }
+    val canSearchSubtitles = hasSearchableSubtitles
     LaunchedEffect(sheets.subtitleSearch, canSearchSubtitles) {
         if (sheets.subtitleSearch && !canSearchSubtitles) sheets.subtitleSearch = false
     }
@@ -392,7 +398,7 @@ internal fun PlayerSheetsHost(
             bedsideDimMode = settings.bedsideDimMode,
             nightDynamics = settings.nightDynamics,
             hasSubtitles = hasAnySubtitles,
-            hasWorkSubtitles = hasWorkSubtitles,
+            hasWorkSubtitles = hasSearchableSubtitles,
             onSpeedChange = playback::setPlaybackSpeed,
             onToggleBedsideDim = {
                 playback.clearSleepAutoStopped()

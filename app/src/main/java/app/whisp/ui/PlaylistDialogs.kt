@@ -506,7 +506,7 @@ internal fun PlaylistDetailSheet(
                     onClick = {
                         haptics.confirm()
                         graph.playback.playPlaylist(playlist.id)
-                        dismiss()
+                        onDismiss()
                         onPlay()
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -520,7 +520,7 @@ internal fun PlaylistDetailSheet(
                     onClick = {
                         haptics.confirm()
                         graph.playback.playPlaylist(playlist.id, shuffle = true)
-                        dismiss()
+                        onDismiss()
                         onPlay()
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
@@ -624,7 +624,7 @@ internal fun PlaylistDetailSheet(
                                         playlist.id,
                                         startItemId = entry.item.id,
                                     )
-                                    dismiss()
+                                    onDismiss()
                                     onPlay()
                                 }
                             } else null,

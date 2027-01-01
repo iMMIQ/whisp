@@ -31,9 +31,9 @@ internal class LibraryWorkMerger(
         customArtworkFiles: Set<String>,
     ): WorkMergePlan {
         val attachmentIds = attachments.mapTo(HashSet()) { it.id }
+        val hasCustomCover = old?.work?.coverId?.let { it in customArtworkFiles } == true
         val mergedWork =
             old?.work?.let { prev ->
-                val hasCustomCover = prev.coverId != null && prev.coverId in customArtworkFiles
                 val keepOfficial = preserveOfficialMetadata && prev.coverUrl != null
                 val preserveMetadata = preserveAnyLocalTitle || keepOfficial
                 val keptCover =
@@ -88,7 +88,7 @@ internal class LibraryWorkMerger(
         val replacedFallbackCover =
             old != null &&
                 mergedWork.coverId != freshWork.coverId &&
-                (preserveAnyLocalTitle || preserveOfficialMetadata)
+                (hasCustomCover || preserveAnyLocalTitle || preserveOfficialMetadata)
         val prevCoverAttachment =
             if (replacedFallbackCover && mergedWork.coverId != null) {
                 old.attachments.firstOrNull { it.id == mergedWork.coverId && it.kind == "cover" }

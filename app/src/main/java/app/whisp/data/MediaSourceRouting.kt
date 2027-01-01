@@ -54,6 +54,10 @@ internal class AdjustableCacheEvictor(
         limit = newLimit.coerceAtLeast(0)
     }
 
+    fun evictToCurrentLimit(cache: Cache) {
+        evict(cache, 0)
+    }
+
     fun resize(cache: Cache, newLimit: Long) {
         limit = newLimit.coerceAtLeast(0)
         evict(cache, 0)
@@ -150,7 +154,7 @@ class MediaSourceRouting(
                 configuredStreamingLimitBytes
             }
         if (pendingLimit < Long.MAX_VALUE) {
-            streamingEvictor.resize(cache, pendingLimit)
+            streamingEvictor.evictToCurrentLimit(cache)
         }
         cache
     }
@@ -258,16 +262,21 @@ class MediaSourceRouting(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val onDownloadChangedListeners =
-        java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+        java.util.concurrent.CopyOnWriteArrayList<(String, Int) -> Unit>()
     private val onDownloadRemovedListeners =
         java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    private val onDownloadIdleListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
-    fun addOnDownloadChangedListener(listener: (String) -> Unit) {
+    fun addOnDownloadChangedListener(listener: (String, Int) -> Unit) {
         onDownloadChangedListeners += listener
     }
 
     fun addOnDownloadRemovedListener(listener: (String) -> Unit) {
         onDownloadRemovedListeners += listener
+    }
+
+    fun addOnDownloadIdleListener(listener: () -> Unit) {
+        onDownloadIdleListeners += listener
     }
 
     private val downloadManagerLazy: Lazy<DownloadManager> = lazy {
@@ -302,7 +311,9 @@ class MediaSourceRouting(
                         download: Download,
                         finalException: Exception?,
                     ) {
-                        onDownloadChangedListeners.forEach { it(download.request.id) }
+                        onDownloadChangedListeners.forEach {
+                            it(download.request.id, download.state)
+                        }
                         downloadRefresh.trySend(Unit)
                         storageChanged()
                         finalException?.let {
@@ -324,6 +335,10 @@ class MediaSourceRouting(
                         onDownloadRemovedListeners.forEach { it(download.request.id) }
                         downloadRefresh.trySend(Unit)
                         storageChanged()
+                    }
+
+                    override fun onIdle(manager: DownloadManager) {
+                        onDownloadIdleListeners.forEach { it() }
                     }
                 },
             )
@@ -347,7 +362,7 @@ class MediaSourceRouting(
                         initializedStreamingCache
                     }
                 if (cache != null) {
-                    streamingEvictor.resize(cache, limit)
+                    streamingEvictor.evictToCurrentLimit(cache)
                 }
             }
         }

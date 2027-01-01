@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -187,25 +188,75 @@ internal fun WhispSheet(
         )
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
+    var dismissJob by remember { mutableStateOf<Job?>(null) }
+    var hasBeenShown by remember { mutableStateOf(false) }
+    LaunchedEffect(sheet.currentValue) {
+        if (sheet.currentValue != SheetValue.Hidden) hasBeenShown = true
+    }
+    LaunchedEffect(dismissible) {
+        if (
+            !dismissible &&
+                hasBeenShown &&
+                (closing ||
+                    sheet.targetValue == SheetValue.Hidden ||
+                    sheet.currentValue == SheetValue.Hidden)
+        ) {
+            dismissJob?.cancel()
+            sheet.show()
+        }
+    }
+    LaunchedEffect(hasBeenShown, sheet.currentValue, sheet.isVisible, dismissible, closing) {
+        if (
+            hasBeenShown &&
+                !closing &&
+                !dismissible &&
+                sheet.currentValue == SheetValue.Hidden &&
+                !sheet.isVisible
+        ) {
+            sheet.show()
+        }
+    }
     val dismiss = {
         if (!closing) {
             closing = true
             programmaticDismiss = true
-            scope.launch {
+            var launched: Job? = null
+            launched = scope.launch {
                 try {
                     sheet.hide()
-                    if (!sheet.isVisible) currentOnDismissRequest()
+                    if (!sheet.isVisible) {
+                        if (currentDismissible) {
+                            currentOnDismissRequest()
+                        } else {
+                            sheet.show()
+                        }
+                    }
                 } finally {
-                    programmaticDismiss = false
-                    closing = false
+                    if (dismissJob === launched) {
+                        dismissJob = null
+                        programmaticDismiss = false
+                        closing = false
+                    }
                 }
             }
+            dismissJob = launched
         }
     }
     ModalBottomSheet(
-        onDismissRequest = { if (currentDismissible) currentOnDismissRequest() },
+        onDismissRequest = {
+            if (currentDismissible) {
+                currentOnDismissRequest()
+            } else {
+                scope.launch { sheet.show() }
+            }
+        },
         sheetState = sheet,
         sheetGesturesEnabled = dismissible,
+        properties =
+            ModalBottomSheetProperties(
+                shouldDismissOnBackPress = dismissible,
+                shouldDismissOnClickOutside = dismissible,
+            ),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = colors.textPrimary,

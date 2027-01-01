@@ -191,68 +191,6 @@ internal fun WhispImageLightbox(
                         var zoomingOrPanning = false
                         var totalDx = 0f
                         var totalDy = 0f
-                        do {
-                            val event = awaitPointerEvent()
-                            val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount == 0) {
-                                if (zoomingOrPanning || dismissing) {
-                                    event.changes.forEach { it.consume() }
-                                }
-                                break
-                            }
-                            val zoomChange = if (pressedCount > 1) event.calculateZoom() else 1f
-                            val panChange = event.calculatePan()
-                            totalDx += panChange.x
-                            totalDy += panChange.y
-                            if (
-                                zoomingOrPanning ||
-                                    pressedCount > 1 ||
-                                    abs(zoomChange - 1f) > 0.01f ||
-                                    (liveScale > 1.02f && hypot(totalDx, totalDy) > slopPx)
-                            ) {
-                                zoomingOrPanning = true
-                                dismissing = false
-                                seededVelocity = false
-                                val nextScale = (liveScale * zoomChange).coerceIn(1f, 4f)
-                                val clamped =
-                                    clampOffset(
-                                        liveOffsetX + panChange.x,
-                                        liveOffsetY + panChange.y,
-                                        nextScale,
-                                    )
-                                liveScale = nextScale
-                                liveOffsetX = clamped.x
-                                liveOffsetY = clamped.y
-                                liveDismissY = 0f
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } else if (
-                                liveScale <= 1.02f &&
-                                    (dismissing ||
-                                        (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx)))
-                            ) {
-                                dismissing = true
-                                val nextY = liveDismissY + panChange.y
-                                event.changes.firstOrNull()?.let {
-                                    if (!seededVelocity) {
-                                        velocityTracker.addPosition(
-                                            it.previousUptimeMillis,
-                                            it.previousPosition,
-                                        )
-                                        seededVelocity = true
-                                    }
-                                    velocityTracker.addPosition(it.uptimeMillis, it.position)
-                                    if (it.positionChanged()) it.consume()
-                                }
-                                liveDismissY = nextY
-                                val nowCrossed = abs(nextY) >= thresholdPx
-                                if (nowCrossed && !crossedThreshold) {
-                                    crossedThreshold = true
-                                    haptics.tick()
-                                } else if (!nowCrossed) {
-                                    crossedThreshold = false
-                                }
-                            }
-                        } while (event.changes.any { it.pressed })
                         fun settleDismissToOrigin() {
                             val start = liveDismissY
                             dismissJob?.cancel()
@@ -276,6 +214,78 @@ internal fun WhispImageLightbox(
                                 }
                             }
                             dismissJob = launched
+                        }
+                        var gestureCompleted = false
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) {
+                                    if (zoomingOrPanning || dismissing) {
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                    break
+                                }
+                                val zoomChange = if (pressedCount > 1) event.calculateZoom() else 1f
+                                val panChange = event.calculatePan()
+                                totalDx += panChange.x
+                                totalDy += panChange.y
+                                if (
+                                    zoomingOrPanning ||
+                                        pressedCount > 1 ||
+                                        abs(zoomChange - 1f) > 0.01f ||
+                                        (liveScale > 1.02f && hypot(totalDx, totalDy) > slopPx)
+                                ) {
+                                    zoomingOrPanning = true
+                                    dismissing = false
+                                    seededVelocity = false
+                                    val nextScale = (liveScale * zoomChange).coerceIn(1f, 4f)
+                                    val clamped =
+                                        clampOffset(
+                                            liveOffsetX + panChange.x,
+                                            liveOffsetY + panChange.y,
+                                            nextScale,
+                                        )
+                                    liveScale = nextScale
+                                    liveOffsetX = clamped.x
+                                    liveOffsetY = clamped.y
+                                    liveDismissY = 0f
+                                    event.changes.forEach {
+                                        if (it.positionChanged()) it.consume()
+                                    }
+                                } else if (
+                                    liveScale <= 1.02f &&
+                                        (dismissing ||
+                                            (abs(totalDy) > slopPx && abs(totalDy) > abs(totalDx)))
+                                ) {
+                                    dismissing = true
+                                    val nextY = liveDismissY + panChange.y
+                                    event.changes.firstOrNull()?.let {
+                                        if (!seededVelocity) {
+                                            velocityTracker.addPosition(
+                                                it.previousUptimeMillis,
+                                                it.previousPosition,
+                                            )
+                                            seededVelocity = true
+                                        }
+                                        velocityTracker.addPosition(it.uptimeMillis, it.position)
+                                        if (it.positionChanged()) it.consume()
+                                    }
+                                    liveDismissY = nextY
+                                    val nowCrossed = abs(nextY) >= thresholdPx
+                                    if (nowCrossed && !crossedThreshold) {
+                                        crossedThreshold = true
+                                        haptics.tick()
+                                    } else if (!nowCrossed) {
+                                        crossedThreshold = false
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                            gestureCompleted = true
+                        } finally {
+                            if (!gestureCompleted && abs(liveDismissY) > 0.5f) {
+                                settleDismissToOrigin()
+                            }
                         }
                         if (dismissing) {
                             val velocityY = velocityTracker.calculateVelocity().y

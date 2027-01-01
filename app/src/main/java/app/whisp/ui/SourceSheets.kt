@@ -66,7 +66,7 @@ internal fun AddSourceSheet(
                 title = "DLsite",
                 subtitle = "登录 viviON ID 同步已购音声",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddDlsite()
                 },
             )
@@ -75,7 +75,7 @@ internal fun AddSourceSheet(
                 title = "ASMR.ONE",
                 subtitle = "浏览公开作品目录与在线字幕",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddAsmrOne()
                 },
             )
@@ -84,7 +84,7 @@ internal fun AddSourceSheet(
                 title = "自定义 Kikoeru / 镜像站",
                 subtitle = "连接 ASMR.ONE 镜像或自建 Kikoeru 服务器",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddCustomAsmr()
                 },
             )
@@ -93,7 +93,7 @@ internal fun AddSourceSheet(
                 title = "本地目录",
                 subtitle = "授权扫描设备中的音频与视频文件夹",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddLocal()
                 },
             )
@@ -102,7 +102,7 @@ internal fun AddSourceSheet(
                 title = "SMB",
                 subtitle = "连接局域网 SMB 2/3 文件共享",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddRemote(SourceKind.SMB)
                 },
             )
@@ -111,7 +111,7 @@ internal fun AddSourceSheet(
                 title = "WebDAV",
                 subtitle = "通过 HTTPS 挂载远程媒体库",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddRemote(SourceKind.WEBDAV)
                 },
             )
@@ -120,7 +120,7 @@ internal fun AddSourceSheet(
                 title = "NFS",
                 subtitle = "直连 NAS 导出目录（NFS 3 / 4.0 / 4.2）",
                 onClick = {
-                    dismiss()
+                    onDismiss()
                     onAddRemote(SourceKind.NFS)
                 },
             )
@@ -168,7 +168,7 @@ internal fun SourceActionsSheet(
             val kind = source.kindType
             if (kind == SourceKind.ASMRONE || kind == SourceKind.DLSITE) {
                 WhispSheetRow(icon = WhispIcons.Outlined.Explore, title = "浏览") {
-                    dismiss()
+                    onDismiss()
                     if (kind == SourceKind.ASMRONE) onBrowseOnline(source.id)
                     else onBrowseDlsite(source.id)
                 }

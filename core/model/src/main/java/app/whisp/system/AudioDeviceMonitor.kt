@@ -106,9 +106,12 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
                             ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                             ?.toList()
                             .orEmpty()
-                    Api30MediaRouterBridge.selectedDescriptors(appContext, allOutputs).takeIf {
-                        it.isNotEmpty()
-                    }
+                    Api30MediaRouterBridge.selectedDescriptors(
+                            appContext,
+                            audioManager,
+                            allOutputs,
+                        )
+                        .takeIf { it.isNotEmpty() }
                 } else null
             routed
                 ?: audioManager
@@ -192,6 +195,7 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
 
         fun selectedDescriptors(
             context: Context,
+            audioManager: AudioManager?,
             allOutputs: List<AudioDeviceInfo>,
         ): List<AudioDeviceDescriptor> {
             if (Build.VERSION.SDK_INT < 30 || allOutputs.isEmpty()) return emptyList()
@@ -246,6 +250,20 @@ class AudioDeviceMonitor(context: Context) : AudioOutputPort {
                     continue
                 }
                 if (routeId == "DEFAULT_ROUTE" || routeId.endsWith(":DEFAULT_ROUTE")) {
+                    // On API 30-32 without MODIFY_AUDIO_ROUTING, SystemMediaRoute2Provider folds
+                    // Bluetooth routes into DEFAULT_ROUTE. When route.name differs from
+                    // AudioDeviceInfo.productName (e.g. "<unknown>" vs Build.MODEL), only filter
+                    // out Bluetooth A2DP if AudioManager confirms A2DP routing is actually
+                    // inactive.
+                    @Suppress("DEPRECATION")
+                    val a2dpActive = audioManager?.isBluetoothA2dpOn == true
+                    val hasNonA2dpBluetooth = allOutputs.any {
+                        classifyExternalKind(it.type) == AudioOutputKind.BLUETOOTH &&
+                            it.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                    }
+                    if (a2dpActive || hasNonA2dpBluetooth || audioManager == null) {
+                        return emptyList()
+                    }
                     allOutputs
                         .filter { classifyExternalKind(it.type) != AudioOutputKind.BLUETOOTH }
                         .forEach { device ->

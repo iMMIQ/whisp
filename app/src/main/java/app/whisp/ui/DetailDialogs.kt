@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package app.whisp.ui
 
-import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -81,31 +79,49 @@ internal fun rememberSubtitleImporter(
     workId: String,
     trackId: String?,
     onBusyChange: ((Boolean) -> Unit)? = null,
-): ManagedActivityResultLauncher<Array<String>, Uri?> {
+): () -> Unit {
     val context = LocalContext.current
     val latestWorkId by rememberUpdatedState(workId)
     val latestTrackId by rememberUpdatedState(trackId)
     val latestOnBusyChange by rememberUpdatedState(onBusyChange)
-    return rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        graph.mainScope.launchGuarded(
-            onBusy = { busy -> latestOnBusyChange?.invoke(busy) },
-            onError = { graph.messages.tryEmit(it.message ?: "导入字幕失败") },
-        ) {
-            val fileName =
-                withContext(Dispatchers.IO) {
-                    context.contentResolver
-                        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "external.vtt"
-            val added =
-                graph.offline.importExternalSubtitle(
-                    workId = latestWorkId,
-                    trackId = latestTrackId,
-                    uri = uri,
-                    displayName = fileName,
-                )
-            graph.messages.tryEmit("已导入外挂字幕：${added.fileName}")
+    var pendingWorkId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val launcher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val targetWorkId = pendingWorkId ?: latestWorkId
+            val targetTrackId = if (pendingWorkId != null) pendingTrackId else latestTrackId
+            pendingWorkId = null
+            pendingTrackId = null
+            if (uri == null) return@rememberLauncherForActivityResult
+            graph.mainScope.launchGuarded(
+                onBusy = { busy -> latestOnBusyChange?.invoke(busy) },
+                onError = { graph.messages.tryEmit(it.message ?: "导入字幕失败") },
+            ) {
+                val fileName =
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver
+                            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "external.vtt"
+                val added =
+                    graph.offline.importExternalSubtitle(
+                        workId = targetWorkId,
+                        trackId = targetTrackId,
+                        uri = uri,
+                        displayName = fileName,
+                    )
+                graph.messages.tryEmit("已导入外挂字幕：${added.fileName}")
+            }
+        }
+    return {
+        pendingWorkId = latestWorkId
+        pendingTrackId = latestTrackId
+        try {
+            launcher.launch(arrayOf("*/*"))
+        } catch (e: Exception) {
+            pendingWorkId = null
+            pendingTrackId = null
+            graph.messages.tryEmit(e.message ?: "无法打开文件选择器")
         }
     }
 }
@@ -330,7 +346,7 @@ internal fun InfoDialog(
                 }
                 OutlinedButton(
                     enabled = !loading,
-                    onClick = { importSub.launch(arrayOf("*/*")) },
+                    onClick = importSub,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                 ) {

@@ -103,4 +103,26 @@ class DlsiteFileTreeTest {
         assertEquals(2, indexed.tracks.size)
         assertEquals(2, indexed.tracks.map { it.relativePath }.distinct().size)
     }
+
+    @Test
+    fun nonPrimitiveLengthAndDurationFallBackToZeroWithoutThrowing() {
+        val malformedMetrics =
+            """{
+              "tree":[{"type":"folder","name":"本編","children":[
+                {"type":"file","name":"01.wav","hashname":"a1"}
+              ]}],
+              "playfile":{
+                "a1":{"type":"audio","audio":{"optimized":{"name":"audio1.mp3","duration":{},"length":[]}}}
+              }
+            }"""
+        val indexed =
+            DlsiteFileTree.index(
+                DlsiteOwnedWork("RJ00000010", "Malformed Metrics"),
+                "acc-1",
+                Json.parseToJsonElement(malformedMetrics).jsonObject,
+            )
+        val track = indexed.tracks.single()
+        assertEquals(0L, track.durationMs)
+        assertEquals(0L, track.size)
+    }
 }

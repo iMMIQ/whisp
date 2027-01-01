@@ -97,7 +97,7 @@ class DlsiteLoginActivity : ComponentActivity() {
     }
 
     private fun verify(showFailure: Boolean = false) {
-        if (checking || closing) return
+        if (!ready || relocked || checking || closing) return
         val manager = CookieManager.getInstance()
         val snapshot =
             DlsiteSession.fromBrowser(
@@ -108,6 +108,7 @@ class DlsiteLoginActivity : ComponentActivity() {
             try {
                 val graph = (application as WhispApp).graph
                 val id = graph.sources.acceptDlsiteLogin(snapshot, intent.getStringExtra(SOURCE))
+                if (relocked || closing) return@launch
                 graph.sync.scheduleScan(id, force = true)
                 closing = true
                 setResult(RESULT_OK, Intent().putExtra(SOURCE, id))
@@ -120,14 +121,20 @@ class DlsiteLoginActivity : ComponentActivity() {
                     error = "请先完成官方账号登录"
                 }
             } catch (_: kotlinx.serialization.SerializationException) {
-                pageLoadError = false
-                error = "登录验证失败，请重试"
+                if (showFailure || !pageLoadError) {
+                    pageLoadError = false
+                    error = "登录验证失败，请重试"
+                }
             } catch (e: IllegalArgumentException) {
-                pageLoadError = false
-                error = e.message?.takeIf(String::isNotBlank) ?: "登录验证失败，请重试"
+                if (showFailure || !pageLoadError) {
+                    pageLoadError = false
+                    error = e.message?.takeIf(String::isNotBlank) ?: "登录验证失败，请重试"
+                }
             } catch (_: Exception) {
-                pageLoadError = false
-                error = "登录验证失败，请重试"
+                if (showFailure || !pageLoadError) {
+                    pageLoadError = false
+                    error = "登录验证失败，请重试"
+                }
             } finally {
                 checking = false
             }
@@ -235,7 +242,10 @@ class DlsiteLoginActivity : ComponentActivity() {
                                     }
                                 },
                                 actions = {
-                                    TextButton(enabled = !checking, onClick = { verify(true) }) {
+                                    TextButton(
+                                        enabled = ready && !relocked && !checking,
+                                        onClick = { verify(true) },
+                                    ) {
                                         Text("完成")
                                     }
                                 },
@@ -438,6 +448,7 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                         url: String?,
                                                     ) {
                                                         canGoBack = view.canGoBack()
+                                                        if (pageLoadError) return
                                                         val parsed =
                                                             url?.takeIf(String::isNotBlank)?.toUri()
                                                                 ?: return

@@ -458,6 +458,8 @@ class AsmrLibrarySyncTest {
                     val asmrRoot = asmrServer.url("/").toString()
                     val srcId = library.addAsmrOne("ASMR.ONE", asmrRoot)
                     val dlsiteDown = AtomicBoolean(false)
+                    val dlsiteCoverUrl =
+                        java.util.concurrent.atomic.AtomicReference("//img.dlsite.jp/cover.jpg")
                     dlsiteServer.dispatcher =
                         object : Dispatcher() {
                             override fun dispatch(request: RecordedRequest): MockResponse =
@@ -467,7 +469,7 @@ class AsmrLibrarySyncTest {
                                     MockResponse.Builder()
                                         .code(200)
                                         .body(
-                                            """[{"product_id":"RJ00000001","work_name":"官方标题","maker_name":"官方社团","title_name":"官方系列","creaters":{"voice_by":[{"name":"官方声优"}]},"image_main":{"url":"//img.dlsite.jp/cover.jpg"}}]""",
+                                            """[{"product_id":"RJ00000001","work_name":"官方标题","maker_name":"官方社团","title_name":"官方系列","creaters":{"voice_by":[{"name":"官方声优"}]},"image_main":{"url":"${dlsiteCoverUrl.get()}"}}]""",
                                         )
                                         .build()
                                 }
@@ -540,6 +542,47 @@ class AsmrLibrarySyncTest {
                         "Offline flag must remain true when DLsite fails during rescan",
                         afterRescan.offlineAttachments,
                     )
+
+                    // Also verify Bug #2: when a work has a custom cover and DLsite succeeds on
+                    // refresh, the synthetic remote cover attachment is excluded and
+                    // offlineAttachments remains true.
+                    val customCoverId = "custom-$workId"
+                    val customArtworkDir = File(tempDir, "artwork").apply { mkdirs() }
+                    File(customArtworkDir, customCoverId).writeBytes(byteArrayOf(9, 8, 7))
+                    db.library()
+                        .putWorks(
+                            listOf(
+                                afterRescan.copy(
+                                    coverId = customCoverId,
+                                    coverUrl = null,
+                                    offlineAttachments = true,
+                                ),
+                            ),
+                        )
+                    dlsiteCoverUrl.set("//img.dlsite.jp/cover-v2.jpg")
+                    dlsiteDown.set(false)
+                    assertEquals(workId, sync.importAsmrWork(srcId, 1L, dlsiteClient))
+                    val afterCustomCoverRefresh = db.library().details(workId)!!
+                    assertEquals(customCoverId, afterCustomCoverRefresh.work.coverId)
+                    assertTrue(
+                        "Offline flag must remain true when work uses a custom cover during refresh",
+                        afterCustomCoverRefresh.work.offlineAttachments,
+                    )
+                    assertTrue(
+                        "Synthetic remote cover attachment must not linger when custom cover is active",
+                        afterCustomCoverRefresh.attachments.none {
+                            it.uri.contains("cover-v2.jpg")
+                        },
+                    )
+
+                    // Also verify Bug #3: ensureDefaultAsmrOne must reuse an existing official
+                    // mirror without overwriting its root URL or custom name.
+                    val mirrorId = library.addAsmrOne("Mirror 200", "https://api.asmr-200.com/")
+                    val ensuredId = library.ensureDefaultAsmrOne()
+                    assertEquals(mirrorId, ensuredId)
+                    val mirrorSource = db.library().source(mirrorId)!!
+                    assertEquals("Mirror 200", mirrorSource.name)
+                    assertEquals("https://api.asmr-200.com/", mirrorSource.root)
                 } finally {
                     scope.cancel()
                     db.close()

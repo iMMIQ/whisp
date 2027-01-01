@@ -92,6 +92,8 @@ internal fun LibraryPage(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var debouncedQuery by rememberSaveable { mutableStateOf(query) }
+    var playlistSearching by rememberSaveable { mutableStateOf(false) }
+    var playlistQuery by rememberSaveable { mutableStateOf("") }
     var sortSheet by rememberSaveable { mutableStateOf(false) }
     var layoutSheet by rememberSaveable { mutableStateOf(false) }
     var filterSheet by rememberSaveable { mutableStateOf(false) }
@@ -169,12 +171,20 @@ internal fun LibraryPage(
         work.id in fullyOfflineWorkIdsState.value &&
             (work.offlineAttachments || work.sourceId == null)
 
+    val activeSearching = if (tab == LibraryTab.PLAYLISTS) playlistSearching else searching
+    val activeQuery = if (tab == LibraryTab.PLAYLISTS) playlistQuery else query
+
     // Intercept system back for selection mode, series drilldown, and search bar expansion.
     BackHandler(enabled = selectionMode) { exitSelectionMode() }
     BackHandler(enabled = !selectionMode && series != null) { series = null }
-    BackHandler(enabled = !selectionMode && searching && series == null) {
-        searching = false
-        query = ""
+    BackHandler(enabled = !selectionMode && activeSearching && series == null) {
+        if (tab == LibraryTab.PLAYLISTS) {
+            playlistSearching = false
+            playlistQuery = ""
+        } else {
+            searching = false
+            query = ""
+        }
     }
 
     LaunchedEffect(series, settings.libraryLayout) {
@@ -187,6 +197,39 @@ internal fun LibraryPage(
                 }
             }
             lastSeries = series
+        }
+    }
+
+    val worksQueryResetKey =
+        "${filterSourceId.orEmpty()}|$filterListen|$filterSubtitlesOnly|$filterArtist|$filterTag|$debouncedQuery|${settings.librarySort}"
+    var lastWorksQueryResetKey by rememberSaveable { mutableStateOf(worksQueryResetKey) }
+    LaunchedEffect(worksQueryResetKey) {
+        if (worksQueryResetKey != lastWorksQueryResetKey) {
+            lastWorksQueryResetKey = worksQueryResetKey
+            allGridState.scrollToItem(0)
+            allListState.scrollToItem(0)
+            favGridState.scrollToItem(0)
+            favListState.scrollToItem(0)
+            offlineGridState.scrollToItem(0)
+            offlineListState.scrollToItem(0)
+            seriesWorksGridState.scrollToItem(0)
+            seriesWorksListState.scrollToItem(0)
+        }
+    }
+
+    var lastSeriesQuery by rememberSaveable { mutableStateOf(debouncedQuery) }
+    LaunchedEffect(debouncedQuery) {
+        if (debouncedQuery != lastSeriesQuery) {
+            lastSeriesQuery = debouncedQuery
+            seriesListState.scrollToItem(0)
+        }
+    }
+
+    var lastPlaylistQuery by rememberSaveable { mutableStateOf(playlistQuery) }
+    LaunchedEffect(playlistQuery) {
+        if (playlistQuery != lastPlaylistQuery) {
+            lastPlaylistQuery = playlistQuery
+            playlistListState.scrollToItem(0)
         }
     }
 
@@ -208,8 +251,8 @@ internal fun LibraryPage(
         }
     }
 
-    LaunchedEffect(searching) {
-        if (searching) {
+    LaunchedEffect(activeSearching) {
+        if (activeSearching) {
             try {
                 searchFocus.requestFocus()
             } catch (_: Exception) {}
@@ -322,6 +365,12 @@ internal fun LibraryPage(
             val trimmed = debouncedQuery.trim().lowercase()
             if (trimmed.isEmpty()) seriesSummaries
             else seriesSummaries.filter { it.series.lowercase().contains(trimmed) }
+        }
+    val filteredPlaylists =
+        remember(playlists, playlistQuery) {
+            val trimmed = playlistQuery.trim().lowercase()
+            if (trimmed.isEmpty()) playlists
+            else playlists.filter { it.name.lowercase().contains(trimmed) }
         }
 
     // Resolve only the single continue-listening banner work instead of loading all works in RAM.
@@ -446,19 +495,33 @@ internal fun LibraryPage(
                     IconAction(
                         WhispIcons.Outlined.Search,
                         stringResource(R.string.action_search_works),
-                        tint = if (searching || query.isNotBlank()) ext.accent else ext.textPrimary,
+                        tint =
+                            if (activeSearching || activeQuery.isNotBlank()) ext.accent
+                            else ext.textPrimary,
                         haptic = HapticKind.Tick,
                     ) {
-                        searching = !searching
-                        if (!searching) query = ""
+                        if (tab == LibraryTab.PLAYLISTS) {
+                            playlistSearching = !playlistSearching
+                            if (!playlistSearching) playlistQuery = ""
+                        } else {
+                            searching = !searching
+                            if (!searching) query = ""
+                        }
                     }
                 }
             }
-            WhispExpandVisibility(visible = searching && !selectionMode) {
+            WhispExpandVisibility(visible = activeSearching && !selectionMode) {
                 WhispSearchBar(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = "作品、声优、社团、标签、RJ/VJ",
+                    value = activeQuery,
+                    onValueChange = {
+                        if (tab == LibraryTab.PLAYLISTS) playlistQuery = it else query = it
+                    },
+                    placeholder =
+                        when {
+                            tab == LibraryTab.PLAYLISTS -> "搜索歌单名称"
+                            tab == LibraryTab.SERIES && series == null -> "搜索系列名称"
+                            else -> "作品、声优、社团、标签、RJ/VJ"
+                        },
                     modifier =
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                             .focusRequester(searchFocus),
@@ -540,9 +603,10 @@ internal fun LibraryPage(
             when {
                 tab == LibraryTab.PLAYLISTS ->
                     PlaylistTabContent(
-                        playlists = playlists,
+                        playlists = filteredPlaylists,
                         state = playlistListState,
                         modifier = Modifier.whispChromeScroll(),
+                        searching = playlistQuery.isNotBlank(),
                         onCreate = {
                             newPlaylistName = ""
                             creatingPlaylist = true
@@ -595,7 +659,18 @@ internal fun LibraryPage(
                             items(filteredSeries, key = { it.series }) { item ->
                                 SeriesSummaryCard(
                                     summary = item,
-                                    onClick = { series = item.series },
+                                    onClick = {
+                                        series = item.series
+                                        if (
+                                            query.isNotBlank() ||
+                                                debouncedQuery.isNotBlank() ||
+                                                searching
+                                        ) {
+                                            query = ""
+                                            debouncedQuery = ""
+                                            searching = false
+                                        }
+                                    },
                                 )
                             }
                         }
