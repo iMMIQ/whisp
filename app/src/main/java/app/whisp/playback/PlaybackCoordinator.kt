@@ -230,9 +230,14 @@ class PlaybackCoordinator(
     }
 
     private var onUiInactiveCallback: (() -> Unit)? = null
+    private var activeRequiresControllerBinding: Boolean = false
+    private var serviceStopping: Boolean = false
 
     fun onUiStarted() {
         uiStartedCount++
+        if (activePlayer?.playWhenReady != true) {
+            activeTimer?.discardIfExpiredWhilePaused(graceMs = 0L)
+        }
     }
 
     fun onUiStopped() {
@@ -242,6 +247,19 @@ class PlaybackCoordinator(
 
     fun hasActiveUi(): Boolean = uiStartedCount > 0
 
+    internal fun markServiceStopping(player: Player) {
+        if (activePlayer === player) serviceStopping = true
+    }
+
+    internal fun hasLiveServiceBinding(): Boolean {
+        if (serviceStopping) return false
+        if (activePlayer == null) return false
+        if (!activeRequiresControllerBinding) return true
+        val future = controllerFuture ?: return false
+        if (!future.isDone) return false
+        return runCatching { future.get().isConnected }.getOrDefault(false)
+    }
+
     internal fun releaseControllerIfIdle(
         requireNoActiveUi: Boolean = false,
         ignoreLoop: Boolean = false,
@@ -250,7 +268,7 @@ class PlaybackCoordinator(
         if (requireNoActiveUi && uiStartedCount > 0) return false
         val player = activePlayer
         if (player != null && (player.isPlaying || player.playWhenReady)) return false
-        val timerActive = activeTimer?.let { it.deadlineMs > 0L || it.stopAfterTrack } == true
+        val timerActive = activeTimer?.hasActiveTimer() == true
         if (timerActive) return false
         if (!ignoreLoop && activeLoop?.active == true) return false
         val future = controllerFuture
@@ -269,11 +287,14 @@ class PlaybackCoordinator(
         setTextEnabled: (Boolean) -> Unit = {},
         setShuffleOrder: ((IntArray) -> Unit)? = null,
         onUiInactive: (() -> Unit)? = null,
+        requiresControllerBinding: Boolean = false,
     ) {
         activePlayer?.removeListener(playerListener)
         activePlayer = player
         activeLoop = loop
         activeTimer = timer
+        activeRequiresControllerBinding = requiresControllerBinding
+        serviceStopping = false
         onUiInactiveCallback = onUiInactive
         shuffleOrderSetter =
             setShuffleOrder
@@ -302,8 +323,12 @@ class PlaybackCoordinator(
         queueLoadJob?.cancel()
         queueLoadJob = null
         onUiInactiveCallback = null
-        controllerFuture?.let { MediaController.releaseFuture(it) }
-        controllerFuture = null
+        if (controllerWaiters == 0) {
+            controllerFuture?.let { MediaController.releaseFuture(it) }
+            controllerFuture = null
+        }
+        activeRequiresControllerBinding = false
+        serviceStopping = false
         activePlayer = null
         activeLoop = null
         activeTimer = null
@@ -352,9 +377,8 @@ class PlaybackCoordinator(
 
     /** Connects to PlaybackService on demand so MediaLibraryService stays started & bound. */
     internal suspend fun ensurePlayer(): Player {
-        activePlayer?.let {
-            return it
-        }
+        val current = activePlayer
+        if (current != null && hasLiveServiceBinding()) return current
         val existing = controllerFuture
         if (existing != null && existing.isDone) {
             val connected = runCatching { existing.get().isConnected }.getOrDefault(false)
@@ -373,7 +397,11 @@ class PlaybackCoordinator(
                     .also { controllerFuture = it }
         suspend fun releaseIfLastWaiter() {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                if (activePlayer == null && controllerFuture === future && controllerWaiters <= 1) {
+                if (
+                    controllerFuture === future &&
+                        controllerWaiters <= 1 &&
+                        !hasLiveServiceBinding()
+                ) {
                     MediaController.releaseFuture(future)
                     controllerFuture = null
                 }
@@ -409,12 +437,17 @@ class PlaybackCoordinator(
                     throw IllegalStateException("播放服务连接超时")
                 }
             }
-            return activePlayer
-                ?: withTimeoutOrNull(10_000L) { playerFlow.filterNotNull().first() }
-                ?: run {
-                    releaseIfLastWaiter()
-                    throw IllegalStateException("播放服务响应超时")
-                }
+            val resolved =
+                activePlayer
+                    ?: withTimeoutOrNull(10_000L) { playerFlow.filterNotNull().first() }
+                    ?: run {
+                        releaseIfLastWaiter()
+                        throw IllegalStateException("播放服务响应超时")
+                    }
+            if (runCatching { future.get().isConnected }.getOrDefault(false)) {
+                serviceStopping = false
+            }
+            return resolved
         } catch (e: CancellationException) {
             releaseIfLastWaiter()
             throw e
@@ -995,6 +1028,8 @@ class PlaybackCoordinator(
         orderedIndices: List<Int>,
         queueIds: List<String>,
     ) {
+        queueLoadJob?.cancel()
+        queueLoadJob = null
         if (queueIds.isEmpty()) {
             queueTracks.value = emptyList()
             queueEntryKeys.value = emptyList()
@@ -1026,16 +1061,18 @@ class PlaybackCoordinator(
         }
         val fallbacksById = fallbacks.associateBy { it.id }
         queueTracks.value = fallbacks
-        queueLoadJob?.cancel()
-        queueLoadJob = scope.launch {
+        var launchedJob: Job? = null
+        launchedJob = scope.launch {
             val loaded =
                 withContext(ioDispatcher) {
                     chunkedQuery(missing) { library.dao.tracksByIds(it) }
                 }
-            loaded.forEach { queueSnapshot[it.id] = it }
+            if (queueLoadJob !== launchedJob) return@launch
             val currentPlayer = activePlayer ?: return@launch
             val currentOrdered = orderedQueueIndices(currentPlayer)
             val currentIds = currentOrdered.map { currentPlayer.getMediaItemAt(it).mediaId }
+            val currentIdSet = currentIds.toHashSet()
+            loaded.forEach { if (it.id in currentIdSet) queueSnapshot[it.id] = it }
             val nextKeys = computeQueueEntryKeys(currentPlayer, currentOrdered)
             if (queueEntryKeys.value != nextKeys) queueEntryKeys.value = nextKeys
             queueTracks.value = currentIds.mapIndexed { idx, id ->
@@ -1051,6 +1088,7 @@ class PlaybackCoordinator(
                     )
             }
         }
+        queueLoadJob = launchedJob
     }
 
     internal fun orderedQueueIndices(player: Player): List<Int> {

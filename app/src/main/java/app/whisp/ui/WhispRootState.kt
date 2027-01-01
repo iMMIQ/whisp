@@ -49,8 +49,18 @@ internal class WhispNavigator(
         get() = (stack.lastOrNull() as? WhispRoute) ?: WhispRoute.Library
 
     fun push(next: WhispRoute, from: WhispRoute? = null) {
-        if ((from == null || stack.lastOrNull() == from) && stack.lastOrNull() != next) {
-            backFallback.isEnabled = true
+        if (from != null && stack.lastOrNull() != from) return
+        if (stack.lastOrNull() == next) return
+        backFallback.isEnabled = true
+        val existingIndex = stack.indexOf(next)
+        if (existingIndex >= 0) {
+            if (existingIndex == 0) {
+                while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            } else {
+                stack.removeAt(existingIndex)
+                stack.add(next)
+            }
+        } else {
             stack.add(next)
         }
     }
@@ -58,8 +68,17 @@ internal class WhispNavigator(
     fun pushToTab(tabIndex: Int, next: WhispRoute) {
         activeTabIndex = tabIndex
         val targetStack = tabStacks[tabIndex]
-        if (targetStack.lastOrNull() != next) {
-            backFallback.isEnabled = true
+        if (targetStack.lastOrNull() == next) return
+        backFallback.isEnabled = true
+        val existingIndex = targetStack.indexOf(next)
+        if (existingIndex >= 0) {
+            if (existingIndex == 0) {
+                while (targetStack.size > 1) targetStack.removeAt(targetStack.lastIndex)
+            } else {
+                targetStack.removeAt(existingIndex)
+                targetStack.add(next)
+            }
+        } else {
             targetStack.add(next)
         }
     }
@@ -244,7 +263,6 @@ internal fun WhispRootSideEffects(
         remember(graph) { graph.playback.state.map { it.playWhenReady }.distinctUntilChanged() }
             .collectAsStateWithLifecycle(initialValue = false)
     val openingId by graph.playback.openingTrackId.collectAsStateWithLifecycle()
-    val playbackError by graph.playback.error.collectAsStateWithLifecycle()
     val speakerGuardPrompt by graph.playback.speakerGuardPrompt.collectAsStateWithLifecycle()
     val hasActiveDownloads by
         remember(graph) {
@@ -404,10 +422,10 @@ internal fun WhispRootSideEffects(
     }
 
     LaunchedEffect(graph) { graph.messages.collect { snackbar.showSnackbar(it) } }
-    LaunchedEffect(playbackError) {
-        playbackError?.let {
-            snackbar.showSnackbar(it)
-            graph.playback.error.value = null
+    LaunchedEffect(graph) {
+        graph.playback.error.filterNotNull().collect { msg ->
+            graph.playback.error.compareAndSet(msg, null)
+            snackbar.showSnackbar(msg)
         }
     }
     speakerGuardPrompt?.let { promptMessage ->

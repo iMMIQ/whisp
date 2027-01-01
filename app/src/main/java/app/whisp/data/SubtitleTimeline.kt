@@ -5,6 +5,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.text.subrip.SubripParser
 import androidx.media3.extractor.text.webvtt.WebvttParser
+import kotlin.math.roundToLong
 
 data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
@@ -38,7 +39,7 @@ object SubtitleTimeline {
         require(minutes >= 0L)
         val hours = if (parts.size == 3) parts[0].toLong() else 0L
         require(hours >= 0L)
-        return (hours * 3600000 + minutes * 60000 + seconds * 1000).toLong()
+        return hours * 3_600_000L + minutes * 60_000L + (seconds * 1000.0).roundToLong()
     }
 
     fun parse(content: String, extension: String): List<Cue> =
@@ -56,7 +57,7 @@ object SubtitleTimeline {
 
     fun ass(content: String): List<Cue> {
         if (content.isBlank()) return emptyList()
-        val clean = content.removePrefix("\uFEFF")
+        val clean = content.trimStart('\uFEFF')
         var inEvents = false
         var startIdx = 1
         var endIdx = 2
@@ -127,7 +128,7 @@ object SubtitleTimeline {
 
     private fun timed(content: String, parser: SubtitleParser): List<Cue> {
         if (content.isBlank()) return emptyList()
-        val bytes = content.removePrefix("\uFEFF").toByteArray(Charsets.UTF_8)
+        val bytes = content.trimStart('\uFEFF').toByteArray(Charsets.UTF_8)
         val result = mutableListOf<Cue>()
         parser.parse(bytes, 0, bytes.size, SubtitleParser.OutputOptions.allCues()) { group ->
             val text =
@@ -142,10 +143,11 @@ object SubtitleTimeline {
     }
 
     fun lrc(content: String): List<Cue> {
-        val offset = lrcOffset.find(content)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val cleanContent = content.trimStart('\uFEFF')
+        val offset = lrcOffset.find(cleanContent)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         // Keep empty-text timestamp markers so silence breaks terminate the previous cue cleanly.
         val rawEvents =
-            content
+            cleanContent
                 .lineSequence()
                 .flatMap { line ->
                     val matches = lrcTimestamp.findAll(line).toList()
@@ -156,7 +158,7 @@ object SubtitleTimeline {
                                 .replace(lrcTimestamp, "")
                                 .replace(enhancedLrcTag, "")
                                 .let(::cleanTimedText)
-                                .trim()
+                                .trim { it.isWhitespace() || it == '\uFEFF' }
                         matches.asSequence().mapNotNull { match ->
                             runCatching {
                                 (time(match.groupValues[1]) + offset).coerceAtLeast(0L) to cleaned

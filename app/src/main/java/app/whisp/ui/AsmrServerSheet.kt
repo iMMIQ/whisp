@@ -299,7 +299,12 @@ internal fun AsmrServerSheet(
                                 runBusy("退出失败") {
                                     graph.library.logoutAsmrOne(liveSource.id)
                                     infoMessage = "已退出当前账号"
-                                    graph.refreshAsmrCatalogs(liveSource.id, clearItems = true)
+                                    graph.refreshAsmrCatalogs(
+                                        liveSource.id,
+                                        clearItems = true,
+                                        resetPlaylist = true,
+                                        resetReviews = true,
+                                    )
                                     onChanged(liveSource.id)
                                 }
                             },
@@ -352,7 +357,11 @@ internal fun AsmrServerSheet(
                             activeSourceId = targetId
                             passwordInput = ""
                             infoMessage = "登录成功：${session.username}"
-                            graph.refreshAsmrCatalogs(targetId, clearItems = true)
+                            graph.refreshAsmrCatalogs(
+                                targetId,
+                                clearItems = true,
+                                resetPlaylist = true,
+                            )
                             onChanged(targetId)
                             if (existing == null) onSaved(targetId)
                         }
@@ -442,6 +451,7 @@ internal fun AsmrServerSheet(
                             manualMirrorSeq++
                             runBusy("保存失败", clearInfo = false) {
                                 val src = liveSource
+                                var resetUserScoped = false
                                 val id =
                                     if (src != null) {
                                         val nextToken =
@@ -450,21 +460,34 @@ internal fun AsmrServerSheet(
                                                 manualToken.isBlank() -> ""
                                                 else -> manualToken.trim()
                                             }
-                                        if (
+                                        val oldHost = src.root.toHttpUrlOrNull()?.host.orEmpty()
+                                        val newHost = root.trim().toHttpUrlOrNull()?.host.orEmpty()
+                                        val clusterChanged =
+                                            oldHost.isNotEmpty() &&
+                                                newHost.isNotEmpty() &&
+                                                !AsmrOneClient.sameTrustCluster(oldHost, newHost)
+                                        val cleared =
                                             graph.library.updateAsmrOneConfig(
                                                 src.id,
                                                 name,
                                                 root,
                                                 nextToken,
                                             )
-                                        ) {
+                                        if (cleared) {
                                             graph.messages.tryEmit("已切换至新站点，原登录凭证已自动清除")
                                         }
+                                        resetUserScoped =
+                                            cleared || clusterChanged || nextToken != null
                                         src.id
                                     } else {
                                         graph.library.addAsmrOne(name, root, manualToken.trim())
                                     }
-                                graph.refreshAsmrCatalogs(id, clearItems = true)
+                                graph.refreshAsmrCatalogs(
+                                    id,
+                                    clearItems = true,
+                                    resetPlaylist = resetUserScoped,
+                                    resetReviews = resetUserScoped,
+                                )
                                 onChanged(id)
                                 onSaved(id)
                             }

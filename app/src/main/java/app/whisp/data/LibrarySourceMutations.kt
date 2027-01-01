@@ -2,6 +2,7 @@
 package app.whisp.data
 
 import androidx.room.withTransaction
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -95,6 +96,29 @@ internal class LibrarySourceMutations(
         return addAsmrOne()
     }
 
+    private suspend fun resolveAsmrAddTarget(normalized: String): Pair<String, SourceEntity?> {
+        val normalizedTrimmed = normalized.trimEnd('/')
+        val normalizedHost = normalized.toHttpUrlOrNull()?.host.orEmpty()
+        val existingSources = dao.sources().filter { it.kindType == SourceKind.ASMRONE }
+        val sameUrl = existingSources.firstOrNull {
+            it.root.trim().trimEnd('/') == normalizedTrimmed
+        }
+        if (sameUrl != null) return sameUrl.id to sameUrl
+        if (normalizedHost.isNotEmpty() && AsmrOneClient.isOfficialMirrorHost(normalizedHost)) {
+            val sameOfficial = existingSources.firstOrNull { src ->
+                val host = src.root.toHttpUrlOrNull()?.host.orEmpty()
+                host.isNotEmpty() && AsmrOneClient.isOfficialMirrorHost(host)
+            }
+            if (sameOfficial != null) return sameOfficial.id to sameOfficial
+        }
+        val isDefault = normalized == AsmrOneClient.API_ROOT
+        val preferredId = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
+        val targetId =
+            if (dao.source(preferredId) == null) preferredId
+            else stableId("asmr.one|$normalized|${UUID.randomUUID()}")
+        return targetId to null
+    }
+
     suspend fun addAsmrOne(
         name: String = "ASMR.ONE",
         root: String = AsmrOneClient.API_ROOT,
@@ -102,9 +126,7 @@ internal class LibrarySourceMutations(
     ): String {
         val url = AsmrOneClient.normalizeRootUrl(root)
         val normalized = url.toString()
-        val isDefault = normalized == AsmrOneClient.API_ROOT
-        val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
-        val existing = dao.source(id)
+        val (id, existing) = resolveAsmrAddTarget(normalized)
         if (existing != null) {
             updateAsmrOneConfig(
                 sourceId = id,
@@ -264,14 +286,12 @@ internal class LibrarySourceMutations(
                 AsmrOneClient(sources.onlineHttp, targetUrl).login(username, password)
             }
         val encrypted = sources.secrets.encrypt(session.token)
-        val isDefault = normalized == AsmrOneClient.API_ROOT
-        val id = if (isDefault) stableId("asmr.one") else stableId("asmr.one|$normalized")
-        database.withTransaction {
-            val existing = dao.source(id)
+        val id = database.withTransaction {
+            val (targetId, existing) = resolveAsmrAddTarget(normalized)
             dao.putSource(
                 (existing
                         ?: SourceEntity(
-                            id = id,
+                            id = targetId,
                             name = name.trim().ifBlank { targetUrl.host },
                             kind = SourceKind.ASMRONE.raw,
                             root = normalized,
@@ -284,6 +304,7 @@ internal class LibrarySourceMutations(
                         error = null,
                     ),
             )
+            targetId
         }
         sources.secrets.evict(id)
         sources.evictAsmrClient(id)

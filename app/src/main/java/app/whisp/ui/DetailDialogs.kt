@@ -80,14 +80,18 @@ internal fun rememberSubtitleImporter(
     graph: AppGraph,
     workId: String,
     trackId: String?,
+    onBusyChange: ((Boolean) -> Unit)? = null,
 ): ManagedActivityResultLauncher<Array<String>, Uri?> {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val latestWorkId by rememberUpdatedState(workId)
     val latestTrackId by rememberUpdatedState(trackId)
+    val latestOnBusyChange by rememberUpdatedState(onBusyChange)
     return rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: "导入字幕失败") }) {
+        graph.mainScope.launchGuarded(
+            onBusy = { busy -> latestOnBusyChange?.invoke(busy) },
+            onError = { graph.messages.tryEmit(it.message ?: "导入字幕失败") },
+        ) {
             val fileName =
                 withContext(Dispatchers.IO) {
                     context.contentResolver
@@ -227,10 +231,12 @@ internal fun InfoDialog(
     val cover =
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             uri?.let {
-                scope.launchGuarded(
+                val targetWork = detail.work
+                graph.mainScope.launchGuarded(
+                    onBusy = { loading = it },
                     onError = { e -> graph.messages.tryEmit(e.message ?: "更换封面失败") },
                 ) {
-                    graph.offline.setCover(detail.work, it)
+                    graph.offline.setCover(targetWork, it)
                 }
             }
         }
@@ -240,7 +246,7 @@ internal fun InfoDialog(
             TrackSections.queue(detail.tracks, null, settings.editionPreference).firstOrNull()?.id
                 ?: detail.tracks.firstOrNull()?.id
         }
-    val importSub = rememberSubtitleImporter(graph, detail.work.id, defaultTrackId)
+    val importSub = rememberSubtitleImporter(graph, detail.work.id, defaultTrackId) { loading = it }
 
     if (confirmingRemoval) {
         WhispConfirmDialog(
@@ -273,7 +279,7 @@ internal fun InfoDialog(
         )
         return
     }
-    WhispSheet(onDismissRequest = dismiss) { close ->
+    WhispSheet(onDismissRequest = { if (!loading) dismiss() }, dismissible = !loading) { close ->
         Column(
             Modifier.fillMaxWidth()
                 .verticalScroll(rememberScrollState())
@@ -309,6 +315,7 @@ internal fun InfoDialog(
             WorkVolumeOffsetSlider(volumeDb) { volumeDb = it }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
+                    enabled = !loading,
                     onClick = {
                         cover.launch(
                             PickVisualMediaRequest(
@@ -322,6 +329,7 @@ internal fun InfoDialog(
                     Text("更换封面")
                 }
                 OutlinedButton(
+                    enabled = !loading,
                     onClick = { importSub.launch(arrayOf("*/*")) },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
@@ -368,6 +376,7 @@ internal fun InfoDialog(
             }
             WhispSheetFooter(
                 confirmLabel = "保存",
+                busy = loading,
                 onCancel = close,
                 onConfirm = {
                     val nextTitle = title.ifBlank { detail.work.title }

@@ -43,6 +43,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -73,7 +74,8 @@ internal fun LibraryPage(
 ) {
     val ext = whispColors
     val reduced = LocalReducedMotion.current
-    val visibleCount by graph.library.visibleWorkCount.collectAsStateWithLifecycle()
+    val visibleCountState by graph.library.visibleWorkCountState.collectAsStateWithLifecycle()
+    val visibleCount = visibleCountState ?: 0
     val seriesSummaries by graph.library.seriesSummaries.collectAsStateWithLifecycle()
     val playlists by graph.library.playlists.collectAsStateWithLifecycle()
     val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
@@ -263,13 +265,13 @@ internal fun LibraryPage(
     }
     LaunchedEffect(
         selectionMode,
-        visibleCount,
+        visibleCountState,
         pagedWorks.itemCount,
         pagedWorks.loadState.refresh,
     ) {
         if (
             selectionMode &&
-                (visibleCount == 0 ||
+                ((visibleCountState != null && visibleCountState == 0) ||
                     (pagedWorks.itemCount == 0 &&
                         pagedWorks.loadState.refresh is LoadState.NotLoading))
         ) {
@@ -287,7 +289,7 @@ internal fun LibraryPage(
         if (selectionWatchIds.isEmpty()) return@LaunchedEffect
         combine(
                 graph.library.observeWorksByIds(selectionWatchIds),
-                graph.library.orphanOfflineWorkIds,
+                graph.library.orphanOfflineWorkIdsState.filterNotNull(),
             ) { liveWorks, orphanIds ->
                 liveWorks
                     .asSequence()

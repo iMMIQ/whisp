@@ -102,6 +102,18 @@ internal fun workProgressFraction(
 @Immutable internal data class AmbientPalette(val primary: Color, val secondary: Color)
 
 private val ambientPaletteCache = LruCache<String, AmbientPalette>(48)
+private val ambientPaletteEpoch = java.util.concurrent.atomic.AtomicInteger(0)
+
+internal fun syncAmbientPaletteEpoch(epoch: Int) {
+    while (true) {
+        val current = ambientPaletteEpoch.get()
+        if (epoch <= current) return
+        if (ambientPaletteEpoch.compareAndSet(current, epoch)) {
+            ambientPaletteCache.evictAll()
+            return
+        }
+    }
+}
 
 private fun sampleBandColor(bitmap: Bitmap, startY: Int, endY: Int): Color {
     val width = bitmap.width
@@ -144,9 +156,16 @@ private fun sampleBandColor(bitmap: Bitmap, startY: Int, endY: Int): Color {
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
-internal fun sampleAmbientPalette(key: String, bitmap: Bitmap): AmbientPalette {
-    ambientPaletteCache[key]?.let {
-        return it
+internal fun sampleAmbientPalette(
+    key: String,
+    bitmap: Bitmap,
+    epoch: Int = ambientPaletteEpoch.get(),
+): AmbientPalette {
+    val versionedKey = "$key#$epoch"
+    if (epoch == ambientPaletteEpoch.get()) {
+        ambientPaletteCache[versionedKey]?.let {
+            return it
+        }
     }
     val height = bitmap.height
     if (bitmap.width <= 0 || height <= 0) return AmbientPalette(RoseContainer, PlumContainer)
@@ -165,12 +184,18 @@ internal fun sampleAmbientPalette(key: String, bitmap: Bitmap): AmbientPalette {
             Color(android.graphics.Color.HSVToColor(hsv))
         }
     val palette = AmbientPalette(primary, secondary)
-    ambientPaletteCache.put(key, palette)
+    if (epoch == ambientPaletteEpoch.get()) {
+        ambientPaletteCache.put(versionedKey, palette)
+    }
     return palette
 }
 
-internal fun cachedAmbientPalette(key: String?): AmbientPalette? = key?.let {
-    ambientPaletteCache[it]
+internal fun cachedAmbientPalette(
+    key: String?,
+    epoch: Int = ambientPaletteEpoch.get(),
+): AmbientPalette? = key?.let {
+    syncAmbientPaletteEpoch(epoch)
+    if (epoch != ambientPaletteEpoch.get()) null else ambientPaletteCache["$it#$epoch"]
 }
 
 private fun WhispImage.withEpoch(epoch: Int): WhispImage =
@@ -211,8 +236,9 @@ internal fun Artwork(
     if (wantsAmbient) {
         LaunchedEffect(requestData, loaded, platformContext) {
             val data = requestData ?: return@LaunchedEffect
+            syncAmbientPaletteEpoch(data.epoch)
             val cacheKey = data.diskKey
-            cachedAmbientPalette(cacheKey)?.let { cached ->
+            cachedAmbientPalette(cacheKey, data.epoch)?.let { cached ->
                 currentOnPalette?.invoke(cached)
                 return@LaunchedEffect
             }
@@ -232,7 +258,7 @@ internal fun Artwork(
                         val successImage =
                             (result as? SuccessResult)?.image ?: return@runCatching null
                         val bmp = successImage.toBitmap(24, 24)
-                        sampleAmbientPalette(cacheKey, bmp)
+                        sampleAmbientPalette(cacheKey, bmp, data.epoch)
                     }
                         .getOrNull()
                 }

@@ -209,11 +209,10 @@ internal class PlaybackRuntime(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     audioDevices.refresh()
+                    timer.restorePendingVolumeIfNeeded()
                     timer.reconcileOnResume()
                     loop.onReady()
                     onClearPlaybackError()
-                } else if (!player.playWhenReady) {
-                    timer.restorePendingVolumeIfNeeded()
                 }
                 reconcileSessionPolicies()
                 reconcileIdleConnectionClose()
@@ -228,6 +227,7 @@ internal class PlaybackRuntime(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (playWhenReady) {
+                    timer.discardIfExpiredWhilePaused()
                     setSleepAutoStopped(false)
                     applySmartResumeRewindIfNeeded()
                     startSoftResumeFadeIfEligible()

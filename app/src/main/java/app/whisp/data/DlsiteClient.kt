@@ -47,7 +47,7 @@ data class DlsiteMetadata(
         val voices = merged.credits.filter { it.role == "voice_by" }.joinToString(" / ") { it.name }
         return copy(
             details = merged,
-            artist = voices.ifBlank { artist },
+            artist = voices.ifBlank { artist }.ifBlank { merged.circle.orEmpty() },
             series = merged.series ?: series,
         )
     }

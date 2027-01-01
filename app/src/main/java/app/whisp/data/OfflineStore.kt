@@ -67,18 +67,45 @@ class OfflineStore(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingLock = Any()
     private val pendingRemovedDownloads = ConcurrentHashMap.newKeySet<String>()
     private val pendingAddedDownloads = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightRemovals = HashMap<String, Int>()
+    private val ignoreNextRemovalForAdd = HashMap<String, Int>()
 
     init {
-        media.addOnDownloadChangedListener { id -> pendingAddedDownloads.remove(id) }
+        media.addOnDownloadChangedListener { id ->
+            synchronized(pendingLock) {
+                if ((ignoreNextRemovalForAdd[id] ?: 0) == 0) {
+                    pendingAddedDownloads.remove(id)
+                }
+            }
+        }
         media.addOnDownloadRemovedListener { id ->
-            pendingAddedDownloads.remove(id)
-            pendingRemovedDownloads.remove(id)
+            synchronized(pendingLock) {
+                val remainingRemovals = (inFlightRemovals[id] ?: 0) - 1
+                if (remainingRemovals > 0) {
+                    inFlightRemovals[id] = remainingRemovals
+                } else {
+                    inFlightRemovals.remove(id)
+                    pendingRemovedDownloads.remove(id)
+                }
+                val ignored = ignoreNextRemovalForAdd[id] ?: 0
+                if (ignored > 0) {
+                    if (ignored > 1) ignoreNextRemovalForAdd[id] = ignored - 1
+                    else ignoreNextRemovalForAdd.remove(id)
+                } else {
+                    pendingAddedDownloads.remove(id)
+                }
+            }
         }
     }
 
-    internal fun pendingRemovedSnapshot(): Set<String> = pendingRemovedDownloads.toSet()
+    internal fun pendingRemovedSnapshot(): Set<String> =
+        synchronized(pendingLock) { pendingRemovedDownloads.toSet() }
+
+    private fun pendingAddedSnapshot(): Set<String> =
+        synchronized(pendingLock) { pendingAddedDownloads.toSet() }
 
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
@@ -98,54 +125,74 @@ class OfflineStore(
     internal suspend fun removeTrackDownloadsNow(ids: Collection<String>) {
         if (ids.isEmpty()) return
         val wasPendingMap = HashMap<String, Boolean>(ids.size)
-        for (id in ids) {
-            val wasPendingAdd = pendingAddedDownloads.remove(id)
-            val known =
-                wasPendingAdd || id in media.downloads.value || id in media.completedDownloads.value
-            if (known) pendingRemovedDownloads.add(id)
-            wasPendingMap[id] = wasPendingAdd
+        synchronized(pendingLock) {
+            for (id in ids) {
+                val wasPendingAdd = pendingAddedDownloads.remove(id)
+                ignoreNextRemovalForAdd.remove(id)
+                val known =
+                    wasPendingAdd ||
+                        id in media.downloads.value ||
+                        id in media.completedDownloads.value
+                if (known) pendingRemovedDownloads.add(id)
+                wasPendingMap[id] = wasPendingAdd
+            }
         }
         withContext(Dispatchers.Main.immediate) {
             for (id in ids) {
-                if (wasPendingMap[id] == true) {
-                    pendingRemovedDownloads.add(id)
-                    media.downloadManager.removeDownload(id)
-                    continue
-                }
-                val stillInIndex =
-                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
+                val shouldRemove =
+                    wasPendingMap[id] == true ||
+                        media.downloadManager.currentDownloads.any { it.request.id == id } ||
                         runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
                             .getOrDefault(false)
-                if (stillInIndex) {
-                    pendingRemovedDownloads.add(id)
+                if (shouldRemove) {
+                    synchronized(pendingLock) {
+                        pendingAddedDownloads.remove(id)
+                        ignoreNextRemovalForAdd.remove(id)
+                        pendingRemovedDownloads.add(id)
+                        inFlightRemovals[id] = (inFlightRemovals[id] ?: 0) + 1
+                    }
                     media.downloadManager.removeDownload(id)
                 } else {
-                    pendingRemovedDownloads.remove(id)
+                    synchronized(pendingLock) {
+                        if ((inFlightRemovals[id] ?: 0) == 0) {
+                            pendingRemovedDownloads.remove(id)
+                        }
+                    }
                 }
             }
         }
     }
 
     fun removeTrackDownload(id: String) {
-        val wasPendingAdd = pendingAddedDownloads.remove(id)
-        val known =
-            wasPendingAdd || id in media.downloads.value || id in media.completedDownloads.value
-        if (known) pendingRemovedDownloads.add(id)
-        onMain {
-            if (wasPendingAdd) {
-                pendingRemovedDownloads.add(id)
-                media.downloadManager.removeDownload(id)
-                return@onMain
+        val wasPendingAdd =
+            synchronized(pendingLock) {
+                val was = pendingAddedDownloads.remove(id)
+                ignoreNextRemovalForAdd.remove(id)
+                val known =
+                    was || id in media.downloads.value || id in media.completedDownloads.value
+                if (known) pendingRemovedDownloads.add(id)
+                was
             }
-            val stillInIndex =
-                media.downloadManager.currentDownloads.any { it.request.id == id } ||
+        onMain {
+            val shouldRemove =
+                wasPendingAdd ||
+                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
                     runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
                         .getOrDefault(false)
-            if (stillInIndex) {
-                pendingRemovedDownloads.add(id)
+            if (shouldRemove) {
+                synchronized(pendingLock) {
+                    pendingAddedDownloads.remove(id)
+                    ignoreNextRemovalForAdd.remove(id)
+                    pendingRemovedDownloads.add(id)
+                    inFlightRemovals[id] = (inFlightRemovals[id] ?: 0) + 1
+                }
                 media.downloadManager.removeDownload(id)
             } else {
-                pendingRemovedDownloads.remove(id)
+                synchronized(pendingLock) {
+                    if ((inFlightRemovals[id] ?: 0) == 0) {
+                        pendingRemovedDownloads.remove(id)
+                    }
+                }
             }
         }
     }
@@ -242,38 +289,65 @@ class OfflineStore(
                     detail.tracks.filter { it.id in wanted }
                 }
             require(targets.isNotEmpty()) { "作品没有可下载音轨" }
-            val alreadyCompleted = media.snapshotCompletedDownloads() - pendingRemovedDownloads
+            val alreadyCompleted = media.snapshotCompletedDownloads() - pendingRemovedSnapshot()
             val toDownload = targets.filterNot {
                 it.id in alreadyCompleted || library.offlineFile(it.id) != null
             }
-            if (toDownload.isNotEmpty()) {
-                val resolvedUris = library.resolveTrackUris(toDownload, detail.work)
-                val requests = toDownload.map { track ->
-                    val uri = resolvedUris[track.id] ?: library.resolveTrackUri(track, detail.work)
-                    DownloadRequest.Builder(track.id, uri.toUri())
-                        .setMimeType(MediaFormats.videoMimeType(track.fileName))
-                        .setCustomCacheKey(track.id)
-                        .build()
-                }
-                for (request in requests) {
-                    pendingRemovedDownloads.remove(request.id)
-                    pendingAddedDownloads.add(request.id)
-                }
-                withContext(Dispatchers.Main.immediate) {
-                    for (request in requests) {
-                        media.downloadManager.addDownload(request)
+            val requests =
+                if (toDownload.isNotEmpty()) {
+                    val resolvedUris =
+                        library.resolveTrackUris(toDownload, detail.work, ignoreCompleted = true)
+                    toDownload.map { track ->
+                        val uri =
+                            resolvedUris[track.id]
+                                ?: library.resolveTrackUri(
+                                    track,
+                                    detail.work,
+                                    ignoreCompleted = true,
+                                )
+                        DownloadRequest.Builder(track.id, uri.toUri())
+                            .setMimeType(MediaFormats.videoMimeType(track.fileName))
+                            .setCustomCacheKey(track.id)
+                            .build()
                     }
+                } else {
+                    emptyList()
                 }
-                resumeDownloads()
-            }
-            if (toDownload.isNotEmpty() || !detail.work.offlineAttachments) {
-                val sourceKind =
+            val sourceKind =
+                if (requests.isNotEmpty() || !detail.work.offlineAttachments) {
                     library.dao.source(detail.work.sourceId)?.kindType ?: detail.work.originKind
-                enqueueAttachmentsWork(
-                    id = id,
-                    isRemoteOrigin = sourceKind != SourceKind.LOCAL,
-                    replace = true,
-                )
+                } else {
+                    null
+                }
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                if (requests.isNotEmpty()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        synchronized(pendingLock) {
+                            for (request in requests) {
+                                pendingRemovedDownloads.remove(request.id)
+                                pendingAddedDownloads.add(request.id)
+                                val activeRemovals = inFlightRemovals[request.id] ?: 0
+                                if (activeRemovals > 0) {
+                                    ignoreNextRemovalForAdd[request.id] = activeRemovals
+                                } else {
+                                    ignoreNextRemovalForAdd.remove(request.id)
+                                }
+                            }
+                        }
+                        for (request in requests) {
+                            media.downloadManager.addDownload(request)
+                        }
+                    }
+                    resumeDownloads()
+                }
+                if (sourceKind != null) {
+                    enqueueAttachmentsWork(
+                        id = id,
+                        isRemoteOrigin = sourceKind != SourceKind.LOCAL,
+                        replace = true,
+                    )
+                }
             }
         }
 
@@ -283,8 +357,8 @@ class OfflineStore(
                 removeTrackDownloadsNow(listOf(trackId))
                 File(library.offlineDir, trackId).delete()
                 val activeOrCompletedIds =
-                    (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedDownloads) -
-                        pendingRemovedDownloads
+                    (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedSnapshot()) -
+                        pendingRemovedSnapshot()
                 val remainingOffline =
                     detail.tracks.any {
                         it.id != trackId &&
@@ -340,8 +414,8 @@ class OfflineStore(
         withWork(id) { detail ->
             fun hasTrackedOffline(): Boolean {
                 val activeOrCompleted =
-                    (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedDownloads) -
-                        pendingRemovedDownloads
+                    (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedSnapshot()) -
+                        pendingRemovedSnapshot()
                 return detail.tracks.any {
                     it.id in activeOrCompleted || library.offlineFile(it.id) != null
                 }
@@ -373,6 +447,7 @@ class OfflineStore(
                 }
             }
             if (requireTrackedDownload && !hasTrackedOffline()) {
+                library.dao.attachmentsReady(id, false)
                 detail.attachments
                     .filterNot {
                         it.relativePath.startsWith("_external/") ||
@@ -384,7 +459,6 @@ class OfflineStore(
                         File(library.offlineDir, it).delete()
                     }
                 }
-                library.dao.attachmentsReady(id, false)
                 library.storageChanged()
                 return@withWork
             }
@@ -470,40 +544,41 @@ class OfflineStore(
             val sourceDetail = library.dao.details(sourceWorkId) ?: throw IOException("来源作品不存在")
             val subtitles = sourceDetail.attachments.filter { it.kind == "subtitle" }
             if (subtitles.isEmpty()) return@withContext 0
-            val staged = mutableListOf<AttachmentEntity>()
-            val newlyCreatedFiles = mutableListOf<File>()
-            try {
-                for (sub in subtitles) {
-                    currentCoroutineContext().ensureActive()
-                    val relative = "_linked/${sub.relativePath}"
-                    val newId = stableId("$targetWorkId|$relative")
-                    val file = File(library.offlineDir, newId)
-                    val existedBefore = file.exists()
-                    val written =
-                        try {
-                            atomicStream(file) { sink ->
-                                library.streamAssetToSink(sub.id, sink, 16 * 1024 * 1024)
+            library.withWorkLock(targetWorkId) {
+                if (library.dao.work(targetWorkId) == null) throw IOException("目标作品已删除")
+                val staged = mutableListOf<AttachmentEntity>()
+                val newlyCreatedFiles = mutableListOf<Pair<String, File>>()
+                try {
+                    for (sub in subtitles) {
+                        currentCoroutineContext().ensureActive()
+                        val relative = "_linked/${sub.relativePath}"
+                        val newId = stableId("$targetWorkId|$relative")
+                        val file = File(library.offlineDir, newId)
+                        val existedBefore = file.exists()
+                        val written =
+                            try {
+                                atomicStream(file) { sink ->
+                                    library.streamAssetToSink(sub.id, sink, 16 * 1024 * 1024)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                continue
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            continue
-                        }
-                    if (!existedBefore) newlyCreatedFiles += file
-                    staged +=
-                        AttachmentEntity(
-                            id = newId,
-                            workId = targetWorkId,
-                            title = sub.title,
-                            fileName = sub.fileName,
-                            relativePath = relative,
-                            kind = "subtitle",
-                            uri = Uri.fromFile(file).toString(),
-                            size = written,
-                        )
-                }
-                if (staged.isEmpty()) return@withContext 0
-                library.withWorkLock(targetWorkId) {
+                        if (!existedBefore) newlyCreatedFiles += newId to file
+                        staged +=
+                            AttachmentEntity(
+                                id = newId,
+                                workId = targetWorkId,
+                                title = sub.title,
+                                fileName = sub.fileName,
+                                relativePath = relative,
+                                kind = "subtitle",
+                                uri = Uri.fromFile(file).toString(),
+                                size = written,
+                            )
+                    }
+                    if (staged.isEmpty()) return@withWorkLock 0
                     library.database.withTransaction {
                         val targetDetail =
                             library.dao.details(targetWorkId) ?: throw IOException("目标作品已删除")
@@ -532,10 +607,16 @@ class OfflineStore(
                     }
                     library.storageChanged()
                     staged.size
+                } catch (t: Throwable) {
+                    withContext(NonCancellable) {
+                        for ((attachmentId, file) in newlyCreatedFiles) {
+                            if (library.dao.attachment(attachmentId) == null) {
+                                file.delete()
+                            }
+                        }
+                    }
+                    throw t
                 }
-            } catch (t: Throwable) {
-                newlyCreatedFiles.forEach { it.delete() }
-                throw t
             }
         }
 
@@ -606,6 +687,7 @@ class OfflineStore(
                     WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
                 } catch (_: IllegalStateException) {}
                 removeTrackDownloadsNow(detail.tracks.map { it.id })
+                library.dao.attachmentsReady(id, false)
                 detail.tracks.forEach { File(library.offlineDir, it.id).delete() }
                 detail.attachments
                     .filterNot {
@@ -618,7 +700,6 @@ class OfflineStore(
                         File(library.offlineDir, it).delete()
                     }
                 }
-                library.dao.attachmentsReady(id, false)
                 if (detail.work.sourceId == null) {
                     detail.attachments.forEach { File(library.offlineDir, it.id).delete() }
                     val trackIds = detail.tracks.map { it.id }.toSet()

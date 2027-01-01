@@ -182,6 +182,7 @@ fun WhispRoot(
         val bg = MaterialTheme.colorScheme.background
         val sources by graph.library.sourceList.collectAsStateWithLifecycle()
         val cacheEpoch by graph.images.cacheEpoch.collectAsStateWithLifecycle()
+        SideEffect { syncAmbientPaletteEpoch(cacheEpoch) }
         val activeSession by rememberActivePlaybackSession(graph)
         val audioOnly by graph.playback.audioOnly.collectAsStateWithLifecycle()
         val hasVideo by

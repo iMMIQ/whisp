@@ -729,4 +729,136 @@ class PlaybackRuntimeTest {
                 env.close()
             }
         }
+
+    @Test
+    fun sleepTimerExpiredDuringDeepSleepDiscardsOnIdleAndNextPlayWithoutPausing() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val item =
+                    MediaItem.Builder()
+                        .setMediaId("t1")
+                        .setUri("file:///tmp/t1.mp3")
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setExtras(Bundle().apply { putString("workId", "w1") })
+                                .build(),
+                        )
+                        .build()
+                env.fakePlayer.setMediaItems(mutableListOf(item), 0, 5_000L)
+                env.fakePlayer.setTrackDuration("t1", 300_000L)
+                env.fakePlayer.prepare()
+                runCurrent()
+
+                // Set 1m timer while paused, then simulate deep sleep advancing elapsedRealtime
+                // past the deadline while coroutine delay stays frozen.
+                env.runtime.timer.setMinutes(1)
+                assertTrue(env.runtime.timer.hasActiveTimer())
+                env.clock.advanceBy(10 * 60_000L)
+
+                // Idle check must clear the stale expired timer and allow service shutdown.
+                assertFalse(env.runtime.timer.hasActiveTimer())
+                assertEquals(0L, env.runtime.timer.deadlineMs)
+
+                // Repeat: set timer, sleep past deadline, then user hits Play -> must NOT pause.
+                env.runtime.timer.setMinutes(1)
+                env.clock.advanceBy(10 * 60_000L)
+                env.fakePlayer.play()
+                runCurrent()
+                assertEquals(0L, env.runtime.timer.deadlineMs)
+                assertTrue(
+                    "User play after deep-sleep expiry must keep playing",
+                    env.fakePlayer.isPlaying,
+                )
+                assertFalse(env.playback.sleepAutoStopped.value)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun jumpToTimerStartAnchorMatchesLaterClipInMultiClipPlaylistWithoutReplacingQueue() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val clip0 =
+                    MediaItem.Builder()
+                        .setMediaId("t1")
+                        .setUri("file:///tmp/t1.mp3")
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(60_000L)
+                                .setEndPositionMs(120_000L)
+                                .build(),
+                        )
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setExtras(Bundle().apply { putString("workId", "w1") })
+                                .build(),
+                        )
+                        .build()
+                val clip1 =
+                    MediaItem.Builder()
+                        .setMediaId("t1")
+                        .setUri("file:///tmp/t1.mp3")
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(300_000L)
+                                .setEndPositionMs(360_000L)
+                                .build(),
+                        )
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setExtras(Bundle().apply { putString("workId", "w1") })
+                                .build(),
+                        )
+                        .build()
+                env.fakePlayer.setMediaItems(mutableListOf(clip0, clip1), 1, 30_000L)
+                env.fakePlayer.prepare()
+                env.runtime.timer.setMinutes(15)
+                // Advance to clip0 before jumping back to anchor recorded in clip1 (330_000ms).
+                env.fakePlayer.seekTo(0, 10_000L)
+                runCurrent()
+
+                env.playback.jumpToTimerStartAnchor()
+                runCurrent()
+
+                assertEquals(2, env.fakePlayer.mediaItemCount)
+                assertEquals(1, env.fakePlayer.currentMediaItemIndex)
+                assertEquals(30_000L, env.fakePlayer.currentPosition)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun privateSessionTimelineStripsExternalFilenameMediaIdAndUri() {
+        val secretItem =
+            MediaItem.Builder()
+                .setMediaId("external|content://downloads/secret_whisper_private.flac")
+                .setUri("content://downloads/secret_whisper_private.flac")
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle("Secret Whisper")
+                        .setExtras(
+                            Bundle().apply {
+                                putString("externalTitle", "secret_whisper_private.flac")
+                                putString("workId", "w-secret")
+                            },
+                        )
+                        .build(),
+                )
+                .build()
+        val fake = FakePlayer()
+        fake.setMediaItems(mutableListOf(secretItem), 0, 0L)
+        val sanitized = PrivateSessionTimeline(fake.currentTimeline)
+        val window = androidx.media3.common.Timeline.Window()
+        sanitized.getWindow(0, window)
+
+        assertEquals("正在收听", window.mediaItem.mediaMetadata.title)
+        assertNull(window.mediaItem.mediaMetadata.extras)
+        assertNull(window.mediaItem.localConfiguration)
+        assertFalse(window.mediaItem.mediaId.contains("secret_whisper"))
+        assertFalse(window.mediaItem.mediaId.startsWith("external|"))
+    }
 }

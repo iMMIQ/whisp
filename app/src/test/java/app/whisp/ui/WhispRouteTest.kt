@@ -25,4 +25,52 @@ class WhispRouteTest {
         val restored = encoded.map { Json.decodeFromString(WhispRoute.serializer(), it) }
         assertEquals(original, restored)
     }
+
+    @Test
+    fun navigatorDeduplicatesNonAdjacentRoutesOnPushAndPushToTab() {
+        val libStack =
+            androidx.navigation3.runtime.NavBackStack<androidx.navigation3.runtime.NavKey>(
+                WhispRoute.Library,
+            )
+        val srcStack =
+            androidx.navigation3.runtime.NavBackStack<androidx.navigation3.runtime.NavKey>(
+                WhispRoute.Sources,
+            )
+        val setStack =
+            androidx.navigation3.runtime.NavBackStack<androidx.navigation3.runtime.NavKey>(
+                WhispRoute.Settings,
+            )
+        val callback =
+            object : androidx.activity.OnBackPressedCallback(false) {
+                override fun handleOnBackPressed() {}
+            }
+        val nav =
+            WhispNavigator(
+                tabStacks = listOf(libStack, srcStack, setStack),
+                activeTabState = androidx.compose.runtime.mutableIntStateOf(0),
+                tabReselectStates =
+                    listOf(
+                        androidx.compose.runtime.mutableIntStateOf(0),
+                        androidx.compose.runtime.mutableIntStateOf(0),
+                        androidx.compose.runtime.mutableIntStateOf(0),
+                    ),
+                backFallback = callback,
+            )
+
+        nav.push(WhispRoute.Detail("A"))
+        nav.push(WhispRoute.Detail("B"))
+        nav.push(WhispRoute.Detail("A"))
+        assertEquals(
+            listOf(WhispRoute.Library, WhispRoute.Detail("B"), WhispRoute.Detail("A")),
+            libStack.toList(),
+        )
+
+        nav.pushToTab(2, WhispRoute.Storage)
+        nav.push(WhispRoute.Player)
+        nav.pushToTab(2, WhispRoute.Storage)
+        assertEquals(
+            listOf(WhispRoute.Settings, WhispRoute.Player, WhispRoute.Storage),
+            setStack.toList(),
+        )
+    }
 }

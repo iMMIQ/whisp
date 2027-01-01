@@ -326,11 +326,17 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                 .setAcceptThirdPartyCookies(this, false)
                                             webViewClient =
                                                 object : WebViewClient() {
+                                                    private var activeMainFrameUrl: String? =
+                                                        LOGIN_URL
+
                                                     override fun onPageStarted(
                                                         view: WebView,
                                                         url: String?,
                                                         favicon: android.graphics.Bitmap?,
                                                     ) {
+                                                        if (!url.isNullOrBlank()) {
+                                                            activeMainFrameUrl = url
+                                                        }
                                                         if (pageLoadError) {
                                                             pageLoadError = false
                                                             failedPageUrl = null
@@ -380,10 +386,21 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                         error: android.net.http.SslError,
                                                     ) {
                                                         handler.cancel()
-                                                        pageLoadError = true
-                                                        failedPageUrl = error.url
-                                                        this@DlsiteLoginActivity.error =
-                                                            "安全连接验证失败，请检查网络环境"
+                                                        val failedUrl = error.url
+                                                        val isMainFrame =
+                                                            failedUrl == null ||
+                                                                failedUrl == activeMainFrameUrl ||
+                                                                failedUrl == view.url ||
+                                                                view.url.isNullOrBlank()
+                                                        if (isMainFrame) {
+                                                            pageLoadError = true
+                                                            failedPageUrl =
+                                                                activeMainFrameUrl
+                                                                    ?: view.url
+                                                                    ?: LOGIN_URL
+                                                            this@DlsiteLoginActivity.error =
+                                                                "安全连接验证失败，请检查网络环境"
+                                                        }
                                                     }
 
                                                     override fun shouldOverrideUrlLoading(
@@ -397,8 +414,12 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                             scheme == "https" &&
                                                                 (host == "dlsite.com" ||
                                                                     host.endsWith(".dlsite.com"))
-                                                        )
+                                                        ) {
+                                                            if (request.isForMainFrame) {
+                                                                activeMainFrameUrl = uri.toString()
+                                                            }
                                                             return false
+                                                        }
                                                         if (request.isForMainFrame)
                                                             socialLogin = true
                                                         return true
@@ -414,10 +435,12 @@ class DlsiteLoginActivity : ComponentActivity() {
 
                                                     override fun onPageFinished(
                                                         view: WebView,
-                                                        url: String,
+                                                        url: String?,
                                                     ) {
                                                         canGoBack = view.canGoBack()
-                                                        val parsed = url.toUri()
+                                                        val parsed =
+                                                            url?.takeIf(String::isNotBlank)?.toUri()
+                                                                ?: return
                                                         val path = parsed.path.orEmpty()
                                                         if (
                                                             parsed.scheme.equals("https", true) &&

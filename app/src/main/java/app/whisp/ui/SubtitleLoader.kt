@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.withPermit
 data class WorkSubtitleMatch(
     val track: TrackEntity,
     val cue: Cue,
+    val offsetMs: Long = 0L,
 )
 
 /**
@@ -415,15 +416,15 @@ class SubtitleLoader(
             val q = query.trim()
             if (q.isEmpty() || detail.tracks.isEmpty()) return@withContext emptyList()
             val requestedEncoding = encoding
-            val selectionsByTrack =
+            val statesByTrack =
                 chunkedQuery(detail.tracks.map { it.id }) { library.dao.trackStatesByIds(it) }
-                    .associate { it.trackId to it.subtitleSelectionOrNull() }
+                    .associateBy { it.trackId }
             val trackTargets =
                 detail.tracks.mapNotNull { track ->
                     val (primaryId, secondaryId) =
                         resolveSubtitleIds(
                             track = track,
-                            selection = selectionsByTrack[track.id],
+                            selection = statesByTrack[track.id]?.subtitleSelectionOrNull(),
                             preloadedAttachments = detail.attachments,
                         )
                     val ids = listOfNotNull(primaryId, secondaryId).distinct()
@@ -465,12 +466,13 @@ class SubtitleLoader(
             val results = mutableListOf<WorkSubtitleMatch>()
             for ((track, ids) in trackTargets) {
                 currentCoroutineContext().ensureActive()
+                val offsetMs = statesByTrack[track.id]?.subtitleOffsetMs ?: 0L
                 val seenStart = HashSet<Long>()
                 for (subId in ids) {
                     val parsed = parsedById[subId] ?: continue
                     for (cue in parsed) {
                         if (cue.text.contains(q, ignoreCase = true) && seenStart.add(cue.startMs)) {
-                            results += WorkSubtitleMatch(track, cue)
+                            results += WorkSubtitleMatch(track, cue, offsetMs)
                             if (results.size >= maxResults) return@withContext results
                         }
                     }

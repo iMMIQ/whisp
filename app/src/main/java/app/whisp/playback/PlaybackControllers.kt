@@ -538,6 +538,30 @@ internal class SleepTimerController(
         }
     }
 
+    fun discardIfExpiredWhilePaused(graceMs: Long = 250L): Boolean {
+        val target = deadlineMs
+        if (target <= 0L || fading) return false
+        if (clock.elapsedRealtimeMs() < target - graceMs) return false
+        timerJob?.cancel()
+        timerJob = null
+        cancelAlarm()
+        deadlineMs = 0L
+        stopAfterTrack = false
+        onChanged()
+        return true
+    }
+
+    fun hasActiveTimer(): Boolean {
+        if (stopAfterTrack) return true
+        val target = deadlineMs
+        if (target <= 0L) return false
+        if (!fading && clock.elapsedRealtimeMs() >= target) {
+            discardIfExpiredWhilePaused(graceMs = 0L)
+            return false
+        }
+        return true
+    }
+
     fun reconcileOnResume() {
         val target = deadlineMs
         if (target <= 0L || fading) return
@@ -545,11 +569,14 @@ internal class SleepTimerController(
         val fadeLead = fadeDurationMs.coerceIn(5_000L, 45_000L)
         val wakeLead = fadeLead + DOZE_WAKE_MARGIN_MS
         if (handledByAlarm) {
-            if (
+            if (target - now <= wakeLead + 2_000L) {
+                cancelAlarm()
+                onWakeForDeadline()
+            } else if (
                 inexactCruiseActive &&
                     target - now <= wakeLead + INEXACT_DOZE_MARGIN_MS + INEXACT_REARM_GUARD_MS
             ) {
-                alarmScheduler?.cancel()
+                cancelAlarm()
                 scheduleCurrentDeadline()
                 onChanged()
             }

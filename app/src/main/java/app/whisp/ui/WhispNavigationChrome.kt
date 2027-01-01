@@ -439,11 +439,12 @@ internal fun MiniPlayer(
                 abs(y) / expandThresholdPx.coerceAtLeast(1f) > 0.55f
             }
         }
+    val cacheEpoch = LocalImageCacheEpoch.current
     val coverImage =
         remember(detail.work.coverId) { detail.work.coverId?.let { WhispImage.Asset(it) } }
     var miniAmbient by
-        remember(detail.work.coverId) {
-            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey)?.primary)
+        remember(detail.work.coverId, cacheEpoch) {
+            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey, cacheEpoch)?.primary)
         }
     val accent by
         animateColorAsState(

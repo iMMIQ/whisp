@@ -175,6 +175,7 @@ class PlaybackService : MediaLibraryService() {
                 },
                 onIdleServiceTimeout = {
                     if (graph.playback.releaseControllerIfIdle(requireNoActiveUi = true)) {
+                        graph.playback.markServiceStopping(player)
                         stopSelf()
                     }
                 },
@@ -202,6 +203,7 @@ class PlaybackService : MediaLibraryService() {
             setVideoEnabled = runtime::setVideoEnabled,
             setTextEnabled = runtime::setTextEnabled,
             onUiInactive = runtime::onUiBecameInactive,
+            requiresControllerBinding = true,
         )
         refreshSystemSurfaces()
     }

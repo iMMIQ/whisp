@@ -53,4 +53,23 @@ class PrecisionScrubberTest {
         assertEquals(1_800_000, drag.move(160f, 30f))
         assertEquals(1_920_000, drag.move(170f, 30f))
     }
+
+    @Test
+    fun enteringFineModeWhileSnappedToBookmarkAnchorsWindowAtBookmark() {
+        val drag =
+            PrecisionScrubber(
+                durationMs = 300_000L,
+                widthPx = 300f,
+                startX = 58.5f,
+                startY = 30f,
+                fineThresholdPx = 36f,
+                initialPositionMs = 58_500L,
+            )
+        assertEquals(58_500L, drag.positionMs)
+        val finePos = drag.move(58.5f, 80f, snappedPositionMs = 60_000L)
+        assertTrue(drag.fine)
+        assertEquals(60_000L, finePos)
+        assertEquals(30_000L, drag.rangeStart)
+        assertEquals(90_000L, drag.rangeEnd)
+    }
 }

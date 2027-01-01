@@ -96,6 +96,7 @@ internal fun VideoOutput(
     val currentPipOverlay by rememberUpdatedState(pipOverlay)
     val effectiveActive = active && !suppressedByPip && !LocalAppLocked.current
     var started by remember { mutableStateOf(false) }
+    var lastBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
     val owner = remember { Any() }
     val attached = if (effectiveActive) player else null
     LifecycleStartEffect(playback, attached) {
@@ -105,6 +106,20 @@ internal fun VideoOutput(
             started = false
             playback.videoVisibility(owner, false)
             if (!currentPipOverlay && !currentSuppressedByPip) reportBounds(null)
+        }
+    }
+    LaunchedEffect(
+        started,
+        effectiveActive,
+        pipOverlay,
+        suppressedByPip,
+        lastBounds,
+        reportBounds,
+    ) {
+        if (started && effectiveActive && !pipOverlay) {
+            lastBounds?.let(reportBounds)
+        } else if (!pipOverlay && !suppressedByPip) {
+            reportBounds(null)
         }
     }
     if (manageKeepScreenOn) {
@@ -118,17 +133,18 @@ internal fun VideoOutput(
         modifier
             .background(Color.Black)
             .onGloballyPositioned { coords ->
-                if (started && effectiveActive && !pipOverlay) {
-                    val b = coords.boundsInWindow()
-                    if (b.width > 1f && b.height > 1f) {
-                        reportBounds(
-                            android.graphics.Rect(
-                                b.left.roundToInt(),
-                                b.top.roundToInt(),
-                                b.right.roundToInt(),
-                                b.bottom.roundToInt(),
-                            ),
+                val b = coords.boundsInWindow()
+                if (b.width > 1f && b.height > 1f) {
+                    val rect =
+                        android.graphics.Rect(
+                            b.left.roundToInt(),
+                            b.top.roundToInt(),
+                            b.right.roundToInt(),
+                            b.bottom.roundToInt(),
                         )
+                    if (lastBounds != rect) lastBounds = rect
+                    if (started && effectiveActive && !pipOverlay) {
+                        reportBounds(rect)
                     }
                 }
             }

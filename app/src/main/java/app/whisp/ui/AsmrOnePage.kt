@@ -228,7 +228,9 @@ internal fun AsmrOnePage(
                     .padding(vertical = 2.dp),
             ) {
                 Text(
-                    initialFacet?.name ?: query.playlistName.ifBlank { "ASMR.ONE" },
+                    initialFacet?.name
+                        ?: if (query.isPlaylist) query.playlistName.ifBlank { "ASMR.ONE" }
+                        else "ASMR.ONE",
                     style = MaterialTheme.typography.headlineSmall,
                     color = ext.textPrimary,
                     maxLines = 1,

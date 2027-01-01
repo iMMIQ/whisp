@@ -92,7 +92,18 @@ internal fun WhispImageLightbox(
     ) {
         Box(
             Modifier.fillMaxSize()
-                .onSizeChanged { containerSize = it }
+                .onSizeChanged { nextSize ->
+                    containerSize = nextSize
+                    val s = currentScale()
+                    val clamped = clampOffset(liveOffsetX, liveOffsetY, s)
+                    liveOffsetX = clamped.x
+                    liveOffsetY = clamped.y
+                    if (animatingZoom) {
+                        zoomJob?.cancel()
+                        animatingZoom = false
+                        liveScale = s
+                    }
+                }
                 .drawBehind {
                     val h = (size.height.coerceAtLeast(1f) * 0.32f)
                     val progress = (abs(currentDismissY()) / h).coerceIn(0f, 1f)
@@ -291,11 +302,16 @@ internal fun WhispImageLightbox(
                         val h = size.height.coerceAtLeast(1f) * 0.32f
                         val progress = (abs(dy) / h).coerceIn(0f, 1f)
                         val dismissScale = (1f - progress * 0.14f).coerceIn(0.84f, 1f)
-                        val effectiveScale = currentScale() * dismissScale
+                        val s = currentScale()
+                        val effectiveScale = s * dismissScale
+                        val maxX =
+                            if (s > 1.02f) ((size.width * (s - 1f)) / 2f).coerceAtLeast(0f) else 0f
+                        val maxY =
+                            if (s > 1.02f) ((size.height * (s - 1f)) / 2f).coerceAtLeast(0f) else 0f
                         scaleX = effectiveScale
                         scaleY = effectiveScale
-                        translationX = currentOffsetX()
-                        translationY = currentOffsetY() + dy
+                        translationX = currentOffsetX().coerceIn(-maxX, maxX)
+                        translationY = currentOffsetY().coerceIn(-maxY, maxY) + dy
                     },
             )
             WhispFadeVisibility(visible = showChromeVisible, enterMs = 150, exitMs = 120) {

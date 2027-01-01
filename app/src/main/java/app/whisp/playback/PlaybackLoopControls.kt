@@ -37,7 +37,7 @@ internal class PlaybackLoopControls(
         pendingTimerJob = null
         val targetMinutes = minutes.coerceAtLeast(0)
         val active = coordinator.activeTimer
-        if (active != null) {
+        if (active != null && (targetMinutes == 0 || coordinator.hasLiveServiceBinding())) {
             coordinator.pendingTimerDeadlineMs = 0L
             coordinator.pendingStopAfterTrack = false
             active.setMinutes(targetMinutes)
@@ -115,17 +115,30 @@ internal class PlaybackLoopControls(
                 }
                 ?: return
         val player = coordinator.activePlayer
-        val index = player?.let { coordinator.indexOfTrack(it, anchor.trackId) }
-        val clip =
-            if (player != null && index != null) player.getMediaItemAt(index).clippingConfiguration
-            else null
-        val clipStart = clip?.startPositionMs?.coerceAtLeast(0L) ?: 0L
-        val clipEnd = clip?.endPositionMs ?: C.TIME_END_OF_SOURCE
-        val fitsInClip =
-            clip != null &&
-                anchor.positionMs >= clipStart &&
-                (clipEnd == C.TIME_END_OF_SOURCE || anchor.positionMs <= clipEnd)
-        if (player != null && index != null && fitsInClip) {
+        val matched =
+            if (player != null && player.mediaItemCount > 0) {
+                val currentIdx = player.currentMediaItemIndex
+                val orderedIndices =
+                    buildList(player.mediaItemCount) {
+                        if (currentIdx in 0 until player.mediaItemCount) add(currentIdx)
+                        for (i in 0 until player.mediaItemCount) {
+                            if (i != currentIdx) add(i)
+                        }
+                    }
+                orderedIndices.firstNotNullOfOrNull { idx ->
+                    val item = player.getMediaItemAt(idx)
+                    if (item.mediaId != anchor.trackId) return@firstNotNullOfOrNull null
+                    val clip = item.clippingConfiguration
+                    val clipStart = clip.startPositionMs.coerceAtLeast(0L)
+                    val clipEnd = clip.endPositionMs
+                    val fits =
+                        anchor.positionMs >= clipStart &&
+                            (clipEnd == C.TIME_END_OF_SOURCE || anchor.positionMs <= clipEnd)
+                    if (fits) idx to clipStart else null
+                }
+            } else null
+        if (player != null && matched != null) {
+            val (index, clipStart) = matched
             player.seekTo(index, (anchor.positionMs - clipStart).coerceAtLeast(0L))
             coordinator.activeTimer?.clearStartAnchor()
             scope.launch { settings.saveSleepStartAnchor(null) }
@@ -154,7 +167,7 @@ internal class PlaybackLoopControls(
         pendingTimerJob?.cancel()
         pendingTimerJob = null
         val active = coordinator.activeTimer
-        if (active != null) {
+        if (active != null && (minutes <= 0 || coordinator.hasLiveServiceBinding())) {
             coordinator.pendingTimerDeadlineMs = 0L
             coordinator.pendingStopAfterTrack = false
             active.setMinutes(minutes)
@@ -173,16 +186,22 @@ internal class PlaybackLoopControls(
         pendingTimerJob?.cancel()
         pendingTimerJob = null
         val active = coordinator.activeTimer
-        if (active != null) {
+        if (active != null && coordinator.hasLiveServiceBinding()) {
             coordinator.pendingTimerDeadlineMs = 0L
             coordinator.pendingStopAfterTrack = false
             active.extendMinutes(deltaMinutes)
             return CompletableDeferred(Unit)
         }
         val now = SystemClock.elapsedRealtime()
-        val base = coordinator.pendingTimerDeadlineMs.takeIf { it > now } ?: now
+        val currentDeadline =
+            maxOf(
+                coordinator.pendingTimerDeadlineMs.takeIf { it > now } ?: 0L,
+                active?.deadlineMs?.takeIf { it > now } ?: 0L,
+            )
+        val base = if (currentDeadline > now) currentDeadline else now
         val nextDeadline = (base + deltaMinutes * 60_000L).coerceAtMost(now + 180 * 60_000L)
         if (nextDeadline <= now) {
+            active?.setMinutes(0)
             coordinator.pendingTimerDeadlineMs = 0L
             coordinator.pendingStopAfterTrack = false
             coordinator.state.update { it.copy(timerEnd = 0L, timerStopAfterTrack = false) }
@@ -220,7 +239,7 @@ internal class PlaybackLoopControls(
         pendingTimerJob?.cancel()
         pendingTimerJob = null
         val active = coordinator.activeTimer
-        if (active != null) {
+        if (active != null && (!enabled || coordinator.hasLiveServiceBinding())) {
             coordinator.pendingTimerDeadlineMs = 0L
             coordinator.pendingStopAfterTrack = false
             active.setStopAfterTrack(enabled)

@@ -266,17 +266,21 @@ class LibrarySync(
                         )
                         purgedMissingAssets.addAll(deletedWorkAssets)
                     }
+                    withContext(NonCancellable) {
+                        if (obsoleteTracks.isNotEmpty()) {
+                            withContext(Dispatchers.Main.immediate) {
+                                detachTracks(obsoleteTracks.toSet())
+                            }
+                        }
+                        merger.removeObsoleteDownloads(obsoleteTracks)
+                        if (purgedMissingAssets.isNotEmpty()) {
+                            images.purgeBatch(purgedMissingAssets)
+                        }
+                        library.clearResumeWorkCache()
+                        library.storageChanged()
+                    }
                 }
             }
-            if (obsoleteTracks.isNotEmpty()) {
-                withContext(Dispatchers.Main.immediate) { detachTracks(obsoleteTracks.toSet()) }
-            }
-            merger.removeObsoleteDownloads(obsoleteTracks)
-            if (purgedMissingAssets.isNotEmpty()) {
-                images.purgeBatch(purgedMissingAssets)
-            }
-            library.clearResumeWorkCache()
-            library.storageChanged()
             Log.i("WhispScan", "Scan completed in ${SystemClock.elapsedRealtime() - startTime} ms")
         } catch (error: Exception) {
             if (error is CancellationException) throw error

@@ -566,7 +566,7 @@ internal fun privateSessionMetadata(extras: Bundle? = null): MediaMetadata =
         .build()
 
 @androidx.annotation.OptIn(UnstableApi::class)
-private class PrivateSessionTimeline(timeline: Timeline) : ForwardingTimeline(timeline) {
+internal class PrivateSessionTimeline(timeline: Timeline) : ForwardingTimeline(timeline) {
     override fun getWindow(
         windowIndex: Int,
         window: Window,
@@ -574,9 +574,10 @@ private class PrivateSessionTimeline(timeline: Timeline) : ForwardingTimeline(ti
     ): Window {
         super.getWindow(windowIndex, window, defaultPositionProjectionUs)
         window.mediaItem =
-            window.mediaItem
-                .buildUpon()
-                .setMediaMetadata(privateSessionMetadata(window.mediaItem.mediaMetadata.extras))
+            MediaItem.Builder()
+                .setMediaId("private|$windowIndex")
+                .setClippingConfiguration(window.mediaItem.clippingConfiguration)
+                .setMediaMetadata(privateSessionMetadata())
                 .build()
         return window
     }

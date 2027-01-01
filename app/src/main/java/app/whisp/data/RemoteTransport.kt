@@ -470,16 +470,37 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                             Thread.currentThread().isInterrupted
                     ) {
                         if (firstError is IOException) {
-                            synchronized(handleLock) { broken = true }
+                            synchronized(handleLock) {
+                                if (currentReader === activeReader) broken = true
+                            }
                         }
                         throw firstError
                     }
-                    val (oldSession, oldReader, expectedGen) =
-                        synchronized(handleLock) {
+                    var existingFreshReader: RemoteReadHandle? = null
+                    var staleState: Triple<S, RemoteReadHandle, Long>? = null
+                    synchronized(handleLock) {
+                        if (closed) throw firstError
+                        if (currentReader !== activeReader) {
+                            if (broken) throw firstError
+                            existingFreshReader = currentReader
+                        } else {
                             broken = true
-                            if (closed) throw firstError
-                            Triple(currentSession, currentReader, currentGeneration)
+                            staleState = Triple(currentSession, currentReader, currentGeneration)
                         }
+                    }
+                    existingFreshReader?.let { readerToUse ->
+                        return try {
+                            readerToUse.read(buffer, offset, bufferOffset, count)
+                        } catch (retryError: Exception) {
+                            if (retryError is IOException) {
+                                synchronized(handleLock) {
+                                    if (currentReader === readerToUse) broken = true
+                                }
+                            }
+                            throw retryError
+                        }
+                    }
+                    val (oldSession, oldReader, expectedGen) = staleState ?: throw firstError
                     oldReader.closeQuietly()
                     oldSession.closeQuietly()
                     val freshGen = synchronized(poolLock) { generations[key.sourceId] ?: 0L }
@@ -510,14 +531,15 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                         synchronized(handleLock) {
                             when {
                                 closed -> null
-                                currentSession === oldSession -> {
+                                currentSession === oldSession && currentReader === oldReader -> {
                                     currentSession = freshSession
                                     currentGeneration = freshGen
                                     currentReader = freshReader
                                     broken = false
                                     freshReader
                                 }
-                                else -> currentReader
+                                !broken -> currentReader
+                                else -> null
                             }
                         }
                     if (retryReader == null) {
@@ -533,7 +555,9 @@ internal class PooledFsClient<K : PoolKeyWithSource, S : Closeable>(
                         retryReader.read(buffer, offset, bufferOffset, count)
                     } catch (retryError: Exception) {
                         if (retryError is IOException) {
-                            synchronized(handleLock) { broken = true }
+                            synchronized(handleLock) {
+                                if (currentReader === retryReader) broken = true
+                            }
                         }
                         throw retryError
                     }

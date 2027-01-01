@@ -132,6 +132,9 @@ class MediaSourceRouting(
     internal val isWifiOnlyDownloads: Boolean
         get() = currentWifiOnlyDownloads
 
+    private val streamingLimitLock = Any()
+    private var configuredStreamingLimitBytes: Long = Long.MAX_VALUE
+    private var initializedStreamingCache: SimpleCache? = null
     private val streamingEvictor = AdjustableCacheEvictor(Long.MAX_VALUE, storageChanged)
     private val mediaDatabaseLazy = lazy { StandaloneDatabaseProvider(context) }
     private val mediaDatabase by mediaDatabaseLazy
@@ -140,7 +143,16 @@ class MediaSourceRouting(
     }
     val downloadCache: SimpleCache by downloadCacheLazy
     private val streamingCacheLazy = lazy {
-        SimpleCache(streamingCacheDir, streamingEvictor, mediaDatabase)
+        val cache = SimpleCache(streamingCacheDir, streamingEvictor, mediaDatabase)
+        val pendingLimit =
+            synchronized(streamingLimitLock) {
+                initializedStreamingCache = cache
+                configuredStreamingLimitBytes
+            }
+        if (pendingLimit < Long.MAX_VALUE) {
+            streamingEvictor.resize(cache, pendingLimit)
+        }
+        cache
     }
     val streamingCache: SimpleCache by streamingCacheLazy
 
@@ -239,6 +251,7 @@ class MediaSourceRouting(
 
     val completedDownloads = MutableStateFlow<Set<String>>(emptySet())
     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
+    val downloadsLoaded = MutableStateFlow(!warmCachesInBackground)
     private val downloadRefresh = Channel<Unit>(Channel.CONFLATED)
     private val activeDownloads = MutableStateFlow(false)
 
@@ -327,10 +340,14 @@ class MediaSourceRouting(
         scope.launch {
             streamingCacheMiBUpdates.collect { mib ->
                 val limit = mib * MIB
-                if (streamingCacheLazy.isInitialized()) {
-                    streamingEvictor.resize(streamingCache, limit)
-                } else {
-                    streamingEvictor.setLimit(limit)
+                val cache =
+                    synchronized(streamingLimitLock) {
+                        configuredStreamingLimitBytes = limit
+                        streamingEvictor.setLimit(limit)
+                        initializedStreamingCache
+                    }
+                if (cache != null) {
+                    streamingEvictor.resize(cache, limit)
                 }
             }
         }
@@ -353,6 +370,7 @@ class MediaSourceRouting(
                         .map { it.request.id }
                         .toSet()
                 downloads.value = stored
+                downloadsLoaded.value = true
                 sampleDownloadProgress()
             }
         }

@@ -77,7 +77,8 @@ internal fun WorkDetailScreen(
             .collectAsStateWithLifecycle(initialValue = false to null)
     val storedLoaded = storedDetailState.first
     val storedDetail = storedDetailState.second
-    val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
+    val sourceListState by graph.library.sourceListState.collectAsStateWithLifecycle()
+    val sourceList = sourceListState.orEmpty()
 
     var preview by remember(target) { mutableStateOf<AsmrPreview?>(null) }
     var importedDlsiteDetail by remember(target) { mutableStateOf<WorkDetails?>(null) }
@@ -251,8 +252,8 @@ internal fun WorkDetailScreen(
                 asmrSourceForReview
             }
         }
-    LaunchedEffect(showReviewServerSheet, serverSheetSource) {
-        if (showReviewServerSheet && serverSheetSource == null) {
+    LaunchedEffect(showReviewServerSheet, sourceListState, serverSheetSource) {
+        if (showReviewServerSheet && sourceListState != null && serverSheetSource == null) {
             showReviewServerSheet = false
             serverSheetSourceId = null
         }
@@ -498,14 +499,22 @@ internal fun WorkDetailScreen(
         fallbackError: String,
         block: suspend () -> Unit,
     ) {
-        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: fallbackError) }) {
+        graph.mainScope.launchGuarded(
+            onError = { graph.messages.tryEmit(it.message ?: fallbackError) },
+        ) {
             block()
             successMessage?.let(graph.messages::tryEmit)
         }
     }
 
+    val linkingSiblings = remember(detail.work.id) { mutableSetOf<String>() }
+
     fun linkSiblingSubtitles(siblingId: String, srcName: String) {
-        scope.launchGuarded(onError = { graph.messages.tryEmit(it.message ?: "关联字幕失败") }) {
+        if (!linkingSiblings.add(siblingId)) return
+        graph.mainScope.launchGuarded(
+            onBusy = { busy -> if (!busy) linkingSiblings.remove(siblingId) },
+            onError = { graph.messages.tryEmit(it.message ?: "关联字幕失败") },
+        ) {
             val count = graph.offline.linkSiblingSubtitles(detail.work.id, siblingId)
             graph.messages.tryEmit(
                 if (count > 0) "已从 $srcName 关联 $count 条字幕" else "$srcName 暂无可关联字幕",

@@ -90,7 +90,7 @@ object WhispShortcuts {
                     .build()
 
             val updated = runCatching {
-                manager.dynamicShortcuts =
+                manager.setDynamicShortcuts(
                     listOf(
                         shortcut(
                             ID_RESUME,
@@ -112,8 +112,8 @@ object WhispShortcuts {
                             "查看离线下载与在线缓存",
                             ExternalIntentParser.ACTION_OPEN_STORAGE,
                         ),
-                    )
-                true
+                    ),
+                )
             }
                 .getOrDefault(false)
             if (updated) {

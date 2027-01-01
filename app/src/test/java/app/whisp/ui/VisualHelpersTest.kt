@@ -274,4 +274,50 @@ class VisualHelpersTest {
         assertFalse(Character.isLowSurrogate(emojiChunks[1].first()))
         assertEquals(withEmoji, emojiChunks.joinToString(""))
     }
+
+    @Test
+    fun externalIntentParserRejectsZeroRjScansMultipleUrlsAndAvoidsMismatchedCode() {
+        val zeroAction = app.whisp.system.ExternalIntentParser.parseTextPayload("RJ000000")
+        assertEquals(
+            app.whisp.system.ExternalLaunchAction.SearchQuery("RJ000000"),
+            zeroAction,
+        )
+
+        val multiUrl =
+            app.whisp.system.ExternalIntentParser.parseTextPayload(
+                "https://x.com/user/status/1 https://asmr.one/work/123456",
+            )
+        assertEquals(
+            app.whisp.system.ExternalLaunchAction.OpenWorkCode("RJ123456", 123456L),
+            multiUrl,
+        )
+
+        val mixed =
+            app.whisp.system.ExternalIntentParser.parseTextPayload(
+                "VJ123456 https://asmr.one/work/999999",
+            )
+        assertEquals(
+            app.whisp.system.ExternalLaunchAction.OpenWorkCode("RJ999999", 999999L),
+            mixed,
+        )
+    }
+
+    @Test
+    fun ambientPaletteCacheEvictsWhenImageCacheEpochAdvances() {
+        val bmp =
+            Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(AndroidColor.rgb(220, 60, 80))
+            }
+        try {
+            val epochBefore = 100
+            syncAmbientPaletteEpoch(epochBefore)
+            val sampled = sampleAmbientPalette("img:cover-epoch-test", bmp, epochBefore)
+            assertEquals(sampled, cachedAmbientPalette("img:cover-epoch-test", epochBefore))
+
+            syncAmbientPaletteEpoch(epochBefore + 1)
+            assertNull(cachedAmbientPalette("img:cover-epoch-test", epochBefore + 1))
+        } finally {
+            bmp.recycle()
+        }
+    }
 }

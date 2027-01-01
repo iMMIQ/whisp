@@ -249,9 +249,12 @@ internal fun DetailHeader(
     val downloadPaused = downloadSummary.paused
     val downloadFailed = downloadSummary.failed
     val downloadProgress = downloadSummary.progress
+    val cacheEpoch = LocalImageCacheEpoch.current
     var headerAmbient by
-        remember(detail.work.coverId) {
-            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey)?.primary ?: RoseContainer)
+        remember(detail.work.coverId, cacheEpoch) {
+            mutableStateOf(
+                cachedAmbientPalette(coverImage?.diskKey, cacheEpoch)?.primary ?: RoseContainer,
+            )
         }
     val animatedAmbient by
         animateColorAsState(

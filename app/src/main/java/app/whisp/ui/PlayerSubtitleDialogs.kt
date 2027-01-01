@@ -455,7 +455,7 @@ internal fun SubtitleSearchSheet(
                             ) { idx ->
                                 val hit = workMatches[idx]
                                 SubtitleHitRow(
-                                    timeMs = hit.cue.startMs,
+                                    timeMs = (hit.cue.startMs + hit.offsetMs).coerceAtLeast(0L),
                                     primaryText = hit.cue.text,
                                     eyebrow = hit.track.title,
                                 ) {

@@ -359,7 +359,19 @@ internal fun PdfViewerDialog(
                 Modifier.weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
-                    .onSizeChanged { viewportSize = it }
+                    .onSizeChanged { nextSize ->
+                        viewportSize = nextSize
+                        val s = zoomScaleState.floatValue
+                        if (s <= 1.02f || nextSize.width == 0 || nextSize.height == 0) {
+                            panXState.floatValue = 0f
+                            panYState.floatValue = 0f
+                        } else {
+                            val maxPanX = ((nextSize.width * (s - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxPanY = ((nextSize.height * (s - 1f)) / 2f).coerceAtLeast(0f)
+                            panXState.floatValue = panXState.floatValue.coerceIn(-maxPanX, maxPanX)
+                            panYState.floatValue = panYState.floatValue.coerceIn(-maxPanY, maxPanY)
+                        }
+                    }
                     .pointerInput(attachment.id) {
                         detectTapGestures(
                             onDoubleTap = { tap ->
@@ -519,10 +531,20 @@ internal fun PdfViewerDialog(
                                 modifier =
                                     Modifier.fillMaxSize().graphicsLayer {
                                         val s = zoomScaleState.floatValue
+                                        val maxPanX =
+                                            if (s > 1.02f)
+                                                ((size.width * (s - 1f)) / 2f).coerceAtLeast(0f)
+                                            else 0f
+                                        val maxPanY =
+                                            if (s > 1.02f)
+                                                ((size.height * (s - 1f)) / 2f).coerceAtLeast(0f)
+                                            else 0f
                                         scaleX = s
                                         scaleY = s
-                                        translationX = panXState.floatValue
-                                        translationY = panYState.floatValue
+                                        translationX =
+                                            panXState.floatValue.coerceIn(-maxPanX, maxPanX)
+                                        translationY =
+                                            panYState.floatValue.coerceIn(-maxPanY, maxPanY)
                                     },
                                 contentPadding =
                                     PaddingValues(horizontal = 12.dp, vertical = 14.dp),

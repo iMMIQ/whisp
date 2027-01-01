@@ -202,8 +202,23 @@ class AsmrLibrarySyncTest {
                     assertEquals("private-jwt", fakeSecrets.decryptCached(privateSnapshot))
                     assertEquals(decryptsBeforeEvict, decryptCalls.get())
 
-                    val readdedFromPrivate = library.addAsmrOne()
-                    assertEquals(srcId, readdedFromPrivate)
+                    // Adding official ASMR.ONE when the old default source was reconfigured to a
+                    // private Kikoeru server must allocate a distinct source ID and preserve the
+                    // private server's root and credentials untouched.
+                    val newOfficialId = library.addAsmrOne()
+                    assertNotEquals(srcId, newOfficialId)
+                    val preservedPrivate = db.library().source(srcId)!!
+                    assertEquals("https://kikoeru.private.example/", preservedPrivate.root)
+                    assertEquals("enc:private-jwt", preservedPrivate.secret)
+                    assertEquals("alice", preservedPrivate.username)
+                    assertEquals(42_000L, preservedPrivate.lastScan)
+                    db.library().deleteSource(newOfficialId)
+
+                    // Explicitly reconfiguring the private source back to official clears
+                    // cross-cluster credentials and evicts the SecretStore cache.
+                    val clearedOnReconfig =
+                        library.updateAsmrOneConfig(srcId, "ASMR.ONE", AsmrOneClient.API_ROOT)
+                    assertTrue(clearedOnReconfig)
                     val afterPrivateReadd = db.library().source(srcId)!!
                     assertEquals(AsmrOneClient.API_ROOT, afterPrivateReadd.root)
                     assertEquals("", afterPrivateReadd.secret)

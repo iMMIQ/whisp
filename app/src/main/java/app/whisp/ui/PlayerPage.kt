@@ -280,12 +280,13 @@ internal fun PlayerPage(
             }
         } else null
 
+    val cacheEpoch = LocalImageCacheEpoch.current
     val coverImage =
         remember(detail.work.coverId) { detail.work.coverId?.let { WhispImage.Asset(it) } }
     var ambientPaletteSeed by
-        remember(detail.work.coverId) {
+        remember(detail.work.coverId, cacheEpoch) {
             mutableStateOf(
-                cachedAmbientPalette(coverImage?.diskKey)
+                cachedAmbientPalette(coverImage?.diskKey, cacheEpoch)
                     ?: AmbientPalette(RoseContainer, PlumContainer),
             )
         }
@@ -665,6 +666,7 @@ internal fun PlayerPage(
                                 onOpenSubtitleSearch = { sheets.subtitleSearch = true },
                                 onOpenPreferences = { sheets.preferences = true },
                                 onOpenMore = { sheets.more = true },
+                                onFollowSubtitles = { followSignal++ },
                                 onRefreshOnlineWork =
                                     if (canRefreshOnline) {
                                         { currentOnRefreshOnlineWork?.invoke() }

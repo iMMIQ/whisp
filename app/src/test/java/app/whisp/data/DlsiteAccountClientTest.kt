@@ -389,4 +389,17 @@ class DlsiteAccountClientTest {
             }
         }
     }
+
+    @Test
+    fun localizedFallsBackToNonDefaultLanguageKeysLikeZhTwAndKoKr() {
+        val twItem =
+            Json.parseToJsonElement(
+                    """{"workno":"RJ00000099","work_type":"SOU","name":{"zh_TW":"繁體標題"},"maker":{"name":{"ko_KR":"한국서클"}}}""",
+                )
+                .jsonObject
+        val owned = DlsiteAccountClient.parseOwned(twItem, emptyMap())
+        assertNotNull(owned)
+        assertEquals("繁體標題", owned!!.title)
+        assertEquals("한국서클", owned.circle)
+    }
 }

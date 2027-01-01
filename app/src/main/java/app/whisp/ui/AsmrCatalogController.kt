@@ -85,7 +85,9 @@ class AsmrCatalogController(
     fun refresh(clearItems: Boolean = false) {
         val active = query.value ?: return
         refreshJob?.cancel()
+        refreshJob = null
         appendJob?.cancel()
+        appendJob = null
         state.update {
             if (clearItems) AsmrCatalogState(refreshing = true)
             else
@@ -124,6 +126,25 @@ class AsmrCatalogController(
                 }
             }
         }
+    }
+
+    fun resetUserScopedModeAndRefresh(
+        clearItems: Boolean = true,
+        resetPlaylist: Boolean = true,
+        resetReviews: Boolean = true,
+    ) {
+        val active = query.value ?: return
+        val shouldReset = (resetPlaylist && active.isPlaylist) || (resetReviews && active.isReviews)
+        if (shouldReset) {
+            query.value =
+                active.copy(
+                    mode = AsmrQueryMode.CATALOG,
+                    reviewFilter = "",
+                    playlistId = "",
+                    playlistName = "",
+                )
+        }
+        refresh(clearItems = clearItems)
     }
 
     fun loadNextPage() {

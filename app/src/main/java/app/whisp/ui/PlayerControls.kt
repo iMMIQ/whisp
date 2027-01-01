@@ -73,6 +73,7 @@ internal data class PlayerSheetActions(
     val onOpenSubtitleSearch: () -> Unit,
     val onOpenPreferences: () -> Unit,
     val onOpenMore: () -> Unit,
+    val onFollowSubtitles: () -> Unit = {},
     val onRefreshOnlineWork: (() -> Unit)?,
 )
 
@@ -206,6 +207,7 @@ internal fun PlayerTimeline(
     bookmarks: List<BookmarkEntity> = emptyList(),
     subtitleOffsetMs: Long = 0L,
     onScrubPreview: (Long?) -> Unit = {},
+    onSeekCommitted: (() -> Unit)? = null,
     onScrubbingChange: ((Boolean) -> Unit)? = null,
     lowPowerMotion: Boolean = false,
 ) {
@@ -247,7 +249,10 @@ internal fun PlayerTimeline(
                     draggingState.value = it
                     onScrubPreview(it)
                 },
-                onSeek = playback::seek,
+                onSeek = { pos ->
+                    playback.seek(pos)
+                    onSeekCommitted?.invoke()
+                },
                 playing = state.playing && state.trackId == track.id,
                 bufferedProvider = bufferedProvider,
                 bookmarkPositions = bookmarkPositions,
@@ -801,12 +806,15 @@ internal fun PlayerControls(
 
     fun jumpCue(delta: Int) {
         if (subtitles.cues.isEmpty() || shownTrack == null) return
-        val adjusted =
-            (playback.currentPosition() + clipStartMs - subtitles.trackOffsetMs).coerceAtLeast(0L)
-        val current = SubtitleTimeline.anchor(subtitles.cues, adjusted)
-        actions.onDirectSeekCue(
-            subtitles.cues[(current + delta).coerceIn(0, subtitles.cues.lastIndex)],
-        )
+        val adjusted = playback.currentPosition() + clipStartMs - subtitles.trackOffsetMs
+        val targetIndex =
+            if (delta > 0 && adjusted < subtitles.cues.first().startMs) {
+                0
+            } else {
+                val current = SubtitleTimeline.anchor(subtitles.cues, adjusted.coerceAtLeast(0L))
+                (current + delta).coerceIn(0, subtitles.cues.lastIndex)
+            }
+        actions.onDirectSeekCue(subtitles.cues[targetIndex])
     }
 
     Column(modifier) {
@@ -957,6 +965,7 @@ internal fun PlayerControls(
             bookmarks = trackBookmarks,
             subtitleOffsetMs = subtitles.trackOffsetMs,
             onScrubPreview = { scrubPreviewState.value = it },
+            onSeekCommitted = actions.onFollowSubtitles,
             lowPowerMotion = settings.bedsideDimMode,
         )
         Row(

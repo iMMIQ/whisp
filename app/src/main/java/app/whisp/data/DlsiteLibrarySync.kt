@@ -212,6 +212,9 @@ internal class DlsiteLibrarySync(
                         )
                     } ?: base
                 val existingWork = library.dao.work(workId)
+                var wroteNewOfflineCover = false
+                var newOfflineCoverId: String? = null
+                var newOfflineCoverTarget: File? = null
                 if (existingWork?.offlineAttachments == true) {
                     val coverId = fresh.coverId
                     val coverUrl = fresh.coverUrl
@@ -231,6 +234,9 @@ internal class DlsiteLibrarySync(
                         if (!target.isFile) {
                             try {
                                 atomicFile(target, sources.fetchDlsiteBytes(coverUrl))
+                                wroteNewOfflineCover = true
+                                newOfflineCoverId = coverId
+                                newOfflineCoverTarget = target
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -240,38 +246,78 @@ internal class DlsiteLibrarySync(
                     }
                 }
                 var obsoleteTracks = emptyList<String>()
-                library.database.withTransaction {
-                    val latestSource = library.dao.source(sourceId) ?: error("来源已移除")
-                    require(latestSource.kindType == SourceKind.DLSITE) { "来源已移除" }
-                    obsoleteTracks =
-                        merger.mergeWorkInTransaction(
-                            freshWork = fresh,
-                            tracks = indexed.tracks,
-                            attachments = indexed.attachments,
-                            preserveOfficialMetadata = metadata == null,
-                            metadata = metadata?.details,
-                        )
-                    val mergedWork = library.dao.work(workId) ?: fresh
-                    library.dao.putDlsitePurchases(
-                        listOf(
-                            DlsitePurchaseEntity(
-                                sourceId,
-                                workno,
-                                work.purchasedAt,
-                                work
-                                    .copy(
-                                        title = mergedWork.originalTitle,
-                                        artist = mergedWork.originalArtist,
-                                        coverUrl = mergedWork.coverUrl,
-                                        metadataReady =
-                                            metadata?.details?.completeProduct == true ||
-                                                work.metadataReady,
-                                        metadataAttemptedAt = System.currentTimeMillis(),
-                                    )
-                                    .encode(),
+                var supersededOfflineCover: String? = null
+                try {
+                    library.database.withTransaction {
+                        val latestSource = library.dao.source(sourceId) ?: error("来源已移除")
+                        require(latestSource.kindType == SourceKind.DLSITE) { "来源已移除" }
+                        val latestBefore = library.dao.work(workId)
+                        val hadCustomBefore =
+                            latestBefore?.coverId?.let {
+                                File(library.customArtworkDir, it).isFile
+                            } == true
+                        obsoleteTracks =
+                            merger.mergeWorkInTransaction(
+                                freshWork = fresh,
+                                tracks = indexed.tracks,
+                                attachments = indexed.attachments,
+                                preserveOfficialMetadata = metadata == null,
+                                metadata = metadata?.details,
+                            )
+                        val mergedWork = library.dao.work(workId) ?: fresh
+                        if (
+                            latestBefore?.offlineAttachments == true &&
+                                !hadCustomBefore &&
+                                latestBefore.coverId != null &&
+                                latestBefore.coverId != mergedWork.coverId
+                        ) {
+                            supersededOfflineCover = latestBefore.coverId
+                        }
+                        library.dao.putDlsitePurchases(
+                            listOf(
+                                DlsitePurchaseEntity(
+                                    sourceId,
+                                    workno,
+                                    work.purchasedAt,
+                                    work
+                                        .copy(
+                                            title = mergedWork.originalTitle,
+                                            artist = mergedWork.originalArtist,
+                                            coverUrl = mergedWork.coverUrl,
+                                            metadataReady =
+                                                metadata?.details?.completeProduct == true ||
+                                                    work.metadataReady,
+                                            metadataAttemptedAt = System.currentTimeMillis(),
+                                        )
+                                        .encode(),
+                                ),
                             ),
-                        ),
-                    )
+                        )
+                    }
+                } catch (t: Throwable) {
+                    withContext(NonCancellable) {
+                        val writtenId = newOfflineCoverId
+                        val writtenFile = newOfflineCoverTarget
+                        if (
+                            wroteNewOfflineCover &&
+                                writtenId != null &&
+                                writtenFile != null &&
+                                library.dao.attachment(writtenId) == null &&
+                                !library.dao.otherOfflineCover(writtenId, workId) &&
+                                library.dao.work(workId)?.coverId != writtenId
+                        ) {
+                            writtenFile.delete()
+                        }
+                    }
+                    throw t
+                }
+                supersededOfflineCover?.let { previousCover ->
+                    if (
+                        library.dao.attachment(previousCover) == null &&
+                            !library.dao.otherOfflineCover(previousCover, workId)
+                    ) {
+                        File(library.offlineDir, previousCover).delete()
+                    }
                 }
                 if (obsoleteTracks.isNotEmpty()) {
                     withContext(Dispatchers.Main.immediate) {
@@ -279,6 +325,7 @@ internal class DlsiteLibrarySync(
                     }
                 }
                 merger.removeObsoleteDownloads(obsoleteTracks)
+                library.invalidateResumeWork(workId)
                 library.storageChanged()
                 library.dao.details(workId) ?: error("作品保存失败")
             }

@@ -59,8 +59,12 @@ class LibraryStore(
     private val playlistStore = LibraryPlaylistStore(database, dao)
     private val sourceMutations = LibrarySourceMutations(database, dao, sources)
 
+    val sourceListState: StateFlow<List<SourceEntity>?> by lazy {
+        dao.observeSources().stateIn(scope, SharingStarted.Eagerly, null)
+    }
+
     val sourceList: StateFlow<List<SourceEntity>> by lazy {
-        dao.observeSources().stateIn(scope, SharingStarted.Eagerly, emptyList())
+        sourceListState.map { it.orEmpty() }.stateIn(scope, SharingStarted.Eagerly, emptyList())
     }
 
     val works: StateFlow<List<WorkEntity>> by lazy {
@@ -76,13 +80,23 @@ class LibraryStore(
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
     }
 
-    val orphanOfflineWorkIds: StateFlow<Set<String>> by lazy {
-        combine(dao.observeOrphanTrackWorkPairs(), media.completedDownloads) {
-                orphanTrackPairs,
-                completed ->
-                if (orphanTrackPairs.isEmpty() || completed.isEmpty()) emptySet()
+    val orphanOfflineWorkIdsState: StateFlow<Set<String>?> by lazy {
+        combine(
+                dao.observeOrphanTrackWorkPairs(),
+                media.completedDownloads,
+                media.downloadsLoaded,
+            ) { orphanTrackPairs, completed, loaded ->
+                if (!loaded) null
+                else if (orphanTrackPairs.isEmpty() || completed.isEmpty()) emptySet()
                 else orphanTrackPairs.filter { it.id in completed }.map { it.workId }.toSet()
             }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
+    }
+
+    val orphanOfflineWorkIds: StateFlow<Set<String>> by lazy {
+        orphanOfflineWorkIdsState
+            .map { it.orEmpty() }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptySet())
     }
@@ -162,9 +176,16 @@ class LibraryStore(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val visibleWorkCount: StateFlow<Int> by lazy {
+    val visibleWorkCountState: StateFlow<Int?> by lazy {
         syncedOrphanQueryArgs
             .flatMapLatest { (hasOrphan, list) -> dao.observeVisibleWorkCount(hasOrphan, list) }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
+    }
+
+    val visibleWorkCount: StateFlow<Int> by lazy {
+        visibleWorkCountState
+            .map { it ?: 0 }
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), 0)
     }
@@ -749,12 +770,18 @@ class LibraryStore(
             }
         }
 
-    suspend fun resolveTrackUri(track: TrackEntity, work: WorkEntity): String {
-        offlineFile(track.id)?.let {
-            return Uri.fromFile(it).toString()
-        }
-        media.completedUri(track.id)?.let {
-            return it
+    suspend fun resolveTrackUri(
+        track: TrackEntity,
+        work: WorkEntity,
+        ignoreCompleted: Boolean = false,
+    ): String {
+        if (!ignoreCompleted) {
+            offlineFile(track.id)?.let {
+                return Uri.fromFile(it).toString()
+            }
+            media.completedUri(track.id)?.let {
+                return it
+            }
         }
         return sources.routeUri(work.sourceId, track.id, track.uri)
     }
@@ -763,27 +790,34 @@ class LibraryStore(
      * Batch-resolves track URIs for a queue in O(1) database/index queries instead of N+1 per-track
      * Room & DownloadIndex lookups.
      */
-    suspend fun resolveTrackUris(tracks: List<TrackEntity>, work: WorkEntity): Map<String, String> =
+    suspend fun resolveTrackUris(
+        tracks: List<TrackEntity>,
+        work: WorkEntity,
+        ignoreCompleted: Boolean = false,
+    ): Map<String, String> =
         withContext(ioDispatcher) {
             if (tracks.isEmpty()) return@withContext emptyMap()
-            val completed = media.completedUrisSnapshot()
+            val completed = if (ignoreCompleted) emptyMap() else media.completedUrisSnapshot()
             // Avoid full offlineDir.list() directory scan for typical small queues.
             val offlineNames =
-                if (tracks.size > 32) offlineDir.list()?.toHashSet().orEmpty() else null
+                if (!ignoreCompleted && tracks.size > 32) offlineDir.list()?.toHashSet().orEmpty()
+                else null
             var cachedKind: SourceKind? = null
             var kindLoaded = false
             buildMap(tracks.size) {
                 for (track in tracks) {
-                    if (offlineNames == null || track.id in offlineNames) {
+                    if (!ignoreCompleted && (offlineNames == null || track.id in offlineNames)) {
                         val file = File(offlineDir, track.id)
                         if (file.isFile) {
                             put(track.id, Uri.fromFile(file).toString())
                             continue
                         }
                     }
-                    completed[track.id]?.let {
-                        put(track.id, it)
-                        continue
+                    if (!ignoreCompleted) {
+                        completed[track.id]?.let {
+                            put(track.id, it)
+                            continue
+                        }
                     }
                     val sourceId = work.sourceId
                     if (sourceId == null || track.uri.isBlank()) {

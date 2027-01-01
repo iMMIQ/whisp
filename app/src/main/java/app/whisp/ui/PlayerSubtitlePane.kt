@@ -82,9 +82,13 @@ internal fun EmbeddedScriptPane(
     val scriptIds = remember(scripts) { scripts.map { it.id } }
     var selectedId by
         rememberSaveable(scriptIds) { mutableStateOf(preferredId ?: scripts.first().id) }
+    var lastAppliedPreferredId by rememberSaveable(scriptIds) { mutableStateOf(preferredId) }
     LaunchedEffect(preferredId) {
-        if (preferredId != null && scripts.any { it.id == preferredId }) {
-            selectedId = preferredId
+        if (preferredId != lastAppliedPreferredId) {
+            lastAppliedPreferredId = preferredId
+            if (preferredId != null && scripts.any { it.id == preferredId }) {
+                selectedId = preferredId
+            }
         }
     }
     val selected = scripts.firstOrNull { it.id == selectedId } ?: scripts.first()
@@ -230,9 +234,27 @@ internal fun PlayerSubtitles(
         var previousAnchor by remember { mutableIntStateOf(-1) }
         val dragging by list.interactionSource.collectIsDraggedAsState()
         var following by remember { mutableStateOf(true) }
+        var prePreviewScroll by remember { mutableStateOf<Pair<Int, Int>?>(null) }
         LaunchedEffect(dragging) { if (dragging) following = false }
         LaunchedEffect(subtitles.followSignal) {
-            if (subtitles.followSignal > 0) following = true
+            if (subtitles.followSignal > 0) {
+                following = true
+                prePreviewScroll = null
+            }
+        }
+        LaunchedEffect(previewing) {
+            if (previewing) {
+                if (!following && prePreviewScroll == null) {
+                    prePreviewScroll =
+                        list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+                }
+            } else {
+                val restore = prePreviewScroll
+                prePreviewScroll = null
+                if (!following && restore != null) {
+                    list.scrollToItem(restore.first, restore.second)
+                }
+            }
         }
         val canDepthBlur = Build.VERSION.SDK_INT >= 31 && !reduced && following && !dragging
         BoxWithConstraints(modifier.testTag("subtitle-pane"), contentAlignment = Alignment.Center) {

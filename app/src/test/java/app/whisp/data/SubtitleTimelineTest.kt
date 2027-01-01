@@ -233,4 +233,23 @@ class SubtitleTimelineTest {
         val idxAfterStep2 = SubtitleTimeline.anchor(cues, cues[idxAfterStep1 - 1].startMs)
         assertEquals(0, idxAfterStep2)
     }
+
+    @Test
+    fun lrcAndAssRoundFractionalSecondsWithoutTruncationAndStripBom() {
+        val lrc = "\uFEFF[00:00.29]\n\uFEFF[00:01.14]第一句\n[00:02.07]第二句\n[00:03.00]"
+        val lrcCues = SubtitleTimeline.lrc(lrc)
+        assertEquals(2, lrcCues.size)
+        assertEquals(Cue(1_140L, 2_070L, "第一句"), lrcCues[0])
+        assertEquals(Cue(2_070L, 3_000L, "第二句"), lrcCues[1])
+
+        val ass =
+            """
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:00.29,0:00:01.14,Default,,0,0,0,,测试
+            """
+                .trimIndent()
+        val assCues = SubtitleTimeline.ass(ass)
+        assertEquals(listOf(Cue(290L, 1_140L, "测试")), assCues)
+    }
 }

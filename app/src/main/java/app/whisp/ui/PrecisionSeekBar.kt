@@ -84,10 +84,13 @@ class PrecisionScrubber(
     private var anchorX: Float = startX
     private var anchorPositionMs: Long = positionMs
 
-    fun move(x: Float, y: Float): Long {
+    fun move(x: Float, y: Float, snappedPositionMs: Long? = null): Long {
         val wantFine = abs(y - startY) >= fineThresholdPx
         if (wantFine != fine) {
             fine = wantFine
+            if (fine && snappedPositionMs != null) {
+                positionMs = snappedPositionMs.coerceIn(0L, durationMs)
+            }
             anchorX = x
             anchorPositionMs = positionMs
             if (fine) {
@@ -406,7 +409,11 @@ internal fun PrecisionSeekBar(
                                 change.consume()
                                 val wasFine = session.fine
                                 val rawNext =
-                                    session.move(change.position.x - pad, change.position.y)
+                                    session.move(
+                                        change.position.x - pad,
+                                        change.position.y,
+                                        snappedPositionMs = snappedBookmark,
+                                    )
                                 val visibleStart = if (session.fine) session.rangeStart else 0L
                                 val visibleEnd = if (session.fine) session.rangeEnd else duration
                                 val visibleSpan = (visibleEnd - visibleStart).coerceAtLeast(1L)

@@ -391,4 +391,92 @@ class RemoteTransportTest {
         }
         assertEquals(2, connects)
     }
+
+    @Test
+    fun concurrentReadRecoveryDoesNotCloseFreshlyInstalledReader() {
+        val readerCloses = AtomicInteger()
+        val r0Entered = java.util.concurrent.CountDownLatch(2)
+        val releaseThreadB = java.util.concurrent.CountDownLatch(1)
+        val threadARecovered = java.util.concurrent.CountDownLatch(1)
+        val openCount = AtomicInteger()
+        data class TestPoolKey(override val sourceId: String, val root: String) : PoolKeyWithSource
+        class FakeSession : Closeable {
+            override fun close() = Unit
+        }
+        val pool =
+            PooledFsClient<TestPoolKey, FakeSession>(
+                protocol = "TEST",
+                threadName = "test-concurrent-pool",
+                idleTimeoutMs = 60_000L,
+                maxIdlePerSource = 4,
+                report = {},
+                openFile = { _, _ ->
+                    val readerId = openCount.incrementAndGet()
+                    object : RemoteReadHandle {
+                        override val length: Long = 16L
+
+                        override fun read(
+                            buffer: ByteArray,
+                            offset: Long,
+                            bufferOffset: Int,
+                            count: Int,
+                        ): Int {
+                            if (readerId == 1) {
+                                r0Entered.countDown()
+                                assertTrue(
+                                    r0Entered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                                )
+                                if (offset == 4L) {
+                                    assertTrue(
+                                        releaseThreadB.await(
+                                            5,
+                                            java.util.concurrent.TimeUnit.SECONDS,
+                                        ),
+                                    )
+                                }
+                                throw IOException("stale reset")
+                            }
+                            buffer[bufferOffset] = 42
+                            if (offset == 0L) threadARecovered.countDown()
+                            return 1
+                        }
+
+                        override fun close() {
+                            if (readerId > 1) readerCloses.incrementAndGet()
+                        }
+                    }
+                },
+            )
+        try {
+            val handle = pool.open(TestPoolKey("s1", "root"), "file.mp3") { FakeSession() }
+            val resultA = java.util.concurrent.atomic.AtomicInteger()
+            val resultB = java.util.concurrent.atomic.AtomicInteger()
+            val tA = Thread {
+                val buf = ByteArray(1)
+                handle.read(buf, 0L, 0, 1)
+                resultA.set(buf[0].toInt())
+            }
+            val tB = Thread {
+                val buf = ByteArray(1)
+                handle.read(buf, 4L, 0, 1)
+                resultB.set(buf[0].toInt())
+            }
+            tA.start()
+            tB.start()
+            assertTrue(threadARecovered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            releaseThreadB.countDown()
+            tA.join(5_000)
+            tB.join(5_000)
+            assertEquals(42, resultA.get())
+            assertEquals(42, resultB.get())
+            assertEquals(
+                "Lagging thread must reuse Thread A's fresh reader without closing it",
+                0,
+                readerCloses.get(),
+            )
+            handle.close()
+        } finally {
+            pool.shutdown()
+        }
+    }
 }

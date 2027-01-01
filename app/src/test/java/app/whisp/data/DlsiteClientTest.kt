@@ -162,5 +162,21 @@ class DlsiteClientTest {
         val applied = merged.applyTo(AsmrWork(1L, "目录标题", "RJ00000001", "目录声优", null))
         assertEquals("示例系列", applied.series)
         assertEquals("示例甲 / 示例乙", applied.artist)
+
+        // When work has no voice_by credits and info/ajax omits maker_name, artist falls back to
+        // preserved merged.circle instead of wiping to "".
+        val prevCircleOnly =
+            DlsiteDetails(
+                rj = "RJ00000001",
+                circle = "示例社团",
+                completeProduct = true,
+                productFetchedAt = 100L,
+            )
+        val infoWithoutMaker =
+            """{"RJ00000001":{"product_id":"RJ00000001","work_name":"官方示例标题","work_image":"//img.dlsite.jp/example.jpg"}}"""
+        val fallbackNoMaker = client.parseInfo("RJ00000001", infoWithoutMaker)
+        assertEquals("", fallbackNoMaker.artist)
+        val mergedCircle = fallbackNoMaker.withPrevious(prevCircleOnly)
+        assertEquals("示例社团", mergedCircle.artist)
     }
 }

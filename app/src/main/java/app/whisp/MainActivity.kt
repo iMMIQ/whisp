@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun evaluateRelockIfNeeded(graph: AppGraph, clearBackgroundStamp: Boolean) {
-        if (!appLockKnown) return
+        if (!lockStateResolved || !appLockKnown) return
         val effectiveBackgroundedAt =
             graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: backgroundedAtElapsedMs
         val deviceSecure = AppLockAuthenticator.isDeviceSecure(this)

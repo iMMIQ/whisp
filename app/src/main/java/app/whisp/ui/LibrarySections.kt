@@ -528,10 +528,11 @@ internal fun ContinueListeningBanner(
     val haptics = rememberWhispHaptics()
     val reduced = LocalReducedMotion.current
     val amoled = LocalAmoledBlack.current
+    val cacheEpoch = LocalImageCacheEpoch.current
     val coverImage = remember(work.coverId) { work.coverId?.let { WhispImage.Asset(it) } }
     var ambient by
-        remember(work.coverId) {
-            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey)?.primary)
+        remember(work.coverId, cacheEpoch) {
+            mutableStateOf(cachedAmbientPalette(coverImage?.diskKey, cacheEpoch)?.primary)
         }
     val base = MaterialTheme.colorScheme.surfaceContainerHigh
     val cardColor by

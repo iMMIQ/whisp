@@ -268,16 +268,32 @@ class AppGraph(val context: Context) {
         }
     }
 
-    fun refreshAsmrCatalogs(sourceId: String, clearItems: Boolean = true) {
+    fun refreshAsmrCatalogs(
+        sourceId: String,
+        clearItems: Boolean = true,
+        resetPlaylist: Boolean = false,
+        resetReviews: Boolean = false,
+    ) {
         val matchingScoped =
             synchronized(scopedAsmrCatalogs) {
                 scopedAsmrCatalogs.values.filter { it.query.value?.sourceId == sourceId }
             }
         mainScope.launch {
-            if (asmrCatalogLazy.isInitialized() && asmrCatalog.query.value?.sourceId == sourceId) {
-                asmrCatalog.refresh(clearItems = clearItems)
+            fun handle(controller: app.whisp.ui.AsmrCatalogController) {
+                if (resetPlaylist || resetReviews) {
+                    controller.resetUserScopedModeAndRefresh(
+                        clearItems = clearItems,
+                        resetPlaylist = resetPlaylist,
+                        resetReviews = resetReviews,
+                    )
+                } else {
+                    controller.refresh(clearItems = clearItems)
+                }
             }
-            matchingScoped.forEach { it.refresh(clearItems = clearItems) }
+            if (asmrCatalogLazy.isInitialized() && asmrCatalog.query.value?.sourceId == sourceId) {
+                handle(asmrCatalog)
+            }
+            matchingScoped.forEach(::handle)
         }
     }
 

@@ -363,13 +363,14 @@ class DlsiteAccountClient(
             when (element) {
                 is JsonPrimitive -> element.contentOrNull.orEmpty()
                 is JsonObject ->
-                    listOf("ja_JP", "zh_CN", "en_US")
-                        .firstNotNullOfOrNull {
-                            (element[it] as? JsonPrimitive)
-                                ?.contentOrNull
-                                ?.takeIf(String::isNotBlank)
-                        }
-                        .orEmpty()
+                    listOf("ja_JP", "zh_CN", "en_US").firstNotNullOfOrNull {
+                        (element[it] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                    }
+                        ?: element.values
+                            .firstNotNullOfOrNull {
+                                (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                            }
+                            .orEmpty()
                 else -> ""
             }
 

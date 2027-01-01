@@ -70,21 +70,32 @@ object ExternalIntentParser {
     internal fun parseTextPayload(raw: String): ExternalLaunchAction? {
         val text = normalizedAsmrInput(raw)
         if (text.isBlank()) return null
-        val urlToken =
+        asmrWorkNumber(text)?.let { directId ->
+            val code =
+                extractWorkCode(text)?.takeIf {
+                    !it.startsWith("RJ") || it.removePrefix("RJ").toLongOrNull() == directId
+                } ?: formatRjCode(directId)
+            return ExternalLaunchAction.OpenWorkCode(code, directId)
+        }
+        val matchedUrlId =
             Regex("https?://\\S+", RegexOption.IGNORE_CASE)
-                .find(text)
-                ?.value
-                ?.trimEnd(')', ']', '.', ',')
-        val directId = asmrWorkNumber(text) ?: urlToken?.let(::asmrWorkNumber)
-        if (directId != null) {
-            return ExternalLaunchAction.OpenWorkCode(
-                extractWorkCode(text) ?: formatRjCode(directId),
-                directId,
-            )
+                .findAll(text)
+                .map { it.value.trimEnd(')', ']', '.', ',', '>', '"', '\'') }
+                .firstNotNullOfOrNull { token -> asmrWorkNumber(token)?.let { token to it } }
+        if (matchedUrlId != null) {
+            val (matchedUrl, directId) = matchedUrlId
+            val code =
+                extractWorkCode(matchedUrl)?.takeIf {
+                    !it.startsWith("RJ") || it.removePrefix("RJ").toLongOrNull() == directId
+                } ?: formatRjCode(directId)
+            return ExternalLaunchAction.OpenWorkCode(code, directId)
         }
         extractWorkCode(text)?.let { code ->
-            val asmrId = if (code.startsWith("RJ")) code.removePrefix("RJ").toLongOrNull() else null
-            return ExternalLaunchAction.OpenWorkCode(code, asmrId)
+            val numeric = code.drop(2).toLongOrNull()
+            if (numeric != null && numeric > 0L) {
+                val asmrId = if (code.startsWith("RJ")) numeric else null
+                return ExternalLaunchAction.OpenWorkCode(code, asmrId)
+            }
         }
         val compact = text.lineSequence().firstOrNull()?.trim()?.take(120).orEmpty()
         return if (compact.isNotBlank()) ExternalLaunchAction.SearchQuery(compact) else null
