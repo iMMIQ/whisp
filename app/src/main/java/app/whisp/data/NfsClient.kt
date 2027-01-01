@@ -54,11 +54,7 @@ class NfsClient(
             if (entry.name == "." || entry.name == ".." || (entry.type != 1 && entry.type != 2)) {
                 return@walk
             }
-            val validName = runCatching {
-                NfsAddress.safeSegments(entry.name).size == 1
-            }
-                .getOrDefault(false)
-            if (!validName) return@walk
+            if (!RemoteAssetUri.isSafeEntryName(entry.name, forbidBackslash = false)) return@walk
             val path = if (parent.isEmpty()) entry.name else "$parent/${entry.name}"
             val directory = entry.type == 2
             files +=

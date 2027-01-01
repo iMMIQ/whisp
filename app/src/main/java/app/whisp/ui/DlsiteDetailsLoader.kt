@@ -59,13 +59,21 @@ class DlsiteDetailsLoader(
         val key = workId to part
         if (activeJobs[key]?.isActive == true) return
         val existing = cache[workId]
-        val baseline = existing?.details ?: seed
-        if (seed != null && existing?.details == null) {
-            put(workId, (existing ?: DlsiteUiState()).copy(details = seed))
+        val baseline =
+            when {
+                seed == null -> existing?.details
+                existing?.details == null -> seed
+                seed.completeProduct && !existing.details.completeProduct ->
+                    seed.preserving(existing.details)
+                else -> existing.details.preserving(seed)
+            }
+        if (baseline != null && baseline != existing?.details) {
+            put(workId, (existing ?: DlsiteUiState()).copy(details = baseline))
         }
         if (!force && isFresh(baseline, part)) {
-            if (existing != null && part in existing.errors) {
-                put(workId, existing.copy(errors = existing.errors - part))
+            val current = cache[workId]
+            if (current != null && part in current.errors) {
+                put(workId, current.copy(errors = current.errors - part))
             }
             return
         }

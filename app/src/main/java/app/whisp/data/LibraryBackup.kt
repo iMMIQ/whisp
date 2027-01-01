@@ -257,28 +257,33 @@ object LibraryBackup {
             }
             val rjByWorkId = allWorks.associate { it.id to it.rj }
 
-            val customizedWorks =
-                allWorks
-                    .filter {
-                        it.favorite ||
-                            it.title != it.originalTitle ||
-                            it.artist != it.originalArtist ||
-                            it.userTags.isNotBlank() ||
-                            kotlin.math.abs(it.volumeOffsetDb) > 0.05f
+            val customizedWorks = allWorks.mapNotNull {
+                val titleCustomized =
+                    if (it.originKind == SourceKind.ASMRONE || it.originKind == SourceKind.DLSITE) {
+                        it.title != it.originalTitle
+                    } else {
+                        !LibraryIndexer.isDefaultIndexedTitle(it.title, it.originalTitle)
                     }
-                    .map {
-                        BackupWorkCustomization(
-                            workId = it.id,
-                            rj = it.rj,
-                            title = it.title,
-                            originalTitle = it.originalTitle,
-                            artist = it.artist,
-                            originalArtist = it.originalArtist,
-                            favorite = it.favorite,
-                            userTags = it.userTags,
-                            volumeOffsetDb = it.volumeOffsetDb,
-                        )
-                    }
+                val customized =
+                    it.favorite ||
+                        titleCustomized ||
+                        it.artist != it.originalArtist ||
+                        it.userTags.isNotBlank() ||
+                        kotlin.math.abs(it.volumeOffsetDb) > 0.05f
+                if (!customized) null
+                else
+                    BackupWorkCustomization(
+                        workId = it.id,
+                        rj = it.rj,
+                        title = it.title,
+                        originalTitle = if (titleCustomized) it.originalTitle else it.title,
+                        artist = it.artist,
+                        originalArtist = it.originalArtist,
+                        favorite = it.favorite,
+                        userTags = it.userTags,
+                        volumeOffsetDb = it.volumeOffsetDb,
+                    )
+            }
             val progressList = rawProgress.map { p ->
                 BackupProgress(
                     workId = p.workId,
@@ -470,7 +475,12 @@ object LibraryBackup {
                     val target = resolveWork(entry.workId, entry.rj) ?: continue
                     val current = byId[target.id] ?: target
                     val nextTitle =
-                        if (entry.title != entry.originalTitle && entry.title.isNotBlank())
+                        if (
+                            !LibraryIndexer.isDefaultIndexedTitle(
+                                entry.title,
+                                entry.originalTitle,
+                            ) && entry.title.isNotBlank()
+                        )
                             entry.title
                         else current.title
                     val nextArtist =

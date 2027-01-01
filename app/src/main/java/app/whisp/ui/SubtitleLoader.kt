@@ -19,6 +19,7 @@ import app.whisp.data.WorkDetails
 import app.whisp.data.chunkedQuery
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -68,7 +69,16 @@ class SubtitleLoader(
     @Volatile
     private var preferredSecondaryLang: String =
         settings.settings.value.preferredSecondarySubtitleLang
+
+    private data class TrackSubtitleWatch(
+        val trackId: String?,
+        val selection: TrackSubtitleSelection?,
+        val offsetMs: Long,
+        val defaultSubtitleId: String?,
+    )
+
     private var lastSelection: TrackSubtitleSelection? = null
+    private var lastDefaultSubtitleId: String? = null
     private var selectionInitializedForTrack: String? = null
 
     init {
@@ -97,21 +107,22 @@ class SubtitleLoader(
         scope.launch {
             activeTrackIdFlow
                 .flatMapLatest { trackId ->
-                    if (trackId == null)
-                        flowOf(Triple<String?, TrackSubtitleSelection?, Long>(null, null, 0L))
+                    if (trackId == null) flowOf(TrackSubtitleWatch(null, null, 0L, null))
                     else
-                        library
-                            .observeTrackState(trackId)
-                            .map {
-                                Triple(
-                                    trackId,
-                                    it?.subtitleSelectionOrNull(),
-                                    it?.subtitleOffsetMs ?: 0L,
+                        combine(
+                                library.observeTrackState(trackId),
+                                library.observeTrackSubtitleId(trackId),
+                            ) { state, defaultSubId ->
+                                TrackSubtitleWatch(
+                                    trackId = trackId,
+                                    selection = state?.subtitleSelectionOrNull(),
+                                    offsetMs = state?.subtitleOffsetMs ?: 0L,
+                                    defaultSubtitleId = defaultSubId,
                                 )
                             }
                             .distinctUntilChanged()
                 }
-                .collect { (trackId, next, offsetMs) ->
+                .collect { (trackId, next, offsetMs, nextDefaultSubId) ->
                     if (trackId == null) {
                         activeSubtitleOffsetMs.value = 0L
                         return@collect
@@ -122,12 +133,25 @@ class SubtitleLoader(
                     if (selectionInitializedForTrack != active) {
                         selectionInitializedForTrack = active
                         lastSelection = next
-                        if (job?.isActive != true && deferredTrackId != active && next != null) {
+                        lastDefaultSubtitleId = nextDefaultSubId
+                        if (
+                            job?.isActive != true &&
+                                deferredTrackId != active &&
+                                (next != null ||
+                                    (nextDefaultSubId != null &&
+                                        nextDefaultSubId != activePrimaryId.value))
+                        ) {
                             load(active, force = true, allowDeferred = false)
                         }
-                    } else if (next != lastSelection) {
+                    } else if (
+                        next != lastSelection ||
+                            (nextDefaultSubId != lastDefaultSubtitleId && next?.primaryId == null)
+                    ) {
                         lastSelection = next
-                        load(active, force = true, allowDeferred = false)
+                        lastDefaultSubtitleId = nextDefaultSubId
+                        if (deferredTrackId != active) {
+                            load(active, force = true, allowDeferred = false)
+                        }
                     }
                 }
         }
@@ -298,6 +322,7 @@ class SubtitleLoader(
         activeTrackIdFlow.value = id
         if (trackChanged) {
             lastSelection = null
+            lastDefaultSubtitleId = null
             selectionInitializedForTrack = null
         }
         cues.value = emptyList()
@@ -320,6 +345,7 @@ class SubtitleLoader(
                     if (currentTrackId == id) {
                         selectionInitializedForTrack = id
                         lastSelection = effectiveSelection
+                        lastDefaultSubtitleId = track.subtitleId
                     }
                     val (primaryId, secondaryId) = resolveSubtitleIds(track, effectiveSelection)
                     if (currentTrackId == id) {

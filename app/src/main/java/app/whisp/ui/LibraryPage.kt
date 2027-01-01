@@ -39,8 +39,12 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import app.whisp.AppGraph
 import app.whisp.R
 import app.whisp.data.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val StringSetSaver =
     Saver<Set<String>, ArrayList<String>>(
@@ -78,6 +82,7 @@ internal fun LibraryPage(
             .collectAsStateWithLifecycle(initialValue = emptyList())
     val progressSummariesState = graph.library.workProgressSummaries.collectAsStateWithLifecycle()
     val subtitleWorkIdsState = graph.library.subtitleWorkIds.collectAsStateWithLifecycle()
+    val fullyOfflineWorkIdsState = graph.library.fullyOfflineWorkIds.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(LibraryTab.ALL) }
     var series by rememberSaveable { mutableStateOf<String?>(null) }
@@ -158,15 +163,9 @@ internal fun LibraryPage(
         if (next.isEmpty()) selectionMode = false
     }
 
-    var lastSelectionTab by rememberSaveable { mutableStateOf(tab.name) }
-    var lastSelectionSeries by rememberSaveable { mutableStateOf(series) }
-    LaunchedEffect(tab, series) {
-        if (tab.name != lastSelectionTab || series != lastSelectionSeries) {
-            lastSelectionTab = tab.name
-            lastSelectionSeries = series
-            exitSelectionMode()
-        }
-    }
+    fun isWorkOfflineComplete(work: WorkEntity): Boolean =
+        work.id in fullyOfflineWorkIdsState.value &&
+            (work.offlineAttachments || work.sourceId == null)
 
     // Intercept system back for selection mode, series drilldown, and search bar expansion.
     BackHandler(enabled = selectionMode) { exitSelectionMode() }
@@ -250,6 +249,68 @@ internal fun LibraryPage(
             graph.library.pagedWorks(activeFilter, settings.librarySort)
         }
     val pagedWorks = pagedWorksFlow.collectAsLazyPagingItems()
+
+    val selectionContextKey = "${tab.name}|$activeFilter"
+    var lastSelectionContextKey by rememberSaveable { mutableStateOf(selectionContextKey) }
+    LaunchedEffect(selectionContextKey) {
+        if (selectionContextKey != lastSelectionContextKey) {
+            lastSelectionContextKey = selectionContextKey
+            exitSelectionMode()
+        }
+    }
+    LaunchedEffect(
+        selectionMode,
+        visibleCount,
+        pagedWorks.itemCount,
+        pagedWorks.loadState.refresh,
+    ) {
+        if (
+            selectionMode &&
+                (visibleCount == 0 ||
+                    (pagedWorks.itemCount == 0 &&
+                        pagedWorks.loadState.refresh is LoadState.NotLoading))
+        ) {
+            exitSelectionMode()
+        }
+    }
+    LaunchedEffect(selectionMode) {
+        if (!selectionMode) batchPlaylistWorkIds = null
+    }
+    val selectionWatchIds =
+        remember(selectionMode, selectedWorkIds) {
+            if (selectionMode) selectedWorkIds.sorted() else emptyList()
+        }
+    LaunchedEffect(selectionWatchIds, tab, series) {
+        if (selectionWatchIds.isEmpty()) return@LaunchedEffect
+        combine(
+                graph.library.observeWorksByIds(selectionWatchIds),
+                graph.library.orphanOfflineWorkIds,
+            ) { liveWorks, orphanIds ->
+                liveWorks
+                    .asSequence()
+                    .filter { w ->
+                        val visible =
+                            w.sourceId != null || w.offlineAttachments || w.id in orphanIds
+                        val matchesTab =
+                            when (tab) {
+                                LibraryTab.FAVORITES -> w.favorite
+                                LibraryTab.OFFLINE -> w.offlineAttachments || w.id in orphanIds
+                                else -> true
+                            }
+                        val matchesSeries = series == null || w.series == series
+                        visible && matchesTab && matchesSeries
+                    }
+                    .mapTo(HashSet()) { it.id }
+            }
+            .collect { validIds ->
+                val removedIds = selectionWatchIds.filterTo(HashSet()) { it !in validIds }
+                if (removedIds.isNotEmpty()) {
+                    val next = selectedWorkIds - removedIds
+                    selectedWorkIds = next
+                    if (next.isEmpty()) selectionMode = false
+                }
+            }
+    }
 
     val filteredSeries =
         remember(seriesSummaries, debouncedQuery) {
@@ -341,9 +402,7 @@ internal fun LibraryPage(
                                     .mapNotNull { pagedWorks.peek(it)?.id }
                                     .toSet()
                             selectedWorkIds =
-                                if (
-                                    loadedIds.isNotEmpty() && selectedWorkIds.containsAll(loadedIds)
-                                )
+                                if (loadedIds.isEmpty() || selectedWorkIds.containsAll(loadedIds))
                                     emptySet()
                                 else selectedWorkIds + loadedIds
                             if (selectedWorkIds.isEmpty()) selectionMode = false
@@ -626,7 +685,7 @@ internal fun LibraryPage(
                         state = activeWorksList,
                         tag = "library-list",
                         progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
-                        offlineOf = { it.offlineAttachments },
+                        offlineOf = ::isWorkOfflineComplete,
                         hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
                         activeWorkId = activeMiniWorkId,
                         isPlaying = isPlaying,
@@ -676,7 +735,7 @@ internal fun LibraryPage(
                         tag = "library-grid",
                         compact = settings.libraryLayout == LibraryLayout.COMPACT_GRID,
                         progressOf = { work -> progressSummariesState.value[work.id]?.fraction() },
-                        offlineOf = { it.offlineAttachments },
+                        offlineOf = ::isWorkOfflineComplete,
                         hasSubtitlesOf = { it.id in subtitleWorkIdsState.value },
                         activeWorkId = activeMiniWorkId,
                         isPlaying = isPlaying,
@@ -755,11 +814,16 @@ internal fun LibraryPage(
                         haptics.confirm()
                         graph.scope.launch {
                             try {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                                    graph.library.toggleFavoriteBatch(ids)
+                                val updated =
+                                    withContext(NonCancellable) {
+                                        graph.library.toggleFavoriteBatch(ids)
+                                    }
+                                if (updated > 0) {
+                                    graph.messages.tryEmit("已切换 $updated 部作品的收藏状态")
+                                } else {
+                                    graph.messages.tryEmit("所选作品已移除")
                                 }
-                                graph.messages.tryEmit("已切换 ${ids.size} 部作品的收藏状态")
-                            } catch (e: kotlinx.coroutines.CancellationException) {
+                            } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 graph.messages.tryEmit(e.message ?: "切换收藏失败")
@@ -831,9 +895,14 @@ internal fun LibraryPage(
             label = "歌单名称（如：睡前助眠）",
             onConfirm = { name ->
                 creatingPlaylist = false
-                scope.launch {
-                    runCatching { graph.library.createPlaylist(name) }
-                        .onFailure { graph.messages.tryEmit(it.message ?: "创建失败") }
+                graph.scope.launch {
+                    try {
+                        withContext(NonCancellable) { graph.library.createPlaylist(name) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        graph.messages.tryEmit(e.message ?: "创建失败")
+                    }
                 }
             },
             onDismiss = { creatingPlaylist = false },
@@ -906,6 +975,7 @@ internal fun LibraryPage(
                     graph.messages.tryEmit("已开始离线下载")
                 }
             },
+            canDownload = targetWork.sourceId != null && !isWorkOfflineComplete(targetWork),
             onOpenDetail = { open(targetWork.id) },
             onStartMultiSelect = {
                 selectionMode = true

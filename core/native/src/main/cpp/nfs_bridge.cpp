@@ -83,7 +83,7 @@ struct NfsOps {
 
     static void prepare_close(Ctx *ctx) { disable_reconnect(ctx); }
 
-    static void close_file(Ctx *ctx, Fh *file) { nfs_close(ctx, file); }
+    static int close_file(Ctx *ctx, Fh *file) { return nfs_close(ctx, file); }
 
     static void destroy_context(Ctx *ctx, bool) {
         disable_reconnect(ctx);

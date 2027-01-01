@@ -434,8 +434,16 @@ template <typename Ops> inline void bridge_close_file(JNIEnv *env, jlong pointer
         return;
     auto *file = reinterpret_cast<typename Ops::Fh *>(static_cast<intptr_t>(handle));
     if (conn->remove_file(file)) {
-        if (!conn->transport_broken || !Ops::kSkipIoOnBroken)
-            Ops::close_file(conn->ctx, file);
+        const bool was_broken = conn->transport_broken;
+        if (!was_broken || !Ops::kSkipIoOnBroken) {
+            if (was_broken)
+                Ops::prepare_close(conn->ctx);
+            const int status = Ops::close_file(conn->ctx, file);
+            if (status < 0) {
+                conn->transport_broken = true;
+                Ops::fail(env, status, conn->ctx);
+            }
+        }
     }
 }
 

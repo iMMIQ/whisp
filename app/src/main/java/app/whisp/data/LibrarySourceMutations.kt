@@ -89,6 +89,12 @@ internal class LibrarySourceMutations(
         return id
     }
 
+    suspend fun ensureDefaultAsmrOne(): String {
+        val defaultId = stableId("asmr.one")
+        if (dao.source(defaultId) != null) return defaultId
+        return addAsmrOne()
+    }
+
     suspend fun addAsmrOne(
         name: String = "ASMR.ONE",
         root: String = AsmrOneClient.API_ROOT,

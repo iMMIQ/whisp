@@ -130,11 +130,7 @@ class SmbClient(
             list = SmbSession::list,
         ) { parent, entry, files, enqueue ->
             if (entry.name == "." || entry.name == "..") return@walk
-            val validName = runCatching {
-                SmbAddress.safeSegments(entry.name).size == 1
-            }
-                .getOrDefault(false)
-            if (!validName) return@walk
+            if (!RemoteAssetUri.isSafeEntryName(entry.name, forbidBackslash = true)) return@walk
             val path = if (parent.isEmpty()) entry.name else "$parent/${entry.name}"
             files +=
                 FileEntry(

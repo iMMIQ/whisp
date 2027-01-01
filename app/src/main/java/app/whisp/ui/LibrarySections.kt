@@ -423,6 +423,7 @@ internal fun WorkQuickActionsSheet(
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDownload: () -> Unit,
+    canDownload: Boolean = work.sourceId != null && !work.offlineAttachments,
     onOpenDetail: () -> Unit,
     onStartMultiSelect: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -483,7 +484,7 @@ internal fun WorkQuickActionsSheet(
             dismiss()
             onToggleFavorite()
         }
-        if (!work.offlineAttachments) {
+        if (canDownload) {
             WhispSheetRow(
                 icon = WhispIcons.Outlined.Download,
                 title = "离线下载",

@@ -27,6 +27,7 @@ struct FakeSmbState {
     int last_timeout = -1;
     bool password_is_set = false;
     int close_file_calls = 0;
+    int close_status = 0;
     int disconnect_calls = 0;
     int destroy_calls = 0;
     bool pread_fail = false;
@@ -276,7 +277,7 @@ int smb2_close(smb2_context *, smb2fh *fh) {
         }
     }
     delete fh;
-    return 0;
+    return g_smb.close_status;
 }
 }
 
@@ -476,6 +477,35 @@ int main() {
     assert(g_smb.disconnect_calls == disconnects_before_fstat);
     assert(g_smb.tracked_fhs.empty());
     g_smb.fstat_status = 0;
+
+    // A failed smb2_close must mark transport_broken, throw IOException, and skip disconnect.
+    g_jni.reset();
+    g_smb.close_status = 0;
+    g_smb.error_msg.clear();
+    const jlong close_fail_ptr = Java_app_whisp_data_SmbNative_connect(
+        &env, nullptr, make_bytes("nas.example"), make_bytes("share"), make_bytes("u"),
+        make_bytes("WORKGROUP"), make_bytes("pass"), JNI_FALSE);
+    assert(close_fail_ptr != 0);
+    auto *close_fail_open = reinterpret_cast<FakeLongArray *>(
+        Java_app_whisp_data_SmbNative_open(&env, nullptr, close_fail_ptr, make_bytes("01.flac")));
+    assert(close_fail_open != nullptr);
+    const jlong close_fail_fh = close_fail_open->data[0];
+    const int disconnects_before_close_fail = g_smb.disconnect_calls;
+    g_smb.close_status = -1;
+    g_smb.error_msg = "Timeout expired";
+    Java_app_whisp_data_SmbNative_closeFile(&env, nullptr, close_fail_ptr, close_fail_fh);
+    assert(g_jni.has_exception);
+    assert(g_jni.exception_message.find("超时") != std::string::npos);
+    g_jni.reset();
+    g_smb.close_status = 0;
+    g_smb.error_msg.clear();
+    assert(Java_app_whisp_data_SmbNative_open(&env, nullptr, close_fail_ptr,
+                                              make_bytes("02.flac")) == nullptr);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    Java_app_whisp_data_SmbNative_close(&env, nullptr, close_fail_ptr);
+    assert(g_smb.disconnect_calls == disconnects_before_close_fail);
+    assert(g_smb.tracked_fhs.empty());
 
     JNI_OnUnload(&vm, nullptr);
     assert(g_jni.calls_while_exception_pending == 0);

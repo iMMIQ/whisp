@@ -576,7 +576,7 @@ internal fun AsmrOnePage(
         AsmrServerSheet(
             graph = graph,
             existing = source,
-            onChanged = { catalog.refresh(clearItems = true) },
+            onChanged = { graph.refreshAsmrCatalogs(sourceId, clearItems = true) },
             onSaved = { showServerSheet = false },
             onDismiss = { showServerSheet = false },
         )

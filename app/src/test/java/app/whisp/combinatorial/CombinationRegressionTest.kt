@@ -808,4 +808,174 @@ class CombinationRegressionTest {
                 env.close()
             }
         }
+
+    @Test
+    fun dlsiteDetailsLoaderLoadWithFreshSeedAfterErrorKeepsSeedAndClearsError() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val loader =
+                    app.whisp.ui.DlsiteDetailsLoader(
+                        scope = backgroundScope,
+                        library = env.library,
+                        defaultClient =
+                            DlsiteClient(
+                                okhttp3.OkHttpClient(),
+                                okhttp3.HttpUrl.Companion.run { "http://127.0.0.1:1/".toHttpUrl() },
+                            ),
+                    )
+                val now = System.currentTimeMillis()
+                loader.load("w-seed", "RJ01234568", part = "product", force = true)
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (
+                    loader.states.value["w-seed"]?.errors?.containsKey("product") != true &&
+                        System.currentTimeMillis() < deadline
+                ) {
+                    runCurrent()
+                    Thread.sleep(10)
+                }
+                assertTrue(loader.states.value["w-seed"]?.errors?.containsKey("product") == true)
+                assertNull(loader.states.value["w-seed"]?.details)
+
+                val seed =
+                    DlsiteDetails(
+                        rj = "RJ01234568",
+                        circle = "Seed Circle",
+                        productFetchedAt = now,
+                        completeProduct = true,
+                    )
+                loader.load("w-seed", "RJ01234568", part = "product", seed = seed)
+                val state = loader.states.value["w-seed"]!!
+                assertEquals("Seed Circle", state.details?.circle)
+                assertFalse(state.errors.containsKey("product"))
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun defaultAddAsmrOnePreservesExistingCustomMirrorAndCredentials() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val id = env.library.addAsmrOne()
+                env.library.updateAsmrOneConfig(
+                    sourceId = id,
+                    name = "我的自建 Kikoeru",
+                    root = "https://kikoeru.example.com/",
+                    token = "secret-jwt-token",
+                )
+                val before = env.library.dao.source(id)!!
+                assertEquals("我的自建 Kikoeru", before.name)
+                assertEquals("https://kikoeru.example.com/", before.root)
+                assertTrue(before.secret.isNotBlank())
+
+                val returnedId = env.library.ensureDefaultAsmrOne()
+                assertEquals(id, returnedId)
+                val after = env.library.dao.source(id)!!
+                assertEquals(before.name, after.name)
+                assertEquals(before.root, after.root)
+                assertEquals(before.secret, after.secret)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun subtitleLoaderReloadsAutomaticallyWhenDefaultTrackSubtitleIdChanges() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val subFile = java.io.File(env.library.offlineDir, "att-new-sub")
+                subFile.writeText("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n新关联的字幕\n")
+                val att =
+                    AttachmentEntity(
+                        id = "att-new-sub",
+                        workId = "w-sub-live",
+                        title = "01",
+                        fileName = "01.vtt",
+                        relativePath = "01.vtt",
+                        kind = "subtitle",
+                        uri = subFile.toURI().toString(),
+                    )
+                val track =
+                    TrackEntity(
+                        id = "t-sub-live",
+                        workId = "w-sub-live",
+                        title = "Track 1",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 60_000L,
+                        uri = "file:///tmp/01.mp3",
+                        subtitleId = null,
+                    )
+                seedWork(
+                    env,
+                    workId = "w-sub-live",
+                    tracks = listOf(track),
+                    attachments = listOf(att),
+                )
+
+                val loader =
+                    app.whisp.ui.SubtitleLoader(
+                        context = env.context,
+                        scope = backgroundScope,
+                        library = env.library,
+                        settings = env.settings,
+                    )
+                loader.load(track.id, allowDeferred = false)
+                runCurrent()
+                assertTrue(loader.cues.value.isEmpty())
+                assertNull(loader.activePrimaryId.value)
+
+                // Link default subtitle on the currently active track.
+                env.library.dao.updateTrackSubtitleId(track.id, att.id)
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (loader.cues.value.isEmpty() && System.currentTimeMillis() < deadline) {
+                    runCurrent()
+                    Thread.sleep(10)
+                }
+                assertEquals(att.id, loader.activePrimaryId.value)
+                assertEquals(1, loader.cues.value.size)
+                assertEquals("新关联的字幕", loader.cues.value.single().text)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun magneticBookmarkTargetIgnoresBookmarksOutsideVisibleWindow() {
+        // Clip duration [0..60_000] with hidden bookmark at 61_000 must not snap when dragging near
+        // 60_000.
+        assertNull(
+            app.whisp.ui.findMagneticBookmarkTarget(
+                bookmarks = listOf(61_000L),
+                rawNext = 59_800L,
+                visibleStart = 0L,
+                visibleEnd = 60_000L,
+                snapThresholdMs = 2_000L,
+            ),
+        )
+        // Fine window [20_000..40_000] must ignore bookmark at 19_500 and snap to visible 20_400.
+        assertNull(
+            app.whisp.ui.findMagneticBookmarkTarget(
+                bookmarks = listOf(19_500L, 40_500L),
+                rawNext = 20_000L,
+                visibleStart = 20_000L,
+                visibleEnd = 40_000L,
+                snapThresholdMs = 900L,
+            ),
+        )
+        assertEquals(
+            20_400L,
+            app.whisp.ui.findMagneticBookmarkTarget(
+                bookmarks = listOf(19_500L, 20_400L),
+                rawNext = 20_000L,
+                visibleStart = 20_000L,
+                visibleEnd = 40_000L,
+                snapThresholdMs = 900L,
+            ),
+        )
+    }
 }

@@ -283,7 +283,14 @@ internal fun WhispRootSideEffects(
             withContext(Dispatchers.IO) {
                 graph.library.dao.sources().firstOrNull { it.kindType == SourceKind.ASMRONE }?.id
             }
-        return existing ?: runCatching { graph.library.addAsmrOne() }.getOrNull()
+        return existing
+            ?: try {
+                graph.library.ensureDefaultAsmrOne()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
     }
 
     LaunchedEffect(playerRequest, current?.work?.id) {

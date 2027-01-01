@@ -407,16 +407,19 @@ internal fun PrecisionSeekBar(
                                 val wasFine = session.fine
                                 val rawNext =
                                     session.move(change.position.x - pad, change.position.y)
-                                val visibleSpan =
-                                    if (session.fine)
-                                        (session.rangeEnd - session.rangeStart).coerceAtLeast(1L)
-                                    else duration
+                                val visibleStart = if (session.fine) session.rangeStart else 0L
+                                val visibleEnd = if (session.fine) session.rangeEnd else duration
+                                val visibleSpan = (visibleEnd - visibleStart).coerceAtLeast(1L)
                                 val snapThresholdMs =
                                     (visibleSpan * 0.015f).toLong().coerceIn(600L, 3_500L)
                                 val magneticTarget =
-                                    currentBookmarks
-                                        .minByOrNull { abs(it - rawNext) }
-                                        ?.takeIf { abs(it - rawNext) <= snapThresholdMs }
+                                    findMagneticBookmarkTarget(
+                                        bookmarks = currentBookmarks,
+                                        rawNext = rawNext,
+                                        visibleStart = visibleStart,
+                                        visibleEnd = visibleEnd,
+                                        snapThresholdMs = snapThresholdMs,
+                                    )
                                 if (magneticTarget != null && magneticTarget != lastSnapped) {
                                     currentHaptics.tick()
                                 }
@@ -599,3 +602,16 @@ internal fun PrecisionSeekBar(
         }
     }
 }
+
+internal fun findMagneticBookmarkTarget(
+    bookmarks: List<Long>,
+    rawNext: Long,
+    visibleStart: Long,
+    visibleEnd: Long,
+    snapThresholdMs: Long,
+): Long? =
+    bookmarks
+        .asSequence()
+        .filter { it in visibleStart..visibleEnd }
+        .minByOrNull { abs(it - rawNext) }
+        ?.takeIf { abs(it - rawNext) <= snapThresholdMs }

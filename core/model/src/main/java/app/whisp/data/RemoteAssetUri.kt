@@ -41,6 +41,15 @@ object RemoteAssetUri {
     fun safeSegments(path: String, forbidBackslash: Boolean = false): List<String> =
         path.split('/').filter { it.isNotEmpty() }.onEach { validateSegment(it, forbidBackslash) }
 
+    fun isSafeEntryName(name: String, forbidBackslash: Boolean = false): Boolean {
+        if (name.isEmpty() || '/' in name) return false
+        return runCatching {
+                validateSegment(name, forbidBackslash)
+                true
+            }
+            .getOrDefault(false)
+    }
+
     fun decodeSegments(path: String, forbidBackslash: Boolean = false): List<String> =
         path
             .split('/')

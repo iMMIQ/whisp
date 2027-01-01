@@ -346,7 +346,7 @@ internal fun PlaylistDetailSheet(
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember(playlist.id) { mutableStateOf(playlist.name) }
     var confirmingDelete by remember { mutableStateOf(false) }
-    var reorderMode by remember { mutableStateOf(false) }
+    var reorderMode by remember(playlist.id) { mutableStateOf(false) }
 
     if (confirmingDelete) {
         WhispConfirmDialog(
@@ -413,11 +413,18 @@ internal fun PlaylistDetailSheet(
             inFlightMoves = (inFlightMoves - 1).coerceAtLeast(0)
         }
     }
-    val displayItems = if (reorderMode) localOrder ?: resolved else resolved
+    val canReorder = resolved.size > 1
+    val activeReorder = reorderMode && canReorder
+    val displayItems = if (activeReorder) localOrder ?: resolved else resolved
     val latestDisplayItems by rememberUpdatedState(displayItems)
 
-    LaunchedEffect(reorderMode, playlist.id) {
-        if (!reorderMode) {
+    LaunchedEffect(canReorder) {
+        if (!canReorder && reorderMode) {
+            reorderMode = false
+        }
+    }
+    LaunchedEffect(activeReorder, playlist.id) {
+        if (!activeReorder) {
             draggingItemId = null
             dragAccumulatedY = 0f
             localOrder = null
@@ -456,14 +463,14 @@ internal fun PlaylistDetailSheet(
                     color = ext.textSecondary,
                 )
             }
-            if (displayItems.size > 1) {
+            if (canReorder) {
                 IconAction(
                     WhispIcons.Outlined.SwapVert,
-                    if (reorderMode) "完成排序" else "调整顺序",
-                    tint = if (reorderMode) ext.accent else ext.textSecondary,
+                    if (activeReorder) "完成排序" else "调整顺序",
+                    tint = if (activeReorder) ext.accent else ext.textSecondary,
                     haptic = HapticKind.Tick,
                 ) {
-                    val nextMode = !reorderMode
+                    val nextMode = !activeReorder
                     reorderMode = nextMode
                     if (!nextMode) {
                         draggingItemId = null
@@ -525,7 +532,7 @@ internal fun PlaylistDetailSheet(
                 }
             }
         }
-        if (reorderMode && resolved.size > 1) {
+        if (activeReorder) {
             Text(
                 "按住右侧手柄上下拖动即可调整顺序",
                 style = MaterialTheme.typography.bodySmall,
@@ -558,7 +565,7 @@ internal fun PlaylistDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 itemsIndexed(displayItems, key = { _, entry -> entry.item.id }) { idx, entry ->
-                    val isDragging = reorderMode && draggingItemId == entry.item.id
+                    val isDragging = activeReorder && draggingItemId == entry.item.id
                     DisposableEffect(entry.item.id) {
                         onDispose {
                             if (draggingItemId == entry.item.id) {
@@ -581,7 +588,7 @@ internal fun PlaylistDetailSheet(
                                     }
                                 }
                                 .semantics {
-                                    if (reorderMode) {
+                                    if (activeReorder) {
                                         val actions = buildList {
                                             if (idx > 0) {
                                                 add(
@@ -610,7 +617,7 @@ internal fun PlaylistDetailSheet(
                         padding =
                             PaddingValues(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
                         onClick =
-                            if (!reorderMode) {
+                            if (!activeReorder) {
                                 {
                                     haptics.tick()
                                     graph.playback.playPlaylist(
@@ -658,7 +665,7 @@ internal fun PlaylistDetailSheet(
                                 )
                             }
                         }
-                        if (reorderMode) {
+                        if (activeReorder) {
                             Box(
                                 Modifier.size(44.dp)
                                     .clip(RoundedCornerShape(10.dp))
@@ -666,7 +673,7 @@ internal fun PlaylistDetailSheet(
                                         if (isDragging) ext.accent.copy(alpha = 0.16f)
                                         else Color.Transparent,
                                     )
-                                    .pointerInput(entry.item.id, rowHeightPx, reorderMode) {
+                                    .pointerInput(entry.item.id, rowHeightPx, activeReorder) {
                                         try {
                                             detectDragGestures(
                                                 onDragStart = {

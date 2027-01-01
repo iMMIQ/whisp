@@ -24,9 +24,16 @@ struct FakeNfsState {
     uint64_t file_mode = S_IFREG | 0444;
     uint64_t file_size = 64;
     int pread_calls = 0;
+    int pread_status = 0;
+    int close_status = 0;
+    int last_timeout = -1;
     int last_autoreconnect = -1;
     int last_rpc_autoreconnect = -1;
     int last_rpc_timeout = -1;
+    int autoreconnect_at_close = -1;
+    int timeout_at_close = -1;
+    int rpc_autoreconnect_at_close = -1;
+    int rpc_timeout_at_close = -1;
     int close_file_calls = 0;
     int umount_calls = 0;
     int destroy_calls = 0;
@@ -251,7 +258,7 @@ void nfs_destroy_context(nfs_context *nfs) {
     g_nfs.destroy_calls++;
     delete nfs;
 }
-void nfs_set_timeout(nfs_context *, int) {}
+void nfs_set_timeout(nfs_context *, int timeout) { g_nfs.last_timeout = timeout; }
 void nfs_set_retrans(nfs_context *, int) {}
 void nfs_set_autoreconnect(nfs_context *, int val) { g_nfs.last_autoreconnect = val; }
 rpc_context *nfs_get_rpc_context(nfs_context *) { return &g_rpc; }
@@ -297,6 +304,8 @@ int nfs_fstat64(nfs_context *, nfsfh *, nfs_stat_64 *st) {
 }
 int nfs_pread(nfs_context *, nfsfh *, void *buf, size_t count, uint64_t offset) {
     g_nfs.pread_calls++;
+    if (g_nfs.pread_status < 0)
+        return g_nfs.pread_status;
     auto *out = static_cast<uint8_t *>(buf);
     for (size_t i = 0; i < count; ++i)
         out[i] = static_cast<uint8_t>((offset + i) & 0xff);
@@ -304,8 +313,12 @@ int nfs_pread(nfs_context *, nfsfh *, void *buf, size_t count, uint64_t offset) 
 }
 int nfs_close(nfs_context *, nfsfh *fh) {
     g_nfs.close_file_calls++;
+    g_nfs.autoreconnect_at_close = g_nfs.last_autoreconnect;
+    g_nfs.timeout_at_close = g_nfs.last_timeout;
+    g_nfs.rpc_autoreconnect_at_close = g_nfs.last_rpc_autoreconnect;
+    g_nfs.rpc_timeout_at_close = g_nfs.last_rpc_timeout;
     delete fh;
-    return 0;
+    return g_nfs.close_status;
 }
 char *nfs_get_error(nfs_context *) { return const_cast<char *>(g_nfs.error_msg.c_str()); }
 }
@@ -479,6 +492,58 @@ int main() {
     assert(g_nfs.last_rpc_timeout == 1000);
     assert(g_nfs.umount_calls == 1);
     assert(g_nfs.destroy_calls == 4);
+
+    // After nfs_pread fails, closeFile must disable reconnect and shorten timeout BEFORE nfs_close.
+    g_jni.reset();
+    g_nfs.pread_status = 0;
+    g_nfs.close_status = 0;
+    g_nfs.last_rpc_autoreconnect = -1;
+    g_nfs.last_rpc_timeout = -1;
+    const jlong broken_ptr = Java_app_whisp_data_NfsNative_connect(
+        &env, nullptr, make_bytes("nas.example"), make_bytes("/export"), 4, 65534, 65534, 2049, 0);
+    assert(broken_ptr != 0);
+    auto *broken_open = reinterpret_cast<FakeLongArray *>(
+        Java_app_whisp_data_NfsNative_open(&env, nullptr, broken_ptr, make_bytes("/track.flac")));
+    assert(broken_open != nullptr);
+    const jlong broken_fh = broken_open->data[0];
+    g_nfs.pread_status = -ETIMEDOUT;
+    g_nfs.error_msg = "RPC timed out";
+    assert(Java_app_whisp_data_NfsNative_read(&env, nullptr, broken_ptr, broken_fh, 0, out_buf, 0,
+                                              64) == -1);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    g_nfs.pread_status = 0;
+    g_nfs.autoreconnect_at_close = -1;
+    g_nfs.timeout_at_close = -1;
+    g_nfs.rpc_autoreconnect_at_close = -1;
+    g_nfs.rpc_timeout_at_close = -1;
+    Java_app_whisp_data_NfsNative_closeFile(&env, nullptr, broken_ptr, broken_fh);
+    assert(!g_jni.has_exception);
+    assert(g_nfs.autoreconnect_at_close == 0);
+    assert(g_nfs.timeout_at_close == 1000);
+    assert(g_nfs.rpc_autoreconnect_at_close == 0);
+    assert(g_nfs.rpc_timeout_at_close == 1000);
+    Java_app_whisp_data_NfsNative_close(&env, nullptr, broken_ptr);
+
+    // A failed nfs_close must throw IOException so PooledFsClient evicts the broken session.
+    g_jni.reset();
+    g_nfs.close_status = 0;
+    g_nfs.error_msg.clear();
+    const jlong close_err_ptr = Java_app_whisp_data_NfsNative_connect(
+        &env, nullptr, make_bytes("nas.example"), make_bytes("/export"), 4, 65534, 65534, 2049, 0);
+    assert(close_err_ptr != 0);
+    auto *close_err_open = reinterpret_cast<FakeLongArray *>(
+        Java_app_whisp_data_NfsNative_open(&env, nullptr, close_err_ptr, make_bytes("/01.flac")));
+    assert(close_err_open != nullptr);
+    const jlong close_err_fh = close_err_open->data[0];
+    g_nfs.close_status = -ETIMEDOUT;
+    g_nfs.error_msg = "RPC timed out";
+    Java_app_whisp_data_NfsNative_closeFile(&env, nullptr, close_err_ptr, close_err_fh);
+    assert(g_jni.has_exception);
+    g_jni.reset();
+    g_nfs.close_status = 0;
+    Java_app_whisp_data_NfsNative_close(&env, nullptr, close_err_ptr);
+
     assert(g_jni.calls_while_exception_pending == 0);
 
     g_jni.cleanup();

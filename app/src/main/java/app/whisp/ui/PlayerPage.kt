@@ -40,6 +40,7 @@ import app.whisp.AppGraph
 import app.whisp.data.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -584,6 +585,7 @@ internal fun PlayerPage(
                             loading = loading,
                             error = subtitleError,
                             embeddedSubtitle = embeddedSubtitle,
+                            hasEmbeddedSubtitles = hasEmbeddedSubtitles,
                             followSignal = followSignal,
                         )
                     val sheetActions =
@@ -597,9 +599,17 @@ internal fun PlayerPage(
                             graph,
                         ) {
                             PlayerSheetActions(
-                                onToggleFavorite = {
-                                    scope.launch { graph.library.toggleFavorite(detail.work.id) }
-                                },
+                                onToggleFavorite =
+                                    if (isExternalWork) null
+                                    else {
+                                        {
+                                            graph.scope.launch {
+                                                withContext(NonCancellable) {
+                                                    graph.library.toggleFavorite(detail.work.id)
+                                                }
+                                            }
+                                        }
+                                    },
                                 onOpenWorkDetail = onOpenWorkDetail,
                                 onAmbientPalette = { currentOnAmbientPalette(it) },
                                 onToggleBedsideDim = {

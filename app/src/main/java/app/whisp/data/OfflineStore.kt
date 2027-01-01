@@ -161,6 +161,7 @@ class OfflineStore(
     suspend fun retryAttachments(id: String) =
         withContext(ioDispatcher) {
             withWork(id) { detail ->
+                if (detail.work.sourceId == null) return@withWork
                 enqueueAttachmentsWork(
                     id = id,
                     isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
@@ -197,7 +198,9 @@ class OfflineStore(
      * a single track) along with the work's cover and subtitle/script attachments.
      */
     suspend fun downloadTracks(id: String, trackIds: Collection<String>?) =
-        withWork(id) { detail ->
+        library.withWorkLock(id) {
+            val detail = library.dao.details(id) ?: throw IllegalStateException("作品已移除")
+            require(detail.work.sourceId != null) { "作品来源已移除，无法离线下载" }
             val targets =
                 if (trackIds == null) detail.tracks
                 else {

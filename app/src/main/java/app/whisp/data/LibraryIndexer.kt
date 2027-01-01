@@ -53,6 +53,12 @@ object LibraryIndexer {
     private val bracketPattern = Regex("【[^】]*】|\\[[^]]*]")
     private val seriesFrame = Regex("^[「『]|[」』]系列$")
 
+    fun cleanWorkTitle(rawName: String): String =
+        rawName.replace(workCodePattern, "").replace(bracketPattern, "").trim().ifBlank { rawName }
+
+    fun isDefaultIndexedTitle(title: String, originalTitle: String): Boolean =
+        title == originalTitle || title == cleanWorkTitle(originalTitle)
+
     internal fun uniqueRelativePath(
         parent: String,
         fileName: String,
@@ -365,10 +371,7 @@ object LibraryIndexer {
                     }
                     ?.attachment
                     ?.id
-            val title =
-                name.replace(workCodePattern, "").replace(bracketPattern, "").trim().ifBlank {
-                    name
-                }
+            val title = cleanWorkTitle(name)
             val series =
                 root
                     .split('/')
@@ -385,7 +388,7 @@ object LibraryIndexer {
                         id = workId,
                         rj = rj,
                         title = title,
-                        originalTitle = name,
+                        originalTitle = title,
                         series = series,
                         coverId = cover,
                         sourceId = sourceId,

@@ -448,6 +448,9 @@ interface LibraryDao {
         likePattern: String? = null,
     ): PagingSource<Int, WorkEntity>
 
+    @Query("SELECT workId, COUNT(*) AS count FROM tracks GROUP BY workId")
+    fun observeWorkTrackCounts(): Flow<List<WorkTrackCount>>
+
     @Query(
         """
         SELECT tracks.id, tracks.workId FROM tracks
@@ -659,6 +662,9 @@ interface LibraryDao {
     @Query("UPDATE tracks SET subtitleId = :subtitleId WHERE id = :trackId")
     suspend fun updateTrackSubtitleId(trackId: String, subtitleId: String?)
 
+    @Query("SELECT subtitleId FROM tracks WHERE id = :id")
+    fun observeTrackSubtitleId(id: String): Flow<String?>
+
     @Query("SELECT volumeOffsetDb FROM works WHERE id = :id")
     fun observeWorkVolumeOffset(id: String): Flow<Float?>
 
@@ -666,7 +672,7 @@ interface LibraryDao {
     suspend fun toggleFavorite(id: String)
 
     @Query("UPDATE works SET favorite = NOT favorite WHERE id IN (:ids)")
-    suspend fun toggleFavorites(ids: List<String>)
+    suspend fun toggleFavorites(ids: List<String>): Int
 
     @Query("UPDATE works SET title = :title, artist = :artist WHERE id = :id")
     suspend fun updateWorkIdentity(id: String, title: String, artist: String)

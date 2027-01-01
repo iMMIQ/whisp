@@ -98,7 +98,7 @@ struct SmbOps {
 
     static void prepare_close(Ctx *ctx) { smb2_set_timeout(ctx, 1); }
 
-    static void close_file(Ctx *ctx, Fh *file) { smb2_close(ctx, file); }
+    static int close_file(Ctx *ctx, Fh *file) { return smb2_close(ctx, file); }
 
     static void destroy_context(Ctx *ctx, bool transport_broken) {
         if (!transport_broken) {

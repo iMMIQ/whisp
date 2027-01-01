@@ -11,7 +11,10 @@ import app.whisp.AppGraph
 import app.whisp.data.*
 import app.whisp.playback.PlaybackCoordinator
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Stable
 internal class PlayerSheetState(
@@ -234,20 +237,25 @@ internal fun PlayerSheetsHost(
                     graph.messages.tryEmit("外部文件不支持保存片段")
                     return@SaveBookmarkDialog
                 }
-                scope.launch {
-                    runCatching {
-                        graph.library.saveBookmark(
-                            BookmarkEntity(
-                                id = UUID.randomUUID().toString(),
-                                workId = draft.workId,
-                                trackId = draft.trackId,
-                                positionMs = draft.position,
-                                title = title.ifBlank { clock(draft.position) },
-                                endMs = draft.end,
-                            ),
-                        )
+                graph.scope.launch {
+                    try {
+                        withContext(NonCancellable) {
+                            graph.library.saveBookmark(
+                                BookmarkEntity(
+                                    id = UUID.randomUUID().toString(),
+                                    workId = draft.workId,
+                                    trackId = draft.trackId,
+                                    positionMs = draft.position,
+                                    title = title.ifBlank { clock(draft.position) },
+                                    endMs = draft.end,
+                                ),
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        graph.messages.tryEmit("保存片段失败，作品可能已移除")
                     }
-                        .onFailure { graph.messages.tryEmit("保存片段失败，作品可能已移除") }
                 }
             },
             onDismiss = { sheets.bookmark = null },
@@ -272,6 +280,7 @@ internal fun PlayerSheetsHost(
                 ?.takeIf { it - relCueStart >= 500L }
         SubtitleActionSheet(
             cue = cue,
+            displayStartMs = cueStart,
             subtitleSize = settings.subtitleSize,
             canSeek = shownTrack != null,
             onPlayFromHere = {
@@ -321,7 +330,7 @@ internal fun PlayerSheetsHost(
     if (sheets.subtitlePicker) {
         SubtitlePickerSheet(
             candidates = subtitleCandidates,
-            activePrimaryId = activePrimarySubId ?: track.subtitleId,
+            activePrimaryId = activePrimarySubId,
             activeSecondaryId = activeSecondarySubId,
             hasOverride = hasSubtitleOverride,
             onSelect = { primaryId, secondaryId ->
@@ -398,7 +407,10 @@ internal fun PlayerSheetsHost(
             onSubtitleSearch = { sheets.subtitleSearch = true },
             onPreciseSeek = { sheets.precise = true },
             onPreferences = { sheets.preferences = true },
-            onRestart = { playback.playWork(detail, restart = true) },
+            onRestart = {
+                if (isExternalWork) playback.seekAndPlay(0L)
+                else playback.playWork(detail, restart = true)
+            },
             onDismiss = { sheets.more = false },
         )
     }

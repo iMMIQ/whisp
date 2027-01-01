@@ -31,6 +31,7 @@ private val SubtitleAlignOptions = listOf(true to "左对齐", false to "居中"
 @Composable
 internal fun SubtitleActionSheet(
     cue: Cue,
+    displayStartMs: Long = cue.startMs,
     subtitleSize: Int,
     canSeek: Boolean,
     onPlayFromHere: () -> Unit,
@@ -51,7 +52,7 @@ internal fun SubtitleActionSheet(
                 spacing = 6.dp,
             ) {
                 Text(
-                    clock(cue.startMs),
+                    clock(displayStartMs),
                     style = MaterialTheme.typography.labelMedium.tnum,
                     color = ext.accent,
                 )

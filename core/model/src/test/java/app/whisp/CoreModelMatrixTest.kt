@@ -212,4 +212,23 @@ class CoreModelMatrixTest {
         assertFalse(sm.onAcceleration(Float.POSITIVE_INFINITY, 0f, 0f, 1_400L))
         assertFalse(sm.onAcceleration(Float.MAX_VALUE, Float.MAX_VALUE, 0f, 1_600L))
     }
+
+    @Test
+    fun remoteAssetUriIsSafeEntryNameRejectsLeadingTrailingAndEmbeddedSlashes() {
+        assertTrue(RemoteAssetUri.isSafeEntryName("01.mp3", forbidBackslash = false))
+        assertTrue(RemoteAssetUri.isSafeEntryName("01.mp3", forbidBackslash = true))
+        assertTrue(RemoteAssetUri.isSafeEntryName("a\\b.mp3", forbidBackslash = false))
+        assertFalse(RemoteAssetUri.isSafeEntryName("a\\b.mp3", forbidBackslash = true))
+        for (bad in
+            listOf("", ".", "..", "/01.mp3", "01.mp3/", "RJ000001/", "a/b.mp3", "a\u0000b")) {
+            assertFalse(
+                "Expected $bad to be rejected (NFS)",
+                RemoteAssetUri.isSafeEntryName(bad, false),
+            )
+            assertFalse(
+                "Expected $bad to be rejected (SMB)",
+                RemoteAssetUri.isSafeEntryName(bad, true),
+            )
+        }
+    }
 }

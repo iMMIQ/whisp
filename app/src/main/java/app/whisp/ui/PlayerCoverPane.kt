@@ -199,7 +199,7 @@ internal fun CompactSubtitleCoverHeader(
     coverImage: WhispImage?,
     video: Boolean,
     onExpandCover: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onToggleFavorite: (() -> Unit)?,
     onAmbientPalette: (AmbientPalette) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -259,14 +259,16 @@ internal fun CompactSubtitleCoverHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconAction(
-            if (detail.work.favorite) WhispIcons.Filled.Favorite
-            else WhispIcons.Outlined.FavoriteBorder,
-            if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
-            tint = if (detail.work.favorite) ext.accent else ext.textSecondary,
-            feedback = true,
-            action = onToggleFavorite,
-        )
+        onToggleFavorite?.let { toggleFavorite ->
+            IconAction(
+                if (detail.work.favorite) WhispIcons.Filled.Favorite
+                else WhispIcons.Outlined.FavoriteBorder,
+                if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
+                tint = if (detail.work.favorite) ext.accent else ext.textSecondary,
+                feedback = true,
+                action = toggleFavorite,
+            )
+        }
     }
 }
 
@@ -727,7 +729,7 @@ internal fun CoverFocusPane(
     hasPrevious: Boolean,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
-    onToggleFavorite: () -> Unit,
+    onToggleFavorite: (() -> Unit)?,
     onOpenWorkDetail: (() -> Unit)?,
     onAmbientPalette: (AmbientPalette) -> Unit,
     modifier: Modifier,
@@ -784,14 +786,17 @@ internal fun CoverFocusPane(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                IconAction(
-                    if (detail.work.favorite) WhispIcons.Filled.Favorite
-                    else WhispIcons.Outlined.FavoriteBorder,
-                    if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
-                    if (detail.work.favorite) ext.accent else ext.textSecondary,
-                    feedback = true,
-                    action = onToggleFavorite,
-                )
+                onToggleFavorite?.let { toggleFavorite ->
+                    IconAction(
+                        if (detail.work.favorite) WhispIcons.Filled.Favorite
+                        else WhispIcons.Outlined.FavoriteBorder,
+                        if (detail.work.favorite) "取消收藏"
+                        else stringResource(R.string.action_favorite),
+                        if (detail.work.favorite) ext.accent else ext.textSecondary,
+                        feedback = true,
+                        action = toggleFavorite,
+                    )
+                }
             }
             if (subtitleTeaserContent != null) {
                 Spacer(Modifier.height(10.dp))

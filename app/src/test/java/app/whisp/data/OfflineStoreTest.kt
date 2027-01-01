@@ -6,8 +6,10 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -191,4 +193,92 @@ class OfflineStoreTest {
             env.close()
         }
     }
+
+    @Test
+    fun downloadWorkRejectsDeletedAndDetachedWorksAndFullyOfflineWorkIdsReflectsRealCompletion() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val dao = env.library.dao
+                dao.putSource(SourceEntity("s1", "NAS", "smb", "smb://nas/share/"))
+                dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w-partial",
+                            rj = "RJ200001",
+                            title = "Partial",
+                            originalTitle = "Partial",
+                            offlineAttachments = true,
+                            sourceId = "s1",
+                        ),
+                        WorkEntity(
+                            id = "w-full",
+                            rj = "RJ200002",
+                            title = "Full",
+                            originalTitle = "Full",
+                            offlineAttachments = true,
+                            sourceId = "s1",
+                        ),
+                        WorkEntity(
+                            id = "w-orphan",
+                            rj = "RJ200003",
+                            title = "Orphan",
+                            originalTitle = "Orphan",
+                            offlineAttachments = false,
+                            sourceId = null,
+                        ),
+                    ),
+                )
+                dao.putTracks(
+                    listOf(
+                        TrackEntity("t-p1", "w-partial", "T1", "01.mp3", "01.mp3", 1, 10_000L),
+                        TrackEntity("t-p2", "w-partial", "T2", "02.mp3", "02.mp3", 2, 10_000L),
+                        TrackEntity("t-f1", "w-full", "T1", "01.mp3", "01.mp3", 1, 10_000L),
+                        TrackEntity("t-o1", "w-orphan", "T1", "01.mp3", "01.mp3", 1, 10_000L),
+                    ),
+                )
+
+                // Missing work must throw instead of silently returning success.
+                try {
+                    env.offline.downloadWork("w-missing")
+                    fail("downloadWork must throw when work does not exist")
+                } catch (_: IllegalStateException) {}
+
+                // Detached orphan work (sourceId == null) must throw instead of enqueuing
+                // attachments.
+                try {
+                    env.offline.downloadWork("w-orphan")
+                    fail("downloadWork must throw for detached orphan work without source")
+                } catch (_: IllegalArgumentException) {}
+
+                // Mark only 1 of 2 tracks for w-partial, all tracks for w-full and w-orphan.
+                env.media.completedDownloads.value = setOf("t-p1", "t-f1", "t-o1")
+                val collected = mutableListOf<Set<String>>()
+                val collectJob =
+                    backgroundScope.launch(Dispatchers.Unconfined) {
+                        env.library.fullyOfflineWorkIds.collect { collected += it }
+                    }
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (
+                    "w-full" !in env.library.fullyOfflineWorkIds.value &&
+                        System.currentTimeMillis() < deadline
+                ) {
+                    runCurrent()
+                    Thread.sleep(10)
+                }
+                val offlineReady = env.library.fullyOfflineWorkIds.value
+                assertFalse(
+                    "Partial work with offlineAttachments=true must not be marked fully offline",
+                    "w-partial" in offlineReady,
+                )
+                assertTrue("Fully downloaded work must be marked offline", "w-full" in offlineReady)
+                assertTrue(
+                    "Detached orphan work with all surviving tracks offline must be marked offline",
+                    "w-orphan" in offlineReady,
+                )
+                collectJob.cancel()
+            } finally {
+                env.close()
+            }
+        }
 }

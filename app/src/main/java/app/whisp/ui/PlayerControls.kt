@@ -50,12 +50,13 @@ internal data class PlayerSubtitleViewState(
     val loading: Boolean,
     val error: String?,
     val embeddedSubtitle: String,
+    val hasEmbeddedSubtitles: Boolean = false,
     val followSignal: Int,
 )
 
 @Stable
 internal data class PlayerSheetActions(
-    val onToggleFavorite: () -> Unit,
+    val onToggleFavorite: (() -> Unit)?,
     val onOpenWorkDetail: (() -> Unit)?,
     val onAmbientPalette: (AmbientPalette) -> Unit,
     val onToggleBedsideDim: () -> Unit,
@@ -224,9 +225,13 @@ internal fun PlayerTimeline(
         }
     val clipStartMs = if (state.trackId == track.id) state.clipStartMs else 0L
     val bookmarkPositions =
-        remember(bookmarks, clipStartMs) {
-            if (clipStartMs <= 0L) bookmarks.map { it.positionMs }
-            else bookmarks.mapNotNull { (it.positionMs - clipStartMs).takeIf { rel -> rel >= 0L } }
+        remember(bookmarks, clipStartMs, duration) {
+            bookmarks.mapNotNull { bookmark ->
+                val rel =
+                    if (clipStartMs <= 0L) bookmark.positionMs
+                    else bookmark.positionMs - clipStartMs
+                rel.takeIf { it >= 0L && (duration <= 0L || it <= duration) }
+            }
         }
     val previewCaptionProvider =
         rememberScrubCaptionProvider(cues, bookmarks, subtitleOffsetMs, clipStartMs)
@@ -820,14 +825,17 @@ internal fun PlayerControls(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconAction(
-                    if (detail.work.favorite) WhispIcons.Filled.Favorite
-                    else WhispIcons.Outlined.FavoriteBorder,
-                    if (detail.work.favorite) "取消收藏" else stringResource(R.string.action_favorite),
-                    if (detail.work.favorite) ext.accent else ext.textSecondary,
-                    feedback = true,
-                    action = actions.onToggleFavorite,
-                )
+                actions.onToggleFavorite?.let { onToggleFavorite ->
+                    IconAction(
+                        if (detail.work.favorite) WhispIcons.Filled.Favorite
+                        else WhispIcons.Outlined.FavoriteBorder,
+                        if (detail.work.favorite) "取消收藏"
+                        else stringResource(R.string.action_favorite),
+                        if (detail.work.favorite) ext.accent else ext.textSecondary,
+                        feedback = true,
+                        action = onToggleFavorite,
+                    )
+                }
             }
         }
         when {

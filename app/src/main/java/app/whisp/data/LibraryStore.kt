@@ -46,9 +46,14 @@ class LibraryStore(
     val media: MediaSourceRouting,
     val offlineDir: File,
     val customArtworkDir: File,
-    val storageChanged: () -> Unit,
+    storageChanged: () -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private val storageVersion = MutableStateFlow(0)
+    val storageChanged: () -> Unit = {
+        storageVersion.update { it + 1 }
+        storageChanged()
+    }
     val dao: LibraryDao = database.library()
     private val workLocks = KeyedMutex<String>()
     private val playlistStore = LibraryPlaylistStore(database, dao)
@@ -78,6 +83,40 @@ class LibraryStore(
                 if (orphanTrackPairs.isEmpty() || completed.isEmpty()) emptySet()
                 else orphanTrackPairs.filter { it.id in completed }.map { it.workId }.toSet()
             }
+            .distinctUntilChanged()
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptySet())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val fullyOfflineWorkIds: StateFlow<Set<String>> by lazy {
+        combine(media.completedDownloads, dao.observeWorkTrackCounts(), storageVersion) {
+                completed,
+                trackCounts,
+                _ ->
+                completed to trackCounts
+            }
+            .mapLatest { (completed, trackCounts) ->
+                if (trackCounts.isEmpty()) return@mapLatest emptySet()
+                val offlineFiles = offlineDir.list()?.toHashSet().orEmpty()
+                val offlineTrackIds =
+                    if (offlineFiles.isEmpty()) completed
+                    else
+                        HashSet<String>(completed.size + offlineFiles.size).apply {
+                            addAll(completed)
+                            addAll(offlineFiles)
+                        }
+                if (offlineTrackIds.isEmpty()) return@mapLatest emptySet()
+                val offlineTracks = chunkedQuery(offlineTrackIds) { dao.tracksByIds(it) }
+                val offlineCountByWork = offlineTracks.groupingBy { it.workId }.eachCount()
+                buildSet {
+                    for (row in trackCounts) {
+                        if (row.count > 0 && (offlineCountByWork[row.workId] ?: 0) >= row.count) {
+                            add(row.workId)
+                        }
+                    }
+                }
+            }
+            .flowOn(ioDispatcher)
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptySet())
     }
@@ -479,6 +518,16 @@ class LibraryStore(
 
     fun observeDetails(workId: String): Flow<WorkDetails?> = dao.observeDetails(workId)
 
+    fun observeWorksByIds(ids: Collection<String>): Flow<List<WorkEntity>> {
+        val unique = ids.distinct()
+        if (unique.isEmpty()) return flowOf(emptyList())
+        val chunks = unique.chunked(500)
+        if (chunks.size == 1) return dao.observeWorksByIds(chunks[0])
+        return combine(chunks.map { dao.observeWorksByIds(it) }) { arrays ->
+            arrays.flatMap { it }
+        }
+    }
+
     fun observeWorkVolumeOffset(workId: String): Flow<Float> =
         dao.observeWorkVolumeOffset(workId).map { it ?: 0f }.distinctUntilChanged()
 
@@ -547,6 +596,8 @@ class LibraryStore(
 
     fun observeTrackState(trackId: String): Flow<TrackStateEntity?> = dao.observeTrackState(trackId)
 
+    fun observeTrackSubtitleId(trackId: String): Flow<String?> = dao.observeTrackSubtitleId(trackId)
+
     suspend fun setTrackSubtitleOffset(trackId: String, offsetMs: Long) {
         val clamped = offsetMs.coerceIn(-10_000L, 10_000L)
         dao.upsertTrackSubtitleOffset(trackId, clamped, System.currentTimeMillis())
@@ -568,11 +619,15 @@ class LibraryStore(
         invalidateResumeWork(id)
     }
 
-    suspend fun toggleFavoriteBatch(ids: List<String>) {
+    suspend fun toggleFavoriteBatch(ids: List<String>): Int {
         val unique = ids.distinct()
-        if (unique.isEmpty()) return
-        database.withTransaction { unique.chunked(500).forEach { dao.toggleFavorites(it) } }
+        if (unique.isEmpty()) return 0
+        var updated = 0
+        database.withTransaction {
+            unique.chunked(500).forEach { updated += dao.toggleFavorites(it) }
+        }
         unique.forEach(::invalidateResumeWork)
+        return updated
     }
 
     suspend fun editWorkIdentity(id: String, title: String, artist: String) {
@@ -783,6 +838,8 @@ class LibraryStore(
         uid: Int = 65534,
         gid: Int = 65534,
     ): String = sourceMutations.addNfs(name, root, version, uid, gid)
+
+    suspend fun ensureDefaultAsmrOne(): String = sourceMutations.ensureDefaultAsmrOne()
 
     suspend fun addAsmrOne(
         name: String = "ASMR.ONE",

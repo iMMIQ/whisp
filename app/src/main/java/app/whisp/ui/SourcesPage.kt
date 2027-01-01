@@ -403,7 +403,7 @@ internal fun SourcesPage(
         AddSourceSheet(
             onDismiss = { adding = false },
             onAddDlsite = { login.launch(Intent(graph.context, DlsiteLoginActivity::class.java)) },
-            onAddAsmrOne = { runAction { online(graph.library.addAsmrOne()) } },
+            onAddAsmrOne = { runAction { online(graph.library.ensureDefaultAsmrOne()) } },
             onAddCustomAsmr = {
                 editingAsmrSourceId = null
                 asmrSheetOpen = true

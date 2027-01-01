@@ -27,6 +27,7 @@ import app.whisp.data.DlsiteOwnedWork
 import app.whisp.data.LibraryLayout
 import app.whisp.data.WhispImage
 import app.whisp.data.WorkEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -248,15 +249,18 @@ internal fun DlsiteLibraryPage(
             ) {
                 dismiss()
                 scope.launch {
-                    runCatching {
+                    try {
                         val share =
                             withContext(Dispatchers.IO) { graph.dlsiteDiagnostics.shareIntent() }
                         graph.context.startActivity(
                             Intent.createChooser(share, "导出诊断")
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        graph.messages.tryEmit(e.message ?: "导出失败")
                     }
-                        .onFailure { graph.messages.tryEmit(it.message ?: "导出失败") }
                 }
             }
             WhispSheetRow(

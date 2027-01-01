@@ -80,6 +80,7 @@ internal fun WorkDetailScreen(
     val sourceList by graph.library.sourceList.collectAsStateWithLifecycle()
 
     var preview by remember(target) { mutableStateOf<AsmrPreview?>(null) }
+    var importedDlsiteDetail by remember(target) { mutableStateOf<WorkDetails?>(null) }
     var previewLoading by remember(target) { mutableStateOf(isPreview || isDlsiteOwned) }
     var previewError by remember(target) { mutableStateOf<String?>(null) }
     var previewAuthRequired by remember(target) { mutableStateOf(false) }
@@ -89,6 +90,10 @@ internal fun WorkDetailScreen(
     var savingPreview by remember(target) { mutableStateOf(false) }
     var previewReload by remember(target) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(storedDetail != null) {
+        if (storedDetail != null) importedDlsiteDetail = null
+    }
 
     LaunchedEffect(target, previewReload) {
         when (target) {
@@ -111,7 +116,8 @@ internal fun WorkDetailScreen(
                 previewLoading = true
                 previewError = null
                 try {
-                    graph.sync.importDlsiteWork(target.sourceId, target.workno)
+                    importedDlsiteDetail =
+                        graph.sync.importDlsiteWork(target.sourceId, target.workno)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: DlsiteNoPlayableAudioException) {
@@ -128,6 +134,7 @@ internal fun WorkDetailScreen(
 
     val effectiveDetail: WorkDetails? =
         storedDetail
+            ?: importedDlsiteDetail
             ?: preview?.let {
                 WorkDetails(
                     it.indexed.works.single(),
@@ -159,7 +166,7 @@ internal fun WorkDetailScreen(
     }
 
     val detail = effectiveDetail
-    val inLibrary = storedDetail != null
+    val inLibrary = storedDetail != null || importedDlsiteDetail != null
     var tab by rememberSaveable(detail.work.id) { mutableStateOf(WorkDetailTab.TRACKS) }
     var information by rememberSaveable(detail.work.id) { mutableStateOf(false) }
     var downloadManage by rememberSaveable(detail.work.id) { mutableStateOf(false) }

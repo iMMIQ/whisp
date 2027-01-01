@@ -173,21 +173,23 @@ internal fun PlayerSubtitles(
     if (
         subtitles.cues.isEmpty() &&
             track.subtitleId == null &&
-            subtitles.embeddedSubtitle.isNotBlank() &&
-            activeTrackId == track.id
+            activeTrackId == track.id &&
+            (subtitles.hasEmbeddedSubtitles || subtitles.embeddedSubtitle.isNotBlank())
     ) {
         Box(
             modifier.testTag("subtitle-pane").verticalScroll(rememberScrollState()).padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                subtitles.embeddedSubtitle,
-                color = ext.textPrimary,
-                fontSize = subtitleSize.sp,
-                lineHeight = (subtitleSize + 10).sp,
-                textAlign = if (alignLeft) TextAlign.Start else TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (subtitles.embeddedSubtitle.isNotBlank()) {
+                Text(
+                    subtitles.embeddedSubtitle,
+                    color = ext.textPrimary,
+                    fontSize = subtitleSize.sp,
+                    lineHeight = (subtitleSize + 10).sp,
+                    textAlign = if (alignLeft) TextAlign.Start else TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         return
     }

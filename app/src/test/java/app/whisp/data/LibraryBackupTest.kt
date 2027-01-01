@@ -331,4 +331,79 @@ class LibraryBackupTest {
                 env.close()
             }
         }
+
+    @Test
+    fun uneditedLocalWorkIsNotExportedAsCustomTitleAndLegacyBackupDoesNotClobberOfficialTitle() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                val dao = env.library.dao
+                dao.putSource(SourceEntity("s-local", "Local", "local", "content://root"))
+                val indexed =
+                    LibraryIndexer.index(
+                        listOf(
+                            FileEntry(
+                                "RJ01234567 【中文版】本地目录名/01_开场.mp3",
+                                "content://root/1",
+                                false,
+                                1024L,
+                            ),
+                        ),
+                        sourceId = "s-local",
+                    )
+                val localWork = indexed.works.single()
+                assertEquals("本地目录名", localWork.title)
+                assertEquals("本地目录名", localWork.originalTitle)
+                dao.putWorks(indexed.works)
+                dao.putTracks(indexed.tracks)
+
+                val exported = LibraryBackup.exportSnapshot(env.library, env.settings)
+                assertTrue(
+                    "Unedited indexed local work must not be exported as a customized work",
+                    exported.works.isEmpty(),
+                )
+
+                // Even if an older backup file recorded raw folder name in originalTitle,
+                // importing onto an ASMR.ONE/DLsite work must not overwrite its official title.
+                dao.putSource(
+                    SourceEntity("s-asmr", "ASMR.ONE", "asmrone", "https://api.asmr.one/"),
+                )
+                dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w-official",
+                            rj = "RJ01234567",
+                            title = "官方正式作品标题",
+                            originalTitle = "官方正式作品标题",
+                            artist = "官方社团",
+                            originalArtist = "官方社团",
+                            origin = SourceKind.ASMRONE.raw,
+                            sourceId = "s-asmr",
+                        ),
+                    ),
+                )
+                val legacyBackup =
+                    WhispBackupSnapshot(
+                        version = 2,
+                        works =
+                            listOf(
+                                BackupWorkCustomization(
+                                    workId = "legacy-local-id",
+                                    rj = "RJ01234567",
+                                    title = "本地目录名",
+                                    originalTitle = "RJ01234567 【中文版】本地目录名",
+                                    artist = "",
+                                    originalArtist = "",
+                                    favorite = true,
+                                ),
+                            ),
+                    )
+                LibraryBackup.importSnapshot(legacyBackup, env.library, env.settings)
+                val official = dao.work("w-official")!!
+                assertEquals("官方正式作品标题", official.title)
+                assertTrue(official.favorite)
+            } finally {
+                env.close()
+            }
+        }
 }
