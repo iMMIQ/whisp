@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import app.whisp.AppGraph
 import app.whisp.DlsiteLoginActivity
 import app.whisp.R
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -388,6 +391,9 @@ internal fun SourcesPage(
                             runAppAction { graph.offline.downloadTracks(work.id, retryIds) }
                         }
                     },
+                    onRetryAttachments = {
+                        runAppAction { graph.offline.retryAttachments(work.id) }
+                    },
                 )
             }
         }
@@ -490,6 +496,7 @@ private data class OfflineWorkUiState(
     val complete: Boolean = false,
     val partial: Boolean = false,
     val failed: Boolean = false,
+    val attachmentsFailed: Boolean = false,
     val paused: Boolean = false,
     val percentage: Int = 0,
     val completedCount: Int = 0,
@@ -507,19 +514,31 @@ private fun OfflineWorkRow(
     openWork: (String) -> Unit,
     onRemove: () -> Unit,
     onRetry: (List<String>) -> Unit,
+    onRetryAttachments: () -> Unit,
 ) {
     val ext = whispColors
     val uiState by
         remember(work.id, work.offlineAttachments, trackedTrackIds, totalTrackCount) {
-                graph.media.downloads
-                    .map { downloads ->
+                val attachmentInfosFlow =
+                    if (work.offlineAttachments) {
+                        flowOf<List<WorkInfo>?>(emptyList())
+                    } else {
+                        runCatching {
+                            WorkManager.getInstance(graph.context)
+                                .getWorkInfosForUniqueWorkFlow("attachments-${work.id}")
+                                .map<List<WorkInfo>, List<WorkInfo>?> { it }
+                                .onStart { emit(null) }
+                        }
+                            .getOrElse { flowOf<List<WorkInfo>?>(null) }
+                    }
+                combine(graph.media.downloads, attachmentInfosFlow) { downloads, attachmentInfos ->
                         val states = trackedTrackIds.mapNotNull { downloads[it] }
                         val completedCount = states.count { it.state == Download.STATE_COMPLETED }
                         val failedIds =
                             states
                                 .filter { it.state == Download.STATE_FAILED }
                                 .map { it.request.id }
-                        val active = states.any {
+                        val activeAudio = states.any {
                             it.state == Download.STATE_DOWNLOADING ||
                                 it.state == Download.STATE_QUEUED
                         }
@@ -529,10 +548,21 @@ private fun OfflineWorkRow(
                                 completedCount == trackedTrackIds.size
                         val complete = work.offlineAttachments && allTrackedDone
                         val partial = complete && completedCount < totalTrackCount
-                        val failed = failedIds.isNotEmpty()
+                        val attachmentsPending = allTrackedDone && !work.offlineAttachments
+                        val attachmentWorkActive =
+                            attachmentInfos == null ||
+                                attachmentInfos.any {
+                                    it.state == WorkInfo.State.ENQUEUED ||
+                                        it.state == WorkInfo.State.RUNNING ||
+                                        it.state == WorkInfo.State.BLOCKED
+                                }
+                        val attachmentsFailed = attachmentsPending && !attachmentWorkActive
+                        val active = activeAudio || (attachmentsPending && attachmentWorkActive)
+                        val failed = failedIds.isNotEmpty() || attachmentsFailed
                         val paused =
                             !complete &&
                                 !active &&
+                                !failed &&
                                 states.any { it.state == Download.STATE_STOPPED }
                         val pct =
                             if (trackedTrackIds.isEmpty()) 0
@@ -549,6 +579,7 @@ private fun OfflineWorkRow(
                             complete = complete,
                             partial = partial,
                             failed = failed,
+                            attachmentsFailed = attachmentsFailed,
                             paused = paused,
                             percentage = pct,
                             completedCount = completedCount,
@@ -586,6 +617,9 @@ private fun OfflineWorkRow(
                         uiState.complete && uiState.partial ->
                             "已离线保存 · ${uiState.completedCount}/$totalTrackCount 曲"
                         uiState.complete -> "已离线保存"
+                        uiState.failed &&
+                            uiState.attachmentsFailed &&
+                            uiState.failedIds.isEmpty() -> "附件下载失败"
                         uiState.failed -> "下载失败"
                         uiState.paused -> "已暂停 · ${uiState.percentage}%"
                         else -> "下载中 · ${uiState.percentage}%"
@@ -600,13 +634,19 @@ private fun OfflineWorkRow(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            if (!uiState.complete) {
+            if (!uiState.complete && (work.sourceId != null || uiState.failedIds.isNotEmpty())) {
                 IconAction(
                     WhispIcons.Outlined.Refresh,
                     "重试下载",
                     ext.textSecondary,
                     haptic = HapticKind.Tick,
-                    action = { onRetry(uiState.failedIds.ifEmpty { trackedTrackIds }) },
+                    action = {
+                        if (uiState.attachmentsFailed && uiState.failedIds.isEmpty()) {
+                            onRetryAttachments()
+                        } else {
+                            onRetry(uiState.failedIds.ifEmpty { trackedTrackIds })
+                        }
+                    },
                 )
             }
             IconAction(

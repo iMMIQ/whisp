@@ -312,7 +312,12 @@ class DlsiteClient(
             translated = original != null,
             translationLanguage = translation?.optional("lang"),
             languageEditions = editions.distinctBy { it.rj }.take(100),
-            summary = item.optional("intro_s")?.let { Jsoup.parseBodyFragment(it).text() },
+            summary =
+                item
+                    .str("intro_s")
+                    .takeIf(String::isNotBlank)
+                    ?.let { raw -> Jsoup.parseBodyFragment(raw).text().trim().take(1000) }
+                    ?.takeIf(String::isNotBlank),
             images =
                 item
                     .objects("image_samples")

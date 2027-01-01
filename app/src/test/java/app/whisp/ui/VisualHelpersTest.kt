@@ -255,5 +255,23 @@ class VisualHelpersTest {
         assertEquals(5, splitGiant.size)
         assertTrue(splitGiant.all { it.length <= 120 })
         assertEquals(giantLine, splitGiant.joinToString(""))
+
+        val blankBoundary = "abc\n\ndef"
+        assertEquals(
+            blankBoundary,
+            chunkLongText(blankBoundary, maxChunkChars = 3).joinToString("\n"),
+        )
+        val leadingBlanks = "\n\nabc"
+        assertEquals(
+            leadingBlanks,
+            chunkLongText(leadingBlanks, maxChunkChars = 3).joinToString("\n"),
+        )
+
+        val withEmoji = "a".repeat(119) + "\uD83D\uDE00" + "b"
+        val emojiChunks = chunkLongText(withEmoji, maxChunkChars = 120)
+        assertEquals(2, emojiChunks.size)
+        assertFalse(Character.isHighSurrogate(emojiChunks[0].last()))
+        assertFalse(Character.isLowSurrogate(emojiChunks[1].first()))
+        assertEquals(withEmoji, emojiChunks.joinToString(""))
     }
 }

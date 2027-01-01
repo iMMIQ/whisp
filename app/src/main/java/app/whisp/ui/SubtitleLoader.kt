@@ -179,7 +179,7 @@ class SubtitleLoader(
 
     private fun recordTrackAttachment(trackId: String, attachmentId: String) {
         trackAttachmentIndex
-            .computeIfAbsent(trackId) { java.util.Collections.synchronizedSet(mutableSetOf()) }
+            .computeIfAbsent(trackId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
             .add(attachmentId)
     }
 

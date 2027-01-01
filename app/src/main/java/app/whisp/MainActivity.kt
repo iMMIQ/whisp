@@ -108,13 +108,17 @@ class MainActivity : ComponentActivity() {
     private var authGeneration = 0
 
     private fun onUnlockSucceeded() {
+        val graph = (application as WhispApp).graph
         authInFlight = false
         legacyAuthInFlight = false
         pendingAutoUnlockPrompt = false
         appLocked = false
         appLockError = null
+        backgroundedAtElapsedMs = 0L
+        graph.appBackgroundedAtElapsedMs = 0L
+        graph.pendingAppRelock = false
         updateBackgroundProtection()
-        syncAutoPip((application as WhispApp).graph)
+        syncAutoPip(graph)
     }
 
     private fun engageAppLock(graph: AppGraph, dismissPip: Boolean = false) {
@@ -529,7 +533,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         val graph = (application as WhispApp).graph
-        graph.markUiStopped(isChangingConfigurations)
+        graph.markUiStopped(isChangingConfigurations, suppressBackgroundStamp = appLocked)
         if (!isChangingConfigurations) {
             if (!graph.hasActiveUi() && appLockEnabled && !appLocked) {
                 backgroundedAtElapsedMs =

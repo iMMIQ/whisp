@@ -343,8 +343,8 @@ internal fun PlayerSheetsHost(
     val hasWorkSubtitles = hasAnySubtitles || detail.attachments.any { it.kind == "subtitle" }
     val canSearchSubtitles =
         displayCues.isNotEmpty() || subtitleCandidates.isNotEmpty() || hasWorkSubtitles
-    LaunchedEffect(canSearchSubtitles) {
-        if (!canSearchSubtitles) sheets.subtitleSearch = false
+    LaunchedEffect(sheets.subtitleSearch, canSearchSubtitles) {
+        if (sheets.subtitleSearch && !canSearchSubtitles) sheets.subtitleSearch = false
     }
     if (sheets.subtitleSearch && canSearchSubtitles) {
         SubtitleSearchSheet(

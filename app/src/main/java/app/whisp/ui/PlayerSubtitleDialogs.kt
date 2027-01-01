@@ -96,6 +96,7 @@ internal fun LiveSubtitleTuneOverlay(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     hasCandidates: Boolean = false,
+    canSearchSubtitles: Boolean = true,
     onOpenPicker: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
 ) {
@@ -126,14 +127,16 @@ internal fun LiveSubtitleTuneOverlay(
                 color = ext.textPrimary,
                 modifier = Modifier.weight(1f),
             )
-            IconAction(
-                WhispIcons.Outlined.Search,
-                "搜索台词",
-                ext.textSecondary,
-                haptic = HapticKind.Tick,
-            ) {
-                onClose()
-                onOpenSearch()
+            if (canSearchSubtitles) {
+                IconAction(
+                    WhispIcons.Outlined.Search,
+                    "搜索台词",
+                    ext.textSecondary,
+                    haptic = HapticKind.Tick,
+                ) {
+                    onClose()
+                    onOpenSearch()
+                }
             }
             if (hasCandidates) {
                 IconAction(

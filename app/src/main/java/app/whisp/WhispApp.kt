@@ -111,7 +111,7 @@ class AppGraph(val context: Context) {
             storageChanged = { storageChanges.tryEmit(Unit) },
             streamingCacheMiBUpdates = settings.streamingCacheMiBUpdates,
             wifiOnlyDownloadsUpdates = settings.wifiOnlyDownloadsUpdates,
-            onWifiOnlyDisabled = { scope.launch { offline.refreshRemoteAttachmentConstraints() } },
+            onWifiOnlyChanged = { scope.launch { offline.refreshRemoteAttachmentConstraints() } },
             messages = messages,
         )
     }
@@ -193,9 +193,17 @@ class AppGraph(val context: Context) {
         playbackOrNull()?.onUiStarted()
     }
 
-    fun markUiStopped(isChangingConfigurations: Boolean = false) {
+    fun markUiStopped(
+        isChangingConfigurations: Boolean = false,
+        suppressBackgroundStamp: Boolean = false,
+    ) {
         val remaining = uiStartedCounter.updateAndGet { (it - 1).coerceAtLeast(0) }
-        if (remaining == 0 && !isChangingConfigurations && appBackgroundedAtElapsedMs == 0L) {
+        if (
+            remaining == 0 &&
+                !isChangingConfigurations &&
+                !suppressBackgroundStamp &&
+                appBackgroundedAtElapsedMs == 0L
+        ) {
             appBackgroundedAtElapsedMs = SystemClock.elapsedRealtime()
         }
         playbackOrNull()?.onUiStopped()

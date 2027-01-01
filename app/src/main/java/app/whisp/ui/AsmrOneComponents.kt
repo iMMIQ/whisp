@@ -335,6 +335,7 @@ internal fun AsmrFilters(
                 cancelLabel = "重置",
                 confirmLabel = "应用",
                 onCancel = {
+                    name = ""
                     selected = emptyList()
                     subtitles = false
                 },

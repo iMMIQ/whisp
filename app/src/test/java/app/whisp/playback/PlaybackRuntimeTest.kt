@@ -531,4 +531,138 @@ class PlaybackRuntimeTest {
             job.cancel()
         }
     }
+
+    @Test
+    fun playerErrorPausesPlayWhenReadyAndSurfacesRetryLabel() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                env.fakePlayer.setMediaItems(
+                    mutableListOf(
+                        MediaItem.Builder().setMediaId("t-err").setUri("content://t-err").build(),
+                    ),
+                    0,
+                    0L,
+                )
+                env.fakePlayer.prepare()
+                env.fakePlayer.play()
+                assertTrue(env.fakePlayer.playWhenReady)
+                env.fakePlayer.simulatePlayerError(
+                    PlaybackException(
+                        "network fail",
+                        null,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    ),
+                )
+                runCurrent()
+                assertFalse(
+                    "PlaybackException must clear playWhenReady",
+                    env.fakePlayer.playWhenReady,
+                )
+                assertTrue(env.playback.state.value.failed)
+                assertEquals("重试播放", app.whisp.ui.playControlLabel(env.playback.state.value))
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun markLoopStartClearsActiveAbLoop() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                env.fakePlayer.setMediaItems(
+                    mutableListOf(
+                        MediaItem.Builder().setMediaId("t-loop").setUri("content://t-loop").build(),
+                    ),
+                    0,
+                    15_000L,
+                )
+                env.fakePlayer.setTrackDuration("t-loop", 60_000L)
+                env.fakePlayer.prepare()
+                env.playback.setLoop(10_000L, 20_000L)
+                assertTrue(env.runtime.loop.active)
+
+                env.playback.markLoopStart()
+                assertFalse("markLoopStart must clear prior active loop", env.runtime.loop.active)
+                assertEquals(15_000L, env.playback.loopDraftStart.value)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun jumpToTimerStartAnchorPreservesAnchorWhenBlockedBySpeakerGuard() =
+        runTest(StandardTestDispatcher()) {
+            val env =
+                TestWhispEnv.create(
+                    scope = backgroundScope,
+                    initialOutput = FakeAudioOutputPort(),
+                )
+            try {
+                env.settings.update { it.copy(speakerGuard = true) }
+                env.library.dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w-anchor",
+                            rj = null,
+                            title = "Anchor Work",
+                            originalTitle = "Anchor Work",
+                            artist = "VA",
+                            originalArtist = "VA",
+                            sourceId = null,
+                        ),
+                    ),
+                )
+                env.library.dao.putTracks(
+                    listOf(
+                        TrackEntity(
+                            id = "t-anchor",
+                            workId = "w-anchor",
+                            title = "Track",
+                            fileName = "01.mp3",
+                            relativePath = "01.mp3",
+                            order = 1,
+                            durationMs = 60_000L,
+                            uri = "file:///tmp/t-anchor.mp3",
+                        ),
+                    ),
+                )
+                val saved =
+                    app.whisp.data.PersistedSleepAnchor(
+                        workId = "w-anchor",
+                        trackId = "t-anchor",
+                        positionMs = 12_000L,
+                    )
+                env.settings.saveSleepStartAnchor(saved)
+                env.playback.jumpToTimerStartAnchor()
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (
+                    env.playback.speakerGuardPrompt.value == null &&
+                        System.currentTimeMillis() < deadline
+                ) {
+                    runCurrent()
+                    Thread.sleep(10)
+                }
+                assertNotNull(env.playback.speakerGuardPrompt.value)
+                assertEquals(
+                    "Anchor must remain preserved until Speaker Guard is confirmed",
+                    saved,
+                    env.settings.sleepStartAnchor.value,
+                )
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun privateSessionMetadataStripsEmbeddedArtistAlbumAndArtwork() {
+        val meta = privateSessionMetadata()
+        assertEquals("正在收听", meta.title)
+        assertEquals("正在收听", meta.displayTitle)
+        assertNull(meta.artist)
+        assertNull(meta.albumTitle)
+        assertNull(meta.artworkData)
+        assertNull(meta.artworkUri)
+    }
 }

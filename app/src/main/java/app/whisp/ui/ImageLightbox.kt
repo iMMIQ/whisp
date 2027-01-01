@@ -275,6 +275,7 @@ internal fun WhispImageLightbox(
                 image = image,
                 description = title,
                 scale = ContentScale.Fit,
+                backgroundColor = Color.Transparent,
                 modifier =
                     Modifier.fillMaxSize().graphicsLayer {
                         val dy = currentDismissY()

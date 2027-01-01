@@ -529,6 +529,12 @@ fun WhispRoot(
                                                         destination.sourceId,
                                                         destination.workno,
                                                     ),
+                                                openWork = {
+                                                    navigator.push(
+                                                        WhispRoute.Detail(it),
+                                                        destination,
+                                                    )
+                                                },
                                             )
                                         }
                                         entry<WhispRoute.AsmrOne>(metadata = DrillRouteMetadata) {
@@ -578,6 +584,12 @@ fun WhispRoot(
                                                         destination.sourceId,
                                                         destination.workId,
                                                     ),
+                                                openWork = {
+                                                    navigator.push(
+                                                        WhispRoute.Detail(it),
+                                                        destination,
+                                                    )
+                                                },
                                             )
                                         }
                                         entry<WhispRoute.Storage>(metadata = DrillRouteMetadata) {

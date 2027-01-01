@@ -43,7 +43,9 @@ class DlsiteDetailsLoader(
     fun accept(workId: String, details: DlsiteDetails) {
         val current = cache[workId]
         val merged = details.preserving(current?.details)
-        put(workId, (current ?: DlsiteUiState()).copy(details = merged))
+        val remainingErrors =
+            current?.errors.orEmpty().filterKeys { part -> !isFresh(merged, part) }
+        put(workId, (current ?: DlsiteUiState()).copy(details = merged, errors = remainingErrors))
     }
 
     fun load(
@@ -61,7 +63,12 @@ class DlsiteDetailsLoader(
         if (seed != null && existing?.details == null) {
             put(workId, (existing ?: DlsiteUiState()).copy(details = seed))
         }
-        if (!force && isFresh(baseline, part)) return
+        if (!force && isFresh(baseline, part)) {
+            if (existing != null && part in existing.errors) {
+                put(workId, existing.copy(errors = existing.errors - part))
+            }
+            return
+        }
         put(
             workId,
             (cache[workId] ?: DlsiteUiState(baseline)).let {

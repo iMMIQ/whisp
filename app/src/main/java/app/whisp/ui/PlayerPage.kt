@@ -126,11 +126,20 @@ internal fun PlayerPage(
     LaunchedEffect(fullscreen) { if (!fullscreen) fullscreenBrightness = null }
 
     val shownTrack = track?.takeIf { it.id == state.trackId && opening == null }
+    val liveQueueTrack =
+        remember(state.trackId, queueTracks) {
+            state.trackId?.let { id -> queueTracks.firstOrNull { it.id == id } }
+        }
+    val transitionPending = state.trackId != null && track != null && track.id != state.trackId
     val videoForWindow =
-        if (track != null) {
-            if (state.trackId == track.id && state.tracksKnown) state.hasVideo else track.isVideo
-        } else false
-    val showVideoForWindow = videoForWindow && !audioOnly && (shownTrack != null || opening != null)
+        when {
+            state.trackId != null && state.tracksKnown -> state.hasVideo
+            liveQueueTrack != null -> liveQueueTrack.isVideo
+            track != null -> track.isVideo
+            else -> false
+        }
+    val showVideoForWindow =
+        videoForWindow && !audioOnly && (shownTrack != null || opening != null || transitionPending)
     val appLocked = LocalAppLocked.current
     val playerWindow =
         WindowExperiencePolicy.resolvePlayerWindow(
@@ -171,7 +180,7 @@ internal fun PlayerPage(
             workProgress?.takeIf { it.trackId == track?.id }?.positionMs ?: 0L
         }
     LaunchedEffect(track?.id, state.trackId) {
-        val targetId = track?.id
+        val targetId = state.trackId ?: track?.id
         if (targetId != playback.subtitles.currentTrackId) {
             playback.subtitles.load(targetId)
         }
@@ -299,8 +308,13 @@ internal fun PlayerPage(
             )
 
         val video =
-            if (state.trackId == track.id && state.tracksKnown) state.hasVideo else track.isVideo
-        val showVideo = video && !audioOnly && (shownTrack != null || opening != null)
+            when {
+                state.trackId != null && state.tracksKnown -> state.hasVideo
+                liveQueueTrack != null -> liveQueueTrack.isVideo
+                else -> track.isVideo
+            }
+        val showVideo =
+            video && !audioOnly && (shownTrack != null || opening != null || transitionPending)
         LaunchedEffect(showVideo) { if (!showVideo) fullscreen = false }
         BackHandler(fullscreen && showVideo) { fullscreen = false }
         BackHandler(sheets.subtitleTune) { sheets.subtitleTune = false }
@@ -867,6 +881,11 @@ internal fun PlayerPage(
                     fadeOut(tween(if (reduced) 0 else 120)) +
                         slideOutVertically(tween(if (reduced) 0 else 150)) { it / 2 },
             ) {
+                val canSearchSubtitles =
+                    displayCues.isNotEmpty() ||
+                        subtitleCandidates.isNotEmpty() ||
+                        hasAnySubtitles ||
+                        detail.attachments.any { it.kind == "subtitle" }
                 LiveSubtitleTuneOverlay(
                     settings = settings,
                     trackOffsetMs = trackOffsetMs,
@@ -881,6 +900,7 @@ internal fun PlayerPage(
                         },
                     onUpdateSettings = ::updateSettings,
                     hasCandidates = subtitleCandidates.isNotEmpty(),
+                    canSearchSubtitles = canSearchSubtitles,
                     onOpenPicker = { sheets.subtitlePicker = true },
                     onOpenSearch = { sheets.subtitleSearch = true },
                     onClose = { sheets.subtitleTune = false },

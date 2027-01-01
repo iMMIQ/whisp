@@ -42,34 +42,48 @@ internal fun chunkLongText(text: String, maxChunkChars: Int = 1200): List<String
     if (text.length <= maxChunkChars) return listOf(text)
     val chunks = mutableListOf<String>()
     val current = StringBuilder(minOf(text.length, maxChunkChars + 256))
+    var hasLine = false
     var start = 0
-    while (start < text.length) {
+    while (start <= text.length) {
         val nl = text.indexOf('\n', start)
         val end = if (nl < 0) text.length else nl
         val lineLen = end - start
-        if (current.isNotEmpty() && current.length + 1 + lineLen > maxChunkChars) {
+        if (hasLine && current.length + 1 + lineLen > maxChunkChars) {
             chunks += current.toString()
             current.setLength(0)
+            hasLine = false
         }
         if (lineLen > maxChunkChars) {
-            // Hard-split pathologically long single lines so StaticLayout never stalls.
+            // Hard-split pathologically long single lines so StaticLayout never stalls,
+            // without splitting UTF-16 surrogate pairs across chunk boundaries.
+            if (hasLine) {
+                chunks += current.toString()
+                current.setLength(0)
+                hasLine = false
+            }
             var pos = start
             while (pos < end) {
-                val sliceEnd = minOf(pos + maxChunkChars, end)
-                if (current.isNotEmpty()) {
-                    chunks += current.toString()
-                    current.setLength(0)
+                var sliceEnd = minOf(pos + maxChunkChars, end)
+                if (
+                    sliceEnd < end &&
+                        sliceEnd > pos + 1 &&
+                        Character.isHighSurrogate(text[sliceEnd - 1]) &&
+                        Character.isLowSurrogate(text[sliceEnd])
+                ) {
+                    sliceEnd--
                 }
                 chunks += text.substring(pos, sliceEnd)
                 pos = sliceEnd
             }
         } else {
-            if (current.isNotEmpty()) current.append('\n')
+            if (hasLine) current.append('\n')
             current.append(text, start, end)
+            hasLine = true
         }
-        start = if (nl < 0) text.length else nl + 1
+        if (nl < 0) break
+        start = nl + 1
     }
-    if (current.isNotEmpty()) chunks += current.toString()
+    if (hasLine) chunks += current.toString()
     return chunks
 }
 
@@ -132,11 +146,13 @@ internal fun CoroutineScope.switchLayoutPreservingScroll(
         if (previousLayout == LibraryLayout.LIST) listState.firstVisibleItemIndex
         else gridState.firstVisibleItemIndex
     launch {
-        if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
-            listState.scrollToItem(anchor)
-        } else if (nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST) {
-            gridState.scrollToItem(anchor)
-        }
         graph.settings.update { it.copy(libraryLayout = nextLayout) }
+        kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+            if (nextLayout == LibraryLayout.LIST && previousLayout != LibraryLayout.LIST) {
+                listState.scrollToItem(anchor)
+            } else if (nextLayout != LibraryLayout.LIST && previousLayout == LibraryLayout.LIST) {
+                gridState.scrollToItem(anchor)
+            }
+        }
     }
 }

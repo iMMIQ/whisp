@@ -154,7 +154,9 @@ class PlaybackService : MediaLibraryService() {
                     invalidateSessionState?.invoke()
                 },
                 onHideArtworkChanged = { hide ->
+                    invalidateSessionState?.invoke()
                     refreshSessionArtworkVisibility(graph, player, session, hide)
+                    invalidateSessionState?.invoke()
                     refreshSystemSurfaces()
                 },
                 onShakeDetectorActiveChanged = { active -> shakeDetector.setActive(active) },

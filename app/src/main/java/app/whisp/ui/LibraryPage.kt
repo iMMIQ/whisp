@@ -753,9 +753,17 @@ internal fun LibraryPage(
                     onClick = {
                         val ids = selectedWorkIds.toList()
                         haptics.confirm()
-                        scope.launch {
-                            graph.library.toggleFavoriteBatch(ids)
-                            graph.messages.tryEmit("已切换 ${ids.size} 部作品的收藏状态")
+                        graph.scope.launch {
+                            try {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                    graph.library.toggleFavoriteBatch(ids)
+                                }
+                                graph.messages.tryEmit("已切换 ${ids.size} 部作品的收藏状态")
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                graph.messages.tryEmit(e.message ?: "切换收藏失败")
+                            }
                         }
                         exitSelectionMode()
                     },
@@ -766,11 +774,26 @@ internal fun LibraryPage(
                     onClick = {
                         val ids = selectedWorkIds.toList()
                         haptics.confirm()
-                        scope.launchGuarded(
-                            onError = { graph.messages.tryEmit(it.message ?: "批量下载失败") },
-                        ) {
-                            ids.forEach { id -> graph.offline.downloadWork(id) }
-                            graph.messages.tryEmit("已加入 ${ids.size} 部作品离线下载")
+                        graph.scope.launch {
+                            var succeeded = 0
+                            var failed = 0
+                            for (id in ids) {
+                                try {
+                                    graph.offline.downloadWork(id)
+                                    succeeded++
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    failed++
+                                }
+                            }
+                            val msg =
+                                when {
+                                    failed == 0 -> "已加入 $succeeded 部作品离线下载"
+                                    succeeded > 0 -> "已加入 $succeeded 部作品离线下载，$failed 部失败"
+                                    else -> "批量离线下载失败"
+                                }
+                            graph.messages.tryEmit(msg)
                         }
                         exitSelectionMode()
                     },
@@ -868,13 +891,18 @@ internal fun LibraryPage(
             work = targetWork,
             onPlay = { resumePlay(targetWork.id) },
             onToggleFavorite = {
-                scope.launch { graph.library.toggleFavorite(targetWork.id) }
+                graph.scope.launch {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        graph.library.toggleFavorite(targetWork.id)
+                    }
+                }
             },
             onDownload = {
-                scope.launchGuarded(
+                val targetId = targetWork.id
+                graph.scope.launchGuarded(
                     onError = { graph.messages.tryEmit(it.message ?: "下载失败") },
                 ) {
-                    graph.offline.downloadWork(targetWork.id)
+                    graph.offline.downloadWork(targetId)
                     graph.messages.tryEmit("已开始离线下载")
                 }
             },

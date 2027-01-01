@@ -761,4 +761,51 @@ class CombinationRegressionTest {
                 env.close()
             }
         }
+
+    @Test
+    fun dlsiteDetailsLoaderAcceptClearsStaleErrorsForFreshParts() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val loader =
+                    app.whisp.ui.DlsiteDetailsLoader(
+                        scope = backgroundScope,
+                        library = env.library,
+                        defaultClient =
+                            DlsiteClient(
+                                okhttp3.OkHttpClient(),
+                                okhttp3.HttpUrl.Companion.run { "http://127.0.0.1:1/".toHttpUrl() },
+                            ),
+                    )
+                val now = System.currentTimeMillis()
+                // Force an error for "product"
+                loader.load("w-err", "RJ01234567", part = "product", force = true)
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (
+                    loader.states.value["w-err"]?.errors?.containsKey("product") != true &&
+                        System.currentTimeMillis() < deadline
+                ) {
+                    runCurrent()
+                    Thread.sleep(10)
+                }
+                assertTrue(loader.states.value["w-err"]?.errors?.containsKey("product") == true)
+
+                // Accepting a fresh complete snapshot must clear the stale "product" error
+                loader.accept(
+                    "w-err",
+                    DlsiteDetails(
+                        rj = "RJ01234567",
+                        circle = "Fresh Circle",
+                        productFetchedAt = now,
+                        completeProduct = true,
+                    ),
+                )
+                assertFalse(
+                    "Fresh product details must clear stale product error",
+                    loader.states.value["w-err"]?.errors?.containsKey("product") == true,
+                )
+            } finally {
+                env.close()
+            }
+        }
 }

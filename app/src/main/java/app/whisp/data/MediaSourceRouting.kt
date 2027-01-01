@@ -113,7 +113,7 @@ class MediaSourceRouting(
     private val storageChanged: () -> Unit,
     streamingCacheMiBUpdates: Flow<Int>,
     wifiOnlyDownloadsUpdates: Flow<Boolean> = flowOf(true),
-    private val onWifiOnlyDisabled: () -> Unit = {},
+    private val onWifiOnlyChanged: () -> Unit = {},
     private val messages: MutableSharedFlow<String>,
     private val downloadCacheDir: File = File(context.filesDir, "offline/audio"),
     private val streamingCacheDir: File = File(context.cacheDir, "streaming"),
@@ -244,8 +244,14 @@ class MediaSourceRouting(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val onDownloadChangedListeners =
+        java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
     private val onDownloadRemovedListeners =
         java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun addOnDownloadChangedListener(listener: (String) -> Unit) {
+        onDownloadChangedListeners += listener
+    }
 
     fun addOnDownloadRemovedListener(listener: (String) -> Unit) {
         onDownloadRemovedListeners += listener
@@ -283,6 +289,7 @@ class MediaSourceRouting(
                         download: Download,
                         finalException: Exception?,
                     ) {
+                        onDownloadChangedListeners.forEach { it(download.request.id) }
                         downloadRefresh.trySend(Unit)
                         storageChanged()
                         finalException?.let {
@@ -329,12 +336,12 @@ class MediaSourceRouting(
         }
         scope.launch(Dispatchers.Main.immediate) {
             wifiOnlyDownloadsUpdates.distinctUntilChanged().collect { wifiOnly ->
-                val wasWifiOnly = currentWifiOnlyDownloads
+                val changed = currentWifiOnlyDownloads != wifiOnly
                 currentWifiOnlyDownloads = wifiOnly
                 if (downloadManagerLazy.isInitialized()) {
                     downloadManager.requirements = downloadRequirements(wifiOnly)
                 }
-                if (wasWifiOnly && !wifiOnly) onWifiOnlyDisabled()
+                if (changed) onWifiOnlyChanged()
             }
         }
         scope.launch(Dispatchers.Main.immediate) {

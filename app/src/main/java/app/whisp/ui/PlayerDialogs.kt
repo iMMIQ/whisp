@@ -289,7 +289,10 @@ internal fun PlayerQueueSheet(
         }
         val canMove = onMoveIndex != null || onMoveTrack != null
         val canRemove = onRemoveIndex != null || onRemoveTrack != null
-        val showReorder = reorderMode && canMove && !shuffleEnabled
+        LaunchedEffect(queueTracks.size, shuffleEnabled) {
+            if (queueTracks.size <= 1 || shuffleEnabled) reorderMode = false
+        }
+        val showReorder = reorderMode && canMove && !shuffleEnabled && queueTracks.size > 1
         val rowHeightPx = with(LocalDensity.current) { 54.dp.toPx() }
         var draggingKey by remember { mutableStateOf<String?>(null) }
         var dragAccumulatedY by remember { mutableFloatStateOf(0f) }

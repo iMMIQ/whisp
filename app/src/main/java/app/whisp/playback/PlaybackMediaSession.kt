@@ -8,10 +8,13 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.session.*
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
@@ -93,11 +96,20 @@ internal fun PlaybackService.buildPlaybackMediaSession(
 
             override fun getState(): State {
                 val skip = currentSkipMs()
-                return super.getState()
-                    .buildUpon()
-                    .setSeekBackIncrementMs(skip)
-                    .setSeekForwardIncrementMs(skip)
-                    .build()
+                val base = super.getState()
+                val builder =
+                    base.buildUpon().setSeekBackIncrementMs(skip).setSeekForwardIncrementMs(skip)
+                if (graph.settings.settings.value.isPrivateExternalMetadata) {
+                    val privateMeta = privateSessionMetadata()
+                    val sanitizedTimeline =
+                        if (base.timeline.isEmpty) base.timeline
+                        else PrivateSessionTimeline(base.timeline)
+                    builder
+                        .setPlaylist(sanitizedTimeline, base.currentTracks, privateMeta)
+                        .setPlaylistMetadata(privateMeta)
+                        .setTimedMetadata(Metadata(C.TIME_UNSET))
+                }
+                return builder.build()
             }
 
             private var pendingPlayJob: Job? = null
@@ -515,13 +527,7 @@ internal suspend fun refreshSessionArtworkVisibility(
                 val metadata =
                     resolveUpdatedMetadata(current)
                         ?: if (hide) {
-                            MediaMetadata.Builder()
-                                .setTitle("正在收听")
-                                .setIsBrowsable(false)
-                                .setIsPlayable(true)
-                                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                                .setExtras(current.mediaMetadata.extras)
-                                .build()
+                            privateSessionMetadata(current.mediaMetadata.extras)
                         } else null
                 if (metadata != null) {
                     player.replaceMediaItem(
@@ -547,6 +553,33 @@ internal fun firstQueueWindowIndex(player: Player): Int {
     if (timeline.isEmpty) return 0
     val first = timeline.getFirstWindowIndex(player.shuffleModeEnabled)
     return if (first != C.INDEX_UNSET) first else 0
+}
+
+internal fun privateSessionMetadata(extras: Bundle? = null): MediaMetadata =
+    MediaMetadata.Builder()
+        .setTitle("正在收听")
+        .setDisplayTitle("正在收听")
+        .setIsBrowsable(false)
+        .setIsPlayable(true)
+        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+        .setExtras(extras)
+        .build()
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class PrivateSessionTimeline(timeline: Timeline) : ForwardingTimeline(timeline) {
+    override fun getWindow(
+        windowIndex: Int,
+        window: Window,
+        defaultPositionProjectionUs: Long,
+    ): Window {
+        super.getWindow(windowIndex, window, defaultPositionProjectionUs)
+        window.mediaItem =
+            window.mediaItem
+                .buildUpon()
+                .setMediaMetadata(privateSessionMetadata(window.mediaItem.mediaMetadata.extras))
+                .build()
+        return window
+    }
 }
 
 internal fun <T> CoroutineScope.ioResult(block: suspend () -> T): ListenableFuture<T> {

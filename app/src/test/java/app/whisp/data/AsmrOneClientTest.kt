@@ -698,4 +698,34 @@ class AsmrOneClientTest {
             )
         }
     }
+
+    @Test
+    fun rejectsDotPathSegmentsAndIgnoresUpdatedAtOnlyReviewDto() = runBlocking {
+        withMockServer { server ->
+            server.enqueue(
+                response(
+                    """{"works":[{"id":9,"source_id":"RJ000009","title":"Demo","vas":[{"name":"VA"}],"updated_at":"2026-12-01"}],"pagination":{"totalCount":1}}""",
+                ),
+            )
+            val client = AsmrOneClient(okhttp3.OkHttpClient(), server.url("/"), "jwt-token")
+            try {
+                client.catalog(page = 1, query = "..")
+                fail("Expected IllegalArgumentException for '..' query")
+            } catch (_: IllegalArgumentException) {}
+            try {
+                client.catalog(page = 1, query = ".")
+                fail("Expected IllegalArgumentException for '.' query")
+            } catch (_: IllegalArgumentException) {}
+            try {
+                client.playlistWorks(playlistId = "..")
+                fail("Expected IllegalArgumentException for '..' playlistId")
+            } catch (_: IllegalArgumentException) {}
+
+            val page = client.catalog(page = 1)
+            assertNull(
+                "DTO with only updated_at must produce null review so AsmrReviewSheet hydrates from remote",
+                page.works.single().review,
+            )
+        }
+    }
 }

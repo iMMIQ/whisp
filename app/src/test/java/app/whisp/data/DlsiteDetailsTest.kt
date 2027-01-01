@@ -159,4 +159,21 @@ class DlsiteDetailsTest {
         assertEquals(1, blocks.size)
         assertEquals("https://img.dlsite.jp/valid.jpg", blocks.single().url)
     }
+
+    @Test
+    fun parseProductPreservesEscapedAngleBracketsInIntroAndNullsBlankHtmlSummary() {
+        val withEscaped =
+            """[{"workno":"RJ00000001","work_name":"示例","maker_name":"社团","image_main":{"url":"//img.dlsite.jp/c.jpg"},"intro_s":"&lt;WAV&gt; 収録 &lt;CV:示例&gt; <b>説明</b>"}]"""
+        val parsed = client.parseProduct("RJ00000001", withEscaped).details
+        assertEquals("<WAV> 収録 <CV:示例> 説明", parsed.summary)
+
+        val withEmptyHtml =
+            """[{"workno":"RJ00000001","work_name":"示例","maker_name":"社团","image_main":{"url":"//img.dlsite.jp/c.jpg"},"intro_s":"<br>   <p></p>"}]"""
+        val emptySummary = client.parseProduct("RJ00000001", withEmptyHtml).details
+        assertNull(
+            "Tag-only intro_s must become null so previous summary is preserved",
+            emptySummary.summary,
+        )
+        assertEquals("<WAV> 収録 <CV:示例> 説明", emptySummary.preserving(parsed).summary)
+    }
 }

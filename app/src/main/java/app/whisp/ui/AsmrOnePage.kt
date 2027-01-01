@@ -606,7 +606,7 @@ internal fun AsmrOnePage(
             workId = targetWork.id,
             rjCode = targetWork.rj,
             workTitle = targetWork.title,
-            initialReview = targetWork.review,
+            initialReview = targetWork.review?.takeIf { it.hasAny },
             activePlaylistId = query.playlistId.takeIf { query.isPlaylist },
             activePlaylistName = query.playlistName.takeIf { query.isPlaylist },
             onUpdated = { updated ->

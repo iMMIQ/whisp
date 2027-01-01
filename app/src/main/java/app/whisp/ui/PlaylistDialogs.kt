@@ -28,13 +28,13 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.whisp.AppGraph
 import app.whisp.data.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal data class PlaylistAddRequest(
@@ -354,10 +354,10 @@ internal fun PlaylistDetailSheet(
             message = "删除歌单「${playlist.name}」？不会删除原作品与本地文件。",
             confirmLabel = "删除",
             onConfirm = {
-                confirmingDelete = false
-                scope.launch {
-                    graph.library.deletePlaylist(playlist.id)
-                    onDismiss()
+                val targetId = playlist.id
+                onDismiss()
+                graph.scope.launch {
+                    withContext(NonCancellable) { graph.library.deletePlaylist(targetId) }
                 }
             },
             onDismiss = { confirmingDelete = false },
@@ -373,7 +373,10 @@ internal fun PlaylistDetailSheet(
             confirmLabel = "保存",
             onConfirm = { next ->
                 renaming = false
-                scope.launch { graph.library.renamePlaylist(playlist.id, next) }
+                val targetId = playlist.id
+                graph.scope.launch {
+                    withContext(NonCancellable) { graph.library.renamePlaylist(targetId, next) }
+                }
             },
             onDismiss = { renaming = false },
         )
@@ -383,8 +386,33 @@ internal fun PlaylistDetailSheet(
     var draggingItemId by remember(playlist.id) { mutableStateOf<String?>(null) }
     var dragAccumulatedY by remember(playlist.id) { mutableFloatStateOf(0f) }
     var localOrder by remember(playlist.id) { mutableStateOf<List<ResolvedPlaylistItem>?>(null) }
-    val moveMutex = remember(playlist.id) { Mutex() }
     var inFlightMoves by remember(playlist.id) { mutableIntStateOf(0) }
+    val moveChannel = remember(playlist.id) { Channel<Pair<String, Int>>(Channel.UNLIMITED) }
+    DisposableEffect(playlist.id, moveChannel) {
+        val playlistId = playlist.id
+        graph.scope.launch {
+            for ((itemId, delta) in moveChannel) {
+                try {
+                    withContext(NonCancellable) {
+                        graph.library.movePlaylistItem(playlistId, itemId, delta)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {} finally {
+                    withContext(Dispatchers.Main.immediate + NonCancellable) {
+                        inFlightMoves = (inFlightMoves - 1).coerceAtLeast(0)
+                    }
+                }
+            }
+        }
+        onDispose { moveChannel.close() }
+    }
+    fun enqueueMove(itemId: String, delta: Int) {
+        inFlightMoves++
+        if (moveChannel.trySend(itemId to delta).isFailure) {
+            inFlightMoves = (inFlightMoves - 1).coerceAtLeast(0)
+        }
+    }
     val displayItems = if (reorderMode) localOrder ?: resolved else resolved
     val latestDisplayItems by rememberUpdatedState(displayItems)
 
@@ -558,17 +586,7 @@ internal fun PlaylistDetailSheet(
                                             if (idx > 0) {
                                                 add(
                                                     CustomAccessibilityAction("上移") {
-                                                        graph.scope.launch {
-                                                            withContext(NonCancellable) {
-                                                                moveMutex.withLock {
-                                                                    graph.library.movePlaylistItem(
-                                                                        playlist.id,
-                                                                        entry.item.id,
-                                                                        -1,
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
+                                                        enqueueMove(entry.item.id, -1)
                                                         true
                                                     },
                                                 )
@@ -576,17 +594,7 @@ internal fun PlaylistDetailSheet(
                                             if (idx < displayItems.lastIndex) {
                                                 add(
                                                     CustomAccessibilityAction("下移") {
-                                                        graph.scope.launch {
-                                                            withContext(NonCancellable) {
-                                                                moveMutex.withLock {
-                                                                    graph.library.movePlaylistItem(
-                                                                        playlist.id,
-                                                                        entry.item.id,
-                                                                        1,
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
+                                                        enqueueMove(entry.item.id, 1)
                                                         true
                                                     },
                                                 )
@@ -723,30 +731,7 @@ internal fun PlaylistDetailSheet(
                                                                         nextMaxDown,
                                                                     )
                                                             haptics.tick()
-                                                            inFlightMoves++
-                                                            graph.scope.launch {
-                                                                try {
-                                                                    withContext(NonCancellable) {
-                                                                        moveMutex.withLock {
-                                                                            graph.library
-                                                                                .movePlaylistItem(
-                                                                                    playlist.id,
-                                                                                    entry.item.id,
-                                                                                    delta,
-                                                                                )
-                                                                        }
-                                                                    }
-                                                                } finally {
-                                                                    withContext(
-                                                                        Dispatchers.Main.immediate +
-                                                                            NonCancellable,
-                                                                    ) {
-                                                                        inFlightMoves =
-                                                                            (inFlightMoves - 1)
-                                                                                .coerceAtLeast(0)
-                                                                    }
-                                                                }
-                                                            }
+                                                            enqueueMove(entry.item.id, delta)
                                                         }
                                                     }
                                                 },

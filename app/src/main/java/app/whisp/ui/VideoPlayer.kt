@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.provider.Settings
 import android.view.Window
 import android.view.accessibility.AccessibilityManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -246,6 +247,10 @@ internal fun FullScreenVideo(
     var locked by rememberSaveable(trackId) { mutableStateOf(false) }
     var fillScreen by rememberSaveable { mutableStateOf(false) }
     var showUnlockHint by remember { mutableStateOf(false) }
+    BackHandler(enabled = locked) {
+        showUnlockHint = true
+        controls = false
+    }
     var scrubbing by remember(trackId) { mutableStateOf(false) }
     // Keep high-frequency scrub/HUD state in unread State boxes so 60–120Hz drags only recompose
     // leaf caption/HUD composables instead of the entire FullScreenVideo tree.
@@ -448,8 +453,11 @@ internal fun FullScreenVideo(
                                         ?: break
                                 if (!change.pressed) {
                                     if (mode != FullscreenDragMode.None) {
+                                        val cancelled = change.isConsumed
                                         change.consume()
-                                        if (mode == FullscreenDragMode.Seek && active) {
+                                        if (
+                                            !cancelled && mode == FullscreenDragMode.Seek && active
+                                        ) {
                                             playback.seek(seekTarget)
                                         }
                                     }

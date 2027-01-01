@@ -451,6 +451,7 @@ internal class PlaybackQueueLauncher(
             val metadata =
                 MediaMetadata.Builder()
                     .setTitle(if (hide) "正在收听" else displayName)
+                    .setDisplayTitle(if (hide) "正在收听" else displayName)
                     .setIsBrowsable(false)
                     .setIsPlayable(true)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
@@ -546,7 +547,7 @@ internal class PlaybackQueueLauncher(
                 .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                 .setExtras(extras)
         if (hide) {
-            builder.setTitle("正在收听")
+            builder.setTitle("正在收听").setDisplayTitle("正在收听")
         } else {
             builder.setTitle(track.title)
             if (work.artist.isNotBlank()) builder.setArtist(work.artist)

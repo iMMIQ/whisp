@@ -274,7 +274,10 @@ class AsmrOneClient(
             .newBuilder()
             .addPathSegments(path)
             .apply {
-                if (segment != null) addPathSegment(segment)
+                if (segment != null) {
+                    require(segment != "." && segment != "..") { "请求参数无效" }
+                    addPathSegment(segment)
+                }
                 for ((k, v) in query) if (v != null) addQueryParameter(k, v)
             }
             .build()
@@ -556,12 +559,23 @@ class AsmrOneClient(
         pageSize: Int = 20,
     ): AsmrPage {
         requireAuth()
-        require(playlistId.isNotBlank() && page > 0 && pageSize in 1..50)
+        val cleanId = playlistId.trim()
+        require(
+            cleanId.isNotBlank() &&
+                cleanId != "." &&
+                cleanId != ".." &&
+                '/' !in cleanId &&
+                '\\' !in cleanId &&
+                page > 0 &&
+                pageSize in 1..50,
+        ) {
+            "歌单标识无效"
+        }
         val rpcUrl =
             apiUrl(
                 "api/playlist/get-playlist-works",
                 null,
-                "id" to playlistId,
+                "id" to cleanId,
                 "page" to page.toString(),
                 "pageSize" to pageSize.toString(),
             )
@@ -570,7 +584,7 @@ class AsmrOneClient(
         } catch (e: IOException) {
             if ((e.cause as? OnlineHttpException)?.code != 404) throw e
             if (page > 1) return AsmrPage(emptyList(), false, 0)
-            val full = decode<AsmrCatalogDto>(apiUrl("api/playlists", playlistId))
+            val full = decode<AsmrCatalogDto>(apiUrl("api/playlists", cleanId))
             val works =
                 full.works.orEmpty().map { toWork(it, strictCover = false) }.distinctBy { it.id }
             AsmrPage(works, hasMore = false, totalCount = works.size)
@@ -790,12 +804,7 @@ class AsmrOneClient(
         val cleanRating = (dto.userRating ?: dto.userRatingAlt)?.takeIf { it in 1..5 }
         val cleanText = dto.reviewText?.trim().orEmpty()
         val cleanUpdated = dto.updatedAt?.trim().orEmpty()
-        if (
-            cleanProgress == null &&
-                cleanRating == null &&
-                cleanText.isEmpty() &&
-                cleanUpdated.isEmpty()
-        ) {
+        if (cleanProgress == null && cleanRating == null && cleanText.isEmpty()) {
             return null
         }
         return AsmrReviewState(

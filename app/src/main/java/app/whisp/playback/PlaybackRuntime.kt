@@ -375,6 +375,9 @@ internal class PlaybackRuntime(
                 val info = PlaybackErrorFormatter.describe(error, scheme)
                 onPlaybackError(info)
                 onMessage(info.message)
+                if (player.playWhenReady) player.pause()
+                reconcileSessionPolicies()
+                reconcileIdleConnectionClose()
                 saveProgress()
             }
         }

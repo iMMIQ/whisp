@@ -132,13 +132,16 @@ internal class PlaybackLoopControls(
         } else if (anchor.workId.isNotBlank()) {
             scope.launch {
                 val detail = withContext(Dispatchers.IO) { library.workDetails(anchor.workId) }
+                if (detail == null) {
+                    coordinator.activeTimer?.clearStartAnchor()
+                    settings.saveSleepStartAnchor(null)
+                    messages.tryEmit("原作品已移除，无法回到定时起点")
+                    return@launch
+                }
+                if (coordinator.guardSpeakerPlayback { jumpToTimerStartAnchor() }) return@launch
                 coordinator.activeTimer?.clearStartAnchor()
                 settings.saveSleepStartAnchor(null)
-                if (detail != null) {
-                    coordinator.playWork(detail, anchor.trackId, startPosition = anchor.positionMs)
-                } else {
-                    messages.tryEmit("原作品已移除，无法回到定时起点")
-                }
+                coordinator.playWork(detail, anchor.trackId, startPosition = anchor.positionMs)
             }
         } else {
             coordinator.activeTimer?.clearStartAnchor()
@@ -317,6 +320,7 @@ internal class PlaybackLoopControls(
     fun markLoopStart() {
         val player = coordinator.activePlayer ?: return
         if (player.currentMediaItem == null) return
+        coordinator.activeLoop?.clear()
         coordinator.loopDraftStart.value = player.currentPosition.coerceAtLeast(0L)
     }
 

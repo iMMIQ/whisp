@@ -862,7 +862,7 @@ internal fun WhispTextField(
                 }
         }
         LaunchedEffect(value) {
-            val pendingIndex = pendingLocalValues.indexOf(value)
+            val pendingIndex = pendingLocalValues.lastIndexOf(value)
             if (pendingIndex >= 0) {
                 repeat(pendingIndex + 1) { pendingLocalValues.removeFirst() }
                 return@LaunchedEffect
@@ -873,6 +873,11 @@ internal fun WhispTextField(
                 if (state.text.toString() != value) {
                     state.setTextAndPlaceCursorAtEnd(value)
                 }
+            }
+        }
+        SideEffect {
+            if (value == lastSyncedValue && pendingLocalValues.isNotEmpty()) {
+                pendingLocalValues.clear()
             }
         }
         OutlinedSecureTextField(

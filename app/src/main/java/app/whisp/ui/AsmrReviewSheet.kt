@@ -49,7 +49,9 @@ internal fun AsmrReviewSheet(
     var rating by rememberSaveable(sourceId, workId) { mutableStateOf(initialReview?.rating) }
     var reviewText by
         rememberSaveable(sourceId, workId) { mutableStateOf(initialReview?.reviewText.orEmpty()) }
-    var userEdited by rememberSaveable(sourceId, workId) { mutableStateOf(false) }
+    var editedProgress by rememberSaveable(sourceId, workId) { mutableStateOf(false) }
+    var editedRating by rememberSaveable(sourceId, workId) { mutableStateOf(false) }
+    var editedText by rememberSaveable(sourceId, workId) { mutableStateOf(false) }
     var playlists by remember(sourceId) { mutableStateOf<List<AsmrPlaylist>>(emptyList()) }
     var saving by remember { mutableStateOf(false) }
     var authRequired by remember { mutableStateOf(false) }
@@ -86,10 +88,10 @@ internal fun AsmrReviewSheet(
             try {
                 val fetched = graph.sync.asmrWorkReviewState(sourceId, workId)
                 serverBaseline = fetched.takeIf { it.hasAny }
-                if (fetched.hasAny && !userEdited) {
-                    progress = fetched.progress ?: ""
-                    rating = fetched.rating
-                    reviewText = fetched.reviewText
+                if (fetched.hasAny) {
+                    if (!editedProgress) progress = fetched.progress ?: ""
+                    if (!editedRating) rating = fetched.rating
+                    if (!editedText) reviewText = fetched.reviewText
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -107,10 +109,9 @@ internal fun AsmrReviewSheet(
     }
 
     val hadExistingReview = serverBaseline?.hasAny == true
+    val inputsEnabled = !saving && !loadingRemote
     val canSubmit =
-        !saving &&
-            !loadingRemote &&
-            (progress.isNotBlank() || rating != null || reviewText.isNotBlank())
+        inputsEnabled && (progress.isNotBlank() || rating != null || reviewText.isNotBlank())
 
     val ext = whispColors
     WhispSheet(onDismissRequest = { if (!saving) onDismiss() }, dismissible = !saving) { close ->
@@ -162,10 +163,10 @@ internal fun AsmrReviewSheet(
                     val selected = progress == key
                     FilterChip(
                         selected = selected,
-                        enabled = !saving,
+                        enabled = inputsEnabled,
                         onClick = {
                             haptics.tick()
-                            userEdited = true
+                            editedProgress = true
                             progress = if (selected) "" else key
                         },
                         label = { Text(label) },
@@ -183,9 +184,9 @@ internal fun AsmrReviewSheet(
                 )
                 if (rating != null) {
                     TextButton(
-                        enabled = !saving,
+                        enabled = inputsEnabled,
                         onClick = {
-                            userEdited = true
+                            editedRating = true
                             rating = null
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -205,10 +206,10 @@ internal fun AsmrReviewSheet(
                             if (active) WhispIcons.Filled.Star else WhispIcons.Outlined.StarBorder,
                         label = "${star}星",
                         tint = if (active) ext.accent else ext.textSecondary,
-                        enabled = !saving,
+                        enabled = inputsEnabled,
                         haptic = HapticKind.Tick,
                     ) {
-                        userEdited = true
+                        editedRating = true
                         rating = if (rating == star) null else star
                     }
                 }
@@ -225,11 +226,11 @@ internal fun AsmrReviewSheet(
             WhispTextField(
                 value = reviewText,
                 onValueChange = {
-                    userEdited = true
+                    editedText = true
                     reviewText = it.take(500)
                 },
                 label = "评价备注（可选）",
-                enabled = !saving,
+                enabled = inputsEnabled,
                 singleLine = false,
                 minLines = 2,
                 maxLines = 4,

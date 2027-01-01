@@ -192,6 +192,7 @@ internal fun Artwork(
     scale: ContentScale = ContentScale.Crop,
     sharedKey: String? = null,
     decodeSizePx: Int? = null,
+    backgroundColor: Color = MaterialTheme.colorScheme.surface,
     onAmbientPalette: ((AmbientPalette) -> Unit)? = null,
     onAspectRatio: ((Float) -> Unit)? = null,
 ) {
@@ -264,12 +265,14 @@ internal fun Artwork(
                 )
             }
         } else Modifier
-    val surface = MaterialTheme.colorScheme.surface
+    val surface =
+        if (backgroundColor == Color.Transparent) Color.Transparent
+        else MaterialTheme.colorScheme.surface
     val raised = MaterialTheme.colorScheme.surfaceContainerHighest
     Box(
         modifier
             .then(sharedModifier)
-            .background(surface)
+            .background(backgroundColor)
             .then(
                 if (requestData != null)
                     Modifier.semantics {

@@ -283,9 +283,11 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                 if (loadTarget == view.url) view.reload()
                                                 else view.loadUrl(loadTarget)
                                             } else {
+                                                canGoBack = false
                                                 webViewKey++
                                             }
                                         } else if (browser == null) {
+                                            canGoBack = false
                                             webViewKey++
                                         } else {
                                             verify(true)
@@ -354,7 +356,10 @@ class DlsiteLoginActivity : ComponentActivity() {
                                                         detail:
                                                             android.webkit.RenderProcessGoneDetail,
                                                     ): Boolean {
-                                                        if (browser === view) browser = null
+                                                        if (browser === view) {
+                                                            browser = null
+                                                            canGoBack = false
+                                                        }
                                                         view.tag = "destroyed"
                                                         (view.parent as? ViewGroup)?.removeView(
                                                             view,
@@ -435,7 +440,10 @@ class DlsiteLoginActivity : ComponentActivity() {
                                         }
                                     },
                                     onRelease = { view ->
-                                        if (browser === view) browser = null
+                                        if (browser === view) {
+                                            browser = null
+                                            canGoBack = false
+                                        }
                                         if (view.tag != "destroyed") {
                                             view.tag = "destroyed"
                                             (view.parent as? ViewGroup)?.removeView(view)
@@ -457,7 +465,7 @@ class DlsiteLoginActivity : ComponentActivity() {
                             }
                     }
                 }
-                BackHandler(enabled = canGoBack) { browser?.goBack() }
+                BackHandler(enabled = canGoBack && browser != null) { browser?.goBack() }
                 if (socialLogin)
                     AlertDialog(
                         onDismissRequest = { socialLogin = false },

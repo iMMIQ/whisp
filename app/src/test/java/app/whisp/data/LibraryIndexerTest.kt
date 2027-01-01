@@ -305,4 +305,46 @@ class LibraryIndexerTest {
         assertEquals("script", script.kind)
         assertEquals(script.id, indexed.tracks.single().scriptId)
     }
+
+    @Test
+    fun pickAutoSubtitlesDeduplicatesAgainstActualPrimaryLanguageAndSupportsKorSuffix() {
+        val jaOnly =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("RJ00000030 Demo/01_scene.mp3", "content://1", false, 100),
+                    FileEntry("RJ00000030 Demo/01_scene.ja.vtt", "content://2", false, 50),
+                    FileEntry("RJ00000030 Demo/01_scene.ja.lrc", "content://3", false, 50),
+                ),
+                "local",
+            )
+        val trackJa = jaOnly.tracks.single()
+        val (p1, s1) =
+            LibraryIndexer.pickAutoSubtitles(
+                track = trackJa,
+                attachments = jaOnly.attachments,
+                primaryLang = SubtitleLang.ZH,
+                secondaryLang = SubtitleLang.JA,
+            )
+        assertNotNull(p1)
+        assertNull("Fallback JA primary must not stack a duplicate JA secondary", s1)
+
+        val korIndexed =
+            LibraryIndexer.index(
+                listOf(
+                    FileEntry("RJ00000031 Demo/prologue.mp3", "content://1", false, 100),
+                    FileEntry("RJ00000031 Demo/prologue.kor.vtt", "content://2", false, 50),
+                ),
+                "local",
+            )
+        val trackKor = korIndexed.tracks.single()
+        assertNotNull("Track must auto-bind .kor.vtt subtitle", trackKor.subtitleId)
+        val (p2, _) =
+            LibraryIndexer.pickAutoSubtitles(
+                track = trackKor,
+                attachments = korIndexed.attachments,
+                primaryLang = SubtitleLang.KO,
+                secondaryLang = SubtitleLang.NONE,
+            )
+        assertEquals(korIndexed.attachments.single().id, p2)
+    }
 }

@@ -80,7 +80,7 @@ object LibraryIndexer {
         Regex("\\.(${MediaFormats.subtitles.joinToString("|")})$", RegexOption.IGNORE_CASE)
     private val languageSuffix =
         Regex(
-            "[._-](?:zh(?:[-_](?:cn|tw|hk|hans|hant))?|chs|cht|cn|sc|tc|ja|jp|jpn|en|eng|ko|kr|bilingual|dual|sub|cc)$",
+            "[._-](?:zh(?:[-_](?:cn|tw|hk|hans|hant))?|chs|cht|cn|sc|tc|ja|jp|jpn|en|eng|ko|kr|kor|bilingual|dual|sub|cc)$",
             RegexOption.IGNORE_CASE,
         )
     private val resourceSuffix =
@@ -219,8 +219,13 @@ object LibraryIndexer {
                     subtitleLanguage(it.fileName, it.relativePath) == primaryLang
                 } ?: matching.firstOrNull { it.id == track.subtitleId } ?: matching.first()
             }
+        val actualPrimaryLang = subtitleLanguage(primary.fileName, primary.relativePath)
         val secondary =
-            if (secondaryLang == SubtitleLang.NONE || secondaryLang == primaryLang) {
+            if (
+                secondaryLang == SubtitleLang.NONE ||
+                    secondaryLang == primaryLang ||
+                    secondaryLang == actualPrimaryLang
+            ) {
                 null
             } else {
                 matching.firstOrNull { candidate ->

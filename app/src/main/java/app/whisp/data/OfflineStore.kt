@@ -68,9 +68,14 @@ class OfflineStore(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingRemovedDownloads = ConcurrentHashMap.newKeySet<String>()
+    private val pendingAddedDownloads = ConcurrentHashMap.newKeySet<String>()
 
     init {
-        media.addOnDownloadRemovedListener { id -> pendingRemovedDownloads.remove(id) }
+        media.addOnDownloadChangedListener { id -> pendingAddedDownloads.remove(id) }
+        media.addOnDownloadRemovedListener { id ->
+            pendingAddedDownloads.remove(id)
+            pendingRemovedDownloads.remove(id)
+        }
     }
 
     internal fun pendingRemovedSnapshot(): Set<String> = pendingRemovedDownloads.toSet()
@@ -91,25 +96,23 @@ class OfflineStore(
      * never fail with ForegroundServiceStartNotAllowedException on API 26–36.
      */
     fun removeTrackDownload(id: String) {
-        val known = id in media.downloads.value || id in media.completedDownloads.value
+        val wasPendingAdd = pendingAddedDownloads.remove(id)
+        val known =
+            wasPendingAdd || id in media.downloads.value || id in media.completedDownloads.value
         if (known) pendingRemovedDownloads.add(id)
         onMain {
-            val tracked =
-                known ||
-                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
+            if (wasPendingAdd) {
+                pendingRemovedDownloads.add(id)
+                media.downloadManager.removeDownload(id)
+                return@onMain
+            }
+            val stillInIndex =
+                media.downloadManager.currentDownloads.any { it.request.id == id } ||
                     runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
                         .getOrDefault(false)
-            if (tracked) {
-                val stillInIndex =
-                    media.downloadManager.currentDownloads.any { it.request.id == id } ||
-                        runCatching { media.downloadManager.downloadIndex.getDownload(id) != null }
-                            .getOrDefault(false)
-                if (stillInIndex) {
-                    pendingRemovedDownloads.add(id)
-                    media.downloadManager.removeDownload(id)
-                } else {
-                    pendingRemovedDownloads.remove(id)
-                }
+            if (stillInIndex) {
+                pendingRemovedDownloads.add(id)
+                media.downloadManager.removeDownload(id)
             } else {
                 pendingRemovedDownloads.remove(id)
             }
@@ -202,28 +205,37 @@ class OfflineStore(
                     detail.tracks.filter { it.id in wanted }
                 }
             require(targets.isNotEmpty()) { "作品没有可下载音轨" }
-            val resolvedUris = library.resolveTrackUris(targets, detail.work)
-            val requests = targets.map { track ->
-                val uri = resolvedUris[track.id] ?: library.resolveTrackUri(track, detail.work)
-                DownloadRequest.Builder(track.id, uri.toUri())
-                    .setMimeType(MediaFormats.videoMimeType(track.fileName))
-                    .setCustomCacheKey(track.id)
-                    .build()
+            val alreadyCompleted = media.snapshotCompletedDownloads() - pendingRemovedDownloads
+            val toDownload = targets.filterNot {
+                it.id in alreadyCompleted || library.offlineFile(it.id) != null
             }
-            for (request in requests) {
-                pendingRemovedDownloads.remove(request.id)
-            }
-            withContext(Dispatchers.Main.immediate) {
-                for (request in requests) {
-                    media.downloadManager.addDownload(request)
+            if (toDownload.isNotEmpty()) {
+                val resolvedUris = library.resolveTrackUris(toDownload, detail.work)
+                val requests = toDownload.map { track ->
+                    val uri = resolvedUris[track.id] ?: library.resolveTrackUri(track, detail.work)
+                    DownloadRequest.Builder(track.id, uri.toUri())
+                        .setMimeType(MediaFormats.videoMimeType(track.fileName))
+                        .setCustomCacheKey(track.id)
+                        .build()
                 }
+                for (request in requests) {
+                    pendingRemovedDownloads.remove(request.id)
+                    pendingAddedDownloads.add(request.id)
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    for (request in requests) {
+                        media.downloadManager.addDownload(request)
+                    }
+                }
+                resumeDownloads()
             }
-            resumeDownloads()
-            enqueueAttachmentsWork(
-                id = id,
-                isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
-                replace = true,
-            )
+            if (toDownload.isNotEmpty() || !detail.work.offlineAttachments) {
+                enqueueAttachmentsWork(
+                    id = id,
+                    isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,
+                    replace = true,
+                )
+            }
         }
 
     suspend fun removeTrackOffline(workId: String, trackId: String) =
@@ -231,11 +243,12 @@ class OfflineStore(
             withWork(workId) { detail ->
                 removeTrackDownload(trackId)
                 File(library.offlineDir, trackId).delete()
-                val activeOrCompletedIds = media.snapshotActiveOrCompletedDownloadIds()
+                val activeOrCompletedIds =
+                    (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedDownloads) -
+                        pendingRemovedDownloads
                 val remainingOffline =
                     detail.tracks.any {
                         it.id != trackId &&
-                            it.id !in pendingRemovedDownloads &&
                             (it.id in activeOrCompletedIds || library.offlineFile(it.id) != null)
                     }
                 if (detail.work.sourceId == null) {
@@ -288,7 +301,8 @@ class OfflineStore(
         withWork(id) { detail ->
             fun hasTrackedOffline(): Boolean {
                 val activeOrCompleted =
-                    media.snapshotActiveOrCompletedDownloadIds() - pendingRemovedDownloads
+                    (media.snapshotActiveOrCompletedDownloadIds() + pendingAddedDownloads) -
+                        pendingRemovedDownloads
                 return detail.tracks.any {
                     it.id in activeOrCompleted || library.offlineFile(it.id) != null
                 }
@@ -549,6 +563,9 @@ class OfflineStore(
                 WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
             } catch (_: IllegalStateException) {}
             withWork(id) { detail ->
+                try {
+                    WorkManager.getInstance(context).cancelUniqueWork("attachments-$id")
+                } catch (_: IllegalStateException) {}
                 detail.tracks.forEach {
                     removeTrackDownload(it.id)
                     File(library.offlineDir, it.id).delete()
