@@ -176,4 +176,46 @@ class DlsiteDetailsTest {
         )
         assertEquals("<WAV> 収録 <CV:示例> 説明", emptySummary.preserving(parsed).summary)
     }
+
+    @Test
+    fun completeProductPreservesCompletenessOverNewerIncompleteFallback() {
+        val complete =
+            DlsiteDetails(
+                rj = "RJ00000001",
+                circleId = "RG10001",
+                circle = "官方完整社团",
+                released = "2026-01-15",
+                series = "完整系列",
+                summary = "完整摘要",
+                credits = listOf(DlsiteCredit("voice_by", "声优甲")),
+                description = listOf(DlsiteBlock("text", "旧介绍")),
+                descriptionFetchedAt = 500L,
+                statistics = DlsiteStatistics(rating = 4.6, fetchedAt = 500L),
+                productFetchedAt = 1_000L,
+                completeProduct = true,
+                availableFields = setOf("creaters", "genres", "image_samples", "editions"),
+            )
+        val newerIncomplete =
+            DlsiteDetails(
+                rj = "RJ00000001",
+                circle = "回退残缺社团",
+                released = "2026-01-01",
+                summary = "残缺摘要",
+                description = listOf(DlsiteBlock("text", "新介绍")),
+                descriptionFetchedAt = 2_000L,
+                statistics = DlsiteStatistics(rating = 4.9, downloads = 1200, fetchedAt = 2_000L),
+                productFetchedAt = 2_000L,
+                completeProduct = false,
+            )
+        val merged = complete.preserving(newerIncomplete)
+        assertTrue("Complete product must never downgrade to incomplete", merged.completeProduct)
+        assertEquals(1_000L, merged.productFetchedAt)
+        assertEquals("官方完整社团", merged.circle)
+        assertEquals("完整系列", merged.series)
+        assertEquals("完整摘要", merged.summary)
+        assertEquals(listOf(DlsiteBlock("text", "新介绍")), merged.description)
+        assertEquals(2_000L, merged.descriptionFetchedAt)
+        assertEquals(4.9, merged.statistics!!.rating!!, 0.001)
+        assertEquals(1200L, merged.statistics!!.downloads)
+    }
 }

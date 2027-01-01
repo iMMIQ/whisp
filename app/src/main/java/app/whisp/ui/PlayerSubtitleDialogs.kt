@@ -96,6 +96,7 @@ internal fun LiveSubtitleTuneOverlay(
     onUpdateSettings: ((Settings) -> Settings) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    trackKey: Any? = Unit,
     hasCandidates: Boolean = false,
     canSearchSubtitles: Boolean = true,
     onOpenPicker: () -> Unit = {},
@@ -153,7 +154,9 @@ internal fun LiveSubtitleTuneOverlay(
             }
             TextButton(onClick = onClose) { Text("完成", fontWeight = FontWeight.SemiBold) }
         }
-        onTrackOffsetChange?.let { SubtitleOffsetStepper(trackOffsetMs, it, label = "本曲偏移") }
+        onTrackOffsetChange?.let {
+            SubtitleOffsetStepper(trackOffsetMs, it, label = "本曲偏移", trackKey = trackKey)
+        }
         var previewSubSize by
             remember(settings.subtitleSize) { mutableIntStateOf(settings.subtitleSize) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

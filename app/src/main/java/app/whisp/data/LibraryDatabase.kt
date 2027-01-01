@@ -563,7 +563,9 @@ interface LibraryDao {
     @Query("UPDATE works SET favorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: String, favorite: Boolean)
 
-    @Query("SELECT * FROM works WHERE offlineAttachments = 1 ORDER BY addedAt DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM works WHERE offlineAttachments = 1 OR (sourceId IS NULL AND EXISTS(SELECT 1 FROM tracks WHERE workId = works.id)) ORDER BY addedAt DESC LIMIT :limit",
+    )
     suspend fun offlineWorks(limit: Int): List<WorkEntity>
 
     @Query(

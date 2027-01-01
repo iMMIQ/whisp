@@ -665,4 +665,68 @@ class PlaybackRuntimeTest {
         assertNull(meta.artworkData)
         assertNull(meta.artworkUri)
     }
+
+    @Test
+    fun abLoopClearAndTrackTransitionResetLastClearedBySeekWhenInactive() =
+        runTest(StandardTestDispatcher()) {
+            val env = TestWhispEnv.create(backgroundScope)
+            try {
+                env.fakePlayer.setMediaItems(
+                    mutableListOf(
+                        MediaItem.Builder().setMediaId("t1").setUri("file:///tmp/t1.mp3").build(),
+                        MediaItem.Builder().setMediaId("t2").setUri("file:///tmp/t2.mp3").build(),
+                    ),
+                    0,
+                    15_000L,
+                )
+                env.fakePlayer.setTrackDuration("t1", 60_000L)
+                env.fakePlayer.setTrackDuration("t2", 60_000L)
+                env.fakePlayer.prepare()
+                runCurrent()
+
+                // 1. Seek outside active loop sets lastClearedLoop while loop becomes inactive.
+                env.playback.setLoop(10_000L, 20_000L)
+                assertTrue(env.runtime.loop.active)
+                env.fakePlayer.seekTo(0, 35_000L)
+                runCurrent()
+                assertFalse(env.runtime.loop.active)
+                assertEquals(LoopState(10_000L, 20_000L), env.playback.lastClearedLoop.value)
+
+                // 2. markLoopStart() while inactive must clear lastClearedLoop so inline bar won't
+                // pop up and clearLoop() won't resurrect the old banner.
+                env.playback.markLoopStart()
+                runCurrent()
+                assertNull(env.playback.lastClearedLoop.value)
+                assertEquals(35_000L, env.playback.loopDraftStart.value)
+
+                // 3. Explicit clearLoop() after a seek-clear must also clear lastClearedLoop.
+                env.playback.setLoop(5_000L, 12_000L)
+                env.fakePlayer.seekTo(0, 25_000L)
+                runCurrent()
+                assertEquals(LoopState(5_000L, 12_000L), env.playback.lastClearedLoop.value)
+                env.playback.clearLoop()
+                runCurrent()
+                assertNull(env.playback.lastClearedLoop.value)
+
+                // 4. setLoopDraftStart() after a seek-clear must also clear lastClearedLoop.
+                env.playback.setLoop(5_000L, 12_000L)
+                env.fakePlayer.seekTo(0, 25_000L)
+                runCurrent()
+                assertEquals(LoopState(5_000L, 12_000L), env.playback.lastClearedLoop.value)
+                env.playback.setLoopDraftStart(30_000L)
+                runCurrent()
+                assertNull(env.playback.lastClearedLoop.value)
+
+                // 5. Track transition while inactive with lastClearedLoop must also clear it.
+                env.playback.setLoop(5_000L, 12_000L)
+                env.fakePlayer.seekTo(0, 25_000L)
+                runCurrent()
+                assertEquals(LoopState(5_000L, 12_000L), env.playback.lastClearedLoop.value)
+                env.fakePlayer.seekTo(1, 0L)
+                runCurrent()
+                assertNull(env.playback.lastClearedLoop.value)
+            } finally {
+                env.close()
+            }
+        }
 }

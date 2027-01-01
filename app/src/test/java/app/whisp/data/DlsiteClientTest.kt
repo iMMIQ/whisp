@@ -144,4 +144,23 @@ class DlsiteClientTest {
             } catch (_: IOException) {}
         }
     }
+
+    @Test
+    fun withPreviousPreservesSeriesAndVoicesWhenInfoFallbackOmitsThem() {
+        val client = DlsiteClient(OkHttpClient())
+        val previous = client.parseProduct("RJ00000001", product).details
+        val infoWithoutSeries =
+            """{"RJ00000001":{"product_id":"RJ00000001","work_name":"官方示例 &amp; 标题","maker_name":"示例社团","work_image":"//img.dlsite.jp/example.jpg"}}"""
+        val fallback = client.parseInfo("RJ00000001", infoWithoutSeries)
+        assertNull(fallback.series)
+
+        val merged = fallback.withPrevious(previous)
+        assertEquals("示例系列", merged.series)
+        assertEquals("示例系列", merged.details.series)
+        assertEquals("示例甲 / 示例乙", merged.artist)
+
+        val applied = merged.applyTo(AsmrWork(1L, "目录标题", "RJ00000001", "目录声优", null))
+        assertEquals("示例系列", applied.series)
+        assertEquals("示例甲 / 示例乙", applied.artist)
+    }
 }

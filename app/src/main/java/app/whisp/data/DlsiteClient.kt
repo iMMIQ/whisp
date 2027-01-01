@@ -45,7 +45,11 @@ data class DlsiteMetadata(
     fun withPrevious(previous: DlsiteDetails?): DlsiteMetadata {
         val merged = details.preserving(previous)
         val voices = merged.credits.filter { it.role == "voice_by" }.joinToString(" / ") { it.name }
-        return copy(details = merged, artist = voices.ifBlank { artist })
+        return copy(
+            details = merged,
+            artist = voices.ifBlank { artist },
+            series = merged.series ?: series,
+        )
     }
 
     fun applyTo(work: AsmrWork) =

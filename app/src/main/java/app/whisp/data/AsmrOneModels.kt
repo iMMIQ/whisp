@@ -252,6 +252,7 @@ data class AsmrPreview(
     val work: AsmrWork,
     val indexed: IndexedLibrary,
     val metadata: DlsiteDetails? = null,
+    val officialFetched: Boolean = false,
 ) {
     val details
         get() = WorkDetails(indexed.works.single(), indexed.tracks, indexed.attachments)

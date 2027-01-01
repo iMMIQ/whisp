@@ -219,7 +219,14 @@ internal class DlsiteLibrarySync(
                         existingWork.coverId?.let {
                             File(library.customArtworkDir, it).isFile
                         } == true
-                    if (!hasCustomCover && coverId != null && coverUrl != null) {
+                    val keepPreviousCover =
+                        metadata == null &&
+                            existingWork.coverId != null &&
+                            (existingWork.coverUrl != null ||
+                                File(library.offlineDir, existingWork.coverId).isFile)
+                    if (
+                        !hasCustomCover && !keepPreviousCover && coverId != null && coverUrl != null
+                    ) {
                         val target = File(library.offlineDir, coverId)
                         if (!target.isFile) {
                             try {
@@ -241,8 +248,10 @@ internal class DlsiteLibrarySync(
                             freshWork = fresh,
                             tracks = indexed.tracks,
                             attachments = indexed.attachments,
+                            preserveOfficialMetadata = metadata == null,
                             metadata = metadata?.details,
                         )
+                    val mergedWork = library.dao.work(workId) ?: fresh
                     library.dao.putDlsitePurchases(
                         listOf(
                             DlsitePurchaseEntity(
@@ -251,9 +260,9 @@ internal class DlsiteLibrarySync(
                                 work.purchasedAt,
                                 work
                                     .copy(
-                                        title = fresh.originalTitle,
-                                        artist = fresh.originalArtist,
-                                        coverUrl = fresh.coverUrl,
+                                        title = mergedWork.originalTitle,
+                                        artist = mergedWork.originalArtist,
+                                        coverUrl = mergedWork.coverUrl,
                                         metadataReady =
                                             metadata?.details?.completeProduct == true ||
                                                 work.metadataReady,
@@ -316,16 +325,17 @@ internal class DlsiteLibrarySync(
                             supersededOfflineCover = latest.coverId
                         }
                         val previous = decodeDlsiteDetails(library.dao.dlsiteMetadata(id)?.snapshot)
-                        val mergedDetails = metadata.details.preserving(previous)
+                        val mergedMetadata = metadata.withPrevious(previous)
+                        val mergedDetails = mergedMetadata.details
                         library.dao.putWorks(
                             listOf(
                                 latest.copy(
-                                    title = metadata.title,
-                                    originalTitle = metadata.title,
-                                    artist = metadata.artist,
-                                    originalArtist = metadata.artist,
-                                    series = metadata.series,
-                                    coverUrl = metadata.coverUrl,
+                                    title = mergedMetadata.title,
+                                    originalTitle = mergedMetadata.title,
+                                    artist = mergedMetadata.artist,
+                                    originalArtist = mergedMetadata.artist,
+                                    series = mergedMetadata.series,
+                                    coverUrl = mergedMetadata.coverUrl,
                                     coverId = if (keepCustom) latest.coverId else coverId,
                                     searchMetadata = buildSearchMetadata(mergedDetails),
                                 ),

@@ -897,6 +897,7 @@ internal fun PlayerPage(
                         detail.attachments.any { it.kind == "subtitle" }
                 LiveSubtitleTuneOverlay(
                     settings = settings,
+                    trackKey = track.id,
                     trackOffsetMs = trackOffsetMs,
                     onTrackOffsetChange =
                         if (isExternalWork) null

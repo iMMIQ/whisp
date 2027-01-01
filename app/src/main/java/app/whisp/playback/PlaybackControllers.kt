@@ -799,7 +799,14 @@ internal class AbLoopController(
     }
 
     fun clear(recordAsSeekClear: Boolean = false) {
-        if (!active && cancelEndMessage == null) return
+        val hadCleared = lastClearedBySeek != null
+        if (!active && cancelEndMessage == null) {
+            if (!recordAsSeekClear && hadCleared) {
+                lastClearedBySeek = null
+                onChanged()
+            }
+            return
+        }
         val previous = if (recordAsSeekClear && active) LoopState(startMs, endMs) else null
         resetTracking()
         startMs = -1L
@@ -816,13 +823,12 @@ internal class AbLoopController(
     }
 
     fun onTrackTransition() {
+        val hadState = active || lastClearedBySeek != null
         resetTracking()
         lastClearedBySeek = null
-        if (active) {
-            startMs = -1L
-            endMs = -1L
-            onChanged()
-        }
+        startMs = -1L
+        endMs = -1L
+        if (hadState) onChanged()
     }
 
     fun onTimelineChanged(reason: Int = Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {

@@ -514,8 +514,10 @@ internal fun LandscapeCoverPane(
         ) {
             val maxCoverHeight = (maxHeight - 84.dp).coerceAtLeast(110.dp)
             val coverWidth = minOf(maxWidth, maxCoverHeight * 1.25f)
+            val scrollState = rememberScrollState()
+            val canScroll by remember(scrollState) { derivedStateOf { scrollState.maxValue > 0 } }
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().verticalScroll(scrollState, enabled = canScroll),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -757,8 +759,10 @@ internal fun CoverFocusPane(
         val reservedHeight = if (onOpenSubtitles != null) 186.dp else 136.dp
         val maxCoverHeight = (maxHeight - reservedHeight).coerceAtLeast(124.dp)
         val coverWidth = minOf(maxWidth, 348.dp, maxCoverHeight * 1.25f)
+        val scrollState = rememberScrollState()
+        val canScroll by remember(scrollState) { derivedStateOf { scrollState.maxValue > 0 } }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().verticalScroll(scrollState, enabled = canScroll),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {

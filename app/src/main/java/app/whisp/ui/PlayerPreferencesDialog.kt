@@ -276,22 +276,24 @@ internal fun SubtitleOffsetStepper(
     offsetMs: Long,
     onChange: (Long) -> Unit,
     label: String = "本曲字幕偏移",
+    trackKey: Any? = Unit,
 ) {
     val ext = whispColors
     val haptics = rememberWhispHaptics()
-    var localOffsetMs by remember { mutableLongStateOf(offsetMs) }
-    var pendingTargetMs by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(offsetMs) {
+    val latestOffsetMs by rememberUpdatedState(offsetMs)
+    var localOffsetMs by remember(trackKey) { mutableLongStateOf(offsetMs) }
+    var pendingTargetMs by remember(trackKey) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(trackKey, offsetMs) {
         val pending = pendingTargetMs
         if (pending == null || offsetMs == pending) {
             localOffsetMs = offsetMs
             pendingTargetMs = null
         }
     }
-    LaunchedEffect(pendingTargetMs) {
+    LaunchedEffect(trackKey, pendingTargetMs) {
         if (pendingTargetMs != null) {
             kotlinx.coroutines.delay(1_500L)
-            localOffsetMs = offsetMs
+            localOffsetMs = latestOffsetMs
             pendingTargetMs = null
         }
     }
@@ -313,7 +315,8 @@ internal fun SubtitleOffsetStepper(
                         onClick = {
                             haptics.tick()
                             localOffsetMs = 0L
-                            pendingTargetMs = 0L
+                            pendingTargetMs =
+                                if (pendingTargetMs == null && latestOffsetMs == 0L) null else 0L
                             onChange(0L)
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -335,7 +338,8 @@ internal fun SubtitleOffsetStepper(
                         haptics.tick()
                         val next = (localOffsetMs + delta).coerceIn(-10_000L, 10_000L)
                         localOffsetMs = next
-                        pendingTargetMs = next
+                        pendingTargetMs =
+                            if (pendingTargetMs == null && next == latestOffsetMs) null else next
                         onChange(next)
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -523,6 +527,7 @@ internal fun AudioComfortControls(
 internal fun PlaybackPreferencesDialog(
     settings: Settings,
     currentSpeed: Float,
+    trackKey: Any? = Unit,
     trackOffsetMs: Long = 0L,
     workVolumeDb: Float = 0f,
     onWorkVolumeDbChange: ((Float) -> Unit)? = null,
@@ -652,7 +657,9 @@ internal fun PlaybackPreferencesDialog(
                     checked = settings.subtitleAlignLeft,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(subtitleAlignLeft = v) } },
                 )
-                onTrackOffsetChange?.let { SubtitleOffsetStepper(trackOffsetMs, it) }
+                onTrackOffsetChange?.let {
+                    SubtitleOffsetStepper(trackOffsetMs, it, trackKey = trackKey)
+                }
                 Text(
                     stringResource(R.string.label_text_encoding),
                     style = MaterialTheme.typography.labelLarge,

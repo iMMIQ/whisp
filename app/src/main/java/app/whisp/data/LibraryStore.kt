@@ -861,6 +861,12 @@ class LibraryStore(
     suspend fun switchAsmrMirror(sourceId: String, newRoot: String): Boolean =
         sourceMutations.switchAsmrMirror(sourceId, newRoot)
 
+    suspend fun switchAsmrMirrorIfUnchanged(
+        sourceId: String,
+        expectedRoot: String,
+        newRoot: String,
+    ): Boolean = sourceMutations.switchAsmrMirrorIfUnchanged(sourceId, expectedRoot, newRoot)
+
     suspend fun loginAsmrOne(
         sourceId: String,
         username: String,

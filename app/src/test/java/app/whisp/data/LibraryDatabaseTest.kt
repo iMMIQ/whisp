@@ -665,4 +665,82 @@ class LibraryDatabaseTest {
             db.close()
         }
     }
+
+    @Test
+    fun offlineWorksIncludesOrphanWorksWithTracksEvenWhenOfflineAttachmentsFalse() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val dao = db.library()
+            dao.putSource(SourceEntity("src1", "Local", "local", "content://root"))
+            dao.putWorks(
+                listOf(
+                    WorkEntity(
+                        id = "w-full",
+                        rj = "RJ000001",
+                        title = "Full Offline",
+                        originalTitle = "Full Offline",
+                        artist = "VA",
+                        originalArtist = "VA",
+                        sourceId = "src1",
+                        offlineAttachments = true,
+                        addedAt = 100L,
+                    ),
+                    WorkEntity(
+                        id = "w-orphan-partial",
+                        rj = "RJ000002",
+                        title = "Orphan Partial Offline",
+                        originalTitle = "Orphan Partial Offline",
+                        artist = "VA",
+                        originalArtist = "VA",
+                        sourceId = null,
+                        offlineAttachments = false,
+                        addedAt = 200L,
+                    ),
+                    WorkEntity(
+                        id = "w-orphan-empty",
+                        rj = "RJ000003",
+                        title = "Orphan No Tracks",
+                        originalTitle = "Orphan No Tracks",
+                        artist = "VA",
+                        originalArtist = "VA",
+                        sourceId = null,
+                        offlineAttachments = false,
+                        addedAt = 300L,
+                    ),
+                    WorkEntity(
+                        id = "w-online",
+                        rj = "RJ000004",
+                        title = "Online Only",
+                        originalTitle = "Online Only",
+                        artist = "VA",
+                        originalArtist = "VA",
+                        sourceId = "src1",
+                        offlineAttachments = false,
+                        addedAt = 400L,
+                    ),
+                ),
+            )
+            dao.putTracks(
+                listOf(
+                    TrackEntity("t-full", "w-full", "01", "01.mp3", "01.mp3", 1, 60_000L),
+                    TrackEntity(
+                        "t-orphan",
+                        "w-orphan-partial",
+                        "01",
+                        "01.mp3",
+                        "01.mp3",
+                        1,
+                        60_000L,
+                    ),
+                    TrackEntity("t-online", "w-online", "01", "01.mp3", "01.mp3", 1, 60_000L),
+                ),
+            )
+
+            val offline = dao.offlineWorks(10).map { it.id }
+            assertEquals(listOf("w-orphan-partial", "w-full"), offline)
+        } finally {
+            db.close()
+        }
+    }
 }

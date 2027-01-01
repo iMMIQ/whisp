@@ -185,6 +185,39 @@ internal class LibrarySourceMutations(
         return updateAsmrOneConfig(sourceId, existing.name, newRoot, token = null)
     }
 
+    suspend fun switchAsmrMirrorIfUnchanged(
+        sourceId: String,
+        expectedRoot: String,
+        newRoot: String,
+    ): Boolean {
+        val url = AsmrOneClient.normalizeRootUrl(newRoot)
+        val normalized = url.toString()
+        val expectedNormalized = expectedRoot.trim().trimEnd('/')
+        val switched = database.withTransaction {
+            val existing = dao.source(sourceId) ?: return@withTransaction false
+            if (existing.kindType != SourceKind.ASMRONE) return@withTransaction false
+            if (existing.root.trim().trimEnd('/') != expectedNormalized) {
+                return@withTransaction false
+            }
+            val oldHost = existing.root.toHttpUrlOrNull()?.host.orEmpty()
+            val sameCluster =
+                oldHost.isNotEmpty() && AsmrOneClient.sameTrustCluster(oldHost, url.host)
+            if (!sameCluster) return@withTransaction false
+            dao.putSource(
+                existing.copy(
+                    root = normalized,
+                    error = null,
+                ),
+            )
+            true
+        }
+        if (switched) {
+            sources.secrets.evict(sourceId)
+            sources.evictAsmrClient(sourceId)
+        }
+        return switched
+    }
+
     suspend fun loginAsmrOne(
         sourceId: String,
         username: String,

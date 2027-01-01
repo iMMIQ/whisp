@@ -430,6 +430,7 @@ internal fun PlayerSheetsHost(
         PlaybackPreferencesDialog(
             settings = settings,
             currentSpeed = effectiveSpeed,
+            trackKey = track.id,
             trackOffsetMs = trackOffsetMs,
             workVolumeDb = detail.work.volumeOffsetDb,
             onWorkVolumeDbChange =

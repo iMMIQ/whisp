@@ -101,14 +101,42 @@ internal class AsmrLibrarySync(
                                     timeoutMs = 4_000L,
                                 )
                                 .firstOrNull { it.reachable } ?: throw e
-                        if (customTestPool) {
-                            library.dao.putSource(
-                                latest.copy(root = fastest.root, error = null),
-                            )
-                        } else {
-                            library.switchAsmrMirror(sourceId, fastest.root)
+                        val switched =
+                            if (customTestPool) {
+                                val expectedNormalized = latest.root.trim().trimEnd('/')
+                                library.database
+                                    .withTransaction {
+                                        val current = library.dao.source(sourceId)
+                                        if (
+                                            current != null &&
+                                                current.kindType == SourceKind.ASMRONE &&
+                                                current.root.trim().trimEnd('/') ==
+                                                    expectedNormalized
+                                        ) {
+                                            library.dao.putSource(
+                                                current.copy(root = fastest.root, error = null),
+                                            )
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .also { didSwitch ->
+                                        if (didSwitch) {
+                                            sources.secrets.evict(sourceId)
+                                            sources.evictAsmrClient(sourceId)
+                                        }
+                                    }
+                            } else {
+                                library.switchAsmrMirrorIfUnchanged(
+                                    sourceId,
+                                    latest.root,
+                                    fastest.root,
+                                )
+                            }
+                        if (switched) {
+                            messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
                         }
-                        messages.tryEmit("当前节点不可达，已切换至 ${fastest.host}")
                         library.dao.source(sourceId) ?: error("来源已移除")
                     }
                 }
@@ -220,6 +248,7 @@ internal class AsmrLibrarySync(
                 work = work,
                 indexed = indexed,
                 metadata = official?.details ?: previousDetails,
+                officialFetched = official != null,
             )
         }
 
@@ -257,9 +286,13 @@ internal class AsmrLibrarySync(
         if (previous?.offlineAttachments == true) {
             val hasCustomCover =
                 previous.coverId?.let { File(library.customArtworkDir, it).isFile } == true
+            val keepPreviousCover =
+                !preview.officialFetched &&
+                    previous.coverId != null &&
+                    (previous.coverUrl != null || File(library.offlineDir, previous.coverId).isFile)
             val coverId = work.coverIdFor(sourceId)
             val coverUrl = work.coverUrl
-            if (!hasCustomCover && coverId != null && coverUrl != null) {
+            if (!hasCustomCover && !keepPreviousCover && coverId != null && coverUrl != null) {
                 val target = File(library.offlineDir, coverId)
                 if (!target.isFile) {
                     try {
@@ -282,6 +315,7 @@ internal class AsmrLibrarySync(
                     freshWork = indexed.works.single(),
                     tracks = indexed.tracks,
                     attachments = indexed.attachments,
+                    preserveOfficialMetadata = !preview.officialFetched,
                     catalogArtistFallback = preview.catalogArtist,
                     metadata = preview.metadata,
                 )

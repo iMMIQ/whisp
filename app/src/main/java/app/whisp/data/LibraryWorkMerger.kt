@@ -24,6 +24,7 @@ internal class LibraryWorkMerger(
         tracks: List<TrackEntity>,
         attachments: List<AttachmentEntity>,
         preserveAnyLocalTitle: Boolean = false,
+        preserveOfficialMetadata: Boolean = false,
         catalogArtistFallback: String = "",
         completedDownloads: Set<String>,
         offlineFiles: Set<String>,
@@ -33,38 +34,49 @@ internal class LibraryWorkMerger(
         val mergedWork =
             old?.work?.let { prev ->
                 val hasCustomCover = prev.coverId != null && prev.coverId in customArtworkFiles
+                val keepOfficial = preserveOfficialMetadata && prev.coverUrl != null
+                val preserveMetadata = preserveAnyLocalTitle || keepOfficial
                 val keptCover =
                     prev.coverId?.takeIf { cover ->
                         hasCustomCover ||
-                            (preserveAnyLocalTitle &&
+                            (preserveMetadata &&
                                 (prev.coverUrl != null ||
                                     cover in attachmentIds ||
-                                    cover in offlineFiles))
+                                    cover in offlineFiles)) ||
+                            (preserveOfficialMetadata && cover in offlineFiles)
                     } ?: freshWork.coverId
                 freshWork.copy(
                     title =
-                        if (preserveAnyLocalTitle || prev.title != prev.originalTitle) prev.title
+                        if (preserveMetadata || prev.title != prev.originalTitle) prev.title
                         else freshWork.title,
                     originalTitle =
-                        if (preserveAnyLocalTitle && prev.coverUrl != null) prev.originalTitle
+                        if (
+                            (preserveAnyLocalTitle || preserveOfficialMetadata) &&
+                                prev.coverUrl != null
+                        )
+                            prev.originalTitle
                         else freshWork.originalTitle,
                     artist =
                         if (
-                            preserveAnyLocalTitle ||
+                            preserveMetadata ||
                                 prev.artist != prev.originalArtist.ifBlank { catalogArtistFallback }
                         )
                             prev.artist
                         else freshWork.artist,
                     originalArtist =
-                        if (preserveAnyLocalTitle) prev.originalArtist
-                        else freshWork.originalArtist,
+                        if (preserveMetadata) prev.originalArtist else freshWork.originalArtist,
                     series =
-                        if (preserveAnyLocalTitle && prev.coverUrl != null) prev.series
+                        if (
+                            (preserveAnyLocalTitle || preserveOfficialMetadata) &&
+                                prev.coverUrl != null
+                        )
+                            prev.series
+                        else if (preserveOfficialMetadata) prev.series ?: freshWork.series
                         else freshWork.series,
                     favorite = prev.favorite,
                     coverId = keptCover,
                     coverUrl =
-                        if (preserveAnyLocalTitle) prev.coverUrl ?: freshWork.coverUrl
+                        if (preserveMetadata) prev.coverUrl ?: freshWork.coverUrl
                         else freshWork.coverUrl,
                     addedAt = prev.addedAt,
                     offlineAttachments = prev.offlineAttachments,
@@ -73,8 +85,33 @@ internal class LibraryWorkMerger(
                     volumeOffsetDb = prev.volumeOffsetDb,
                 )
             } ?: freshWork
+        val replacedFallbackCover =
+            old != null &&
+                mergedWork.coverId != freshWork.coverId &&
+                (preserveAnyLocalTitle || preserveOfficialMetadata)
+        val prevCoverAttachment =
+            if (replacedFallbackCover && mergedWork.coverId != null) {
+                old.attachments.firstOrNull { it.id == mergedWork.coverId && it.kind == "cover" }
+            } else null
+        val effectiveAttachments =
+            if (replacedFallbackCover) {
+                val withoutFallbackCover = attachments.filterNot {
+                    it.id == freshWork.coverId && it.kind == "cover"
+                }
+                if (
+                    prevCoverAttachment != null &&
+                        withoutFallbackCover.none { it.id == prevCoverAttachment.id }
+                ) {
+                    withoutFallbackCover + prevCoverAttachment
+                } else {
+                    withoutFallbackCover
+                }
+            } else {
+                attachments
+            }
+        val effectiveAttachmentIds = effectiveAttachments.mapTo(HashSet()) { it.id }
         val offlinePresent =
-            attachments.all { it.id in offlineFiles } &&
+            effectiveAttachments.all { it.id in offlineFiles } &&
                 (mergedWork.coverId == null ||
                     mergedWork.coverId in offlineFiles ||
                     mergedWork.coverId in customArtworkFiles)
@@ -95,7 +132,7 @@ internal class LibraryWorkMerger(
         }
         val pinnedAttachments =
             (oldAttachments.filter { it.id in offlineFiles } + customAttachments).map { it.id }
-        val keepAttachments = (attachments.map { it.id } + pinnedAttachments).toSet()
+        val keepAttachments = (effectiveAttachments.map { it.id } + pinnedAttachments).toSet()
         val mergedTracks = tracks.map { track ->
             val keptOldSub = oldTracks[track.id]?.subtitleId?.takeIf { it in keepAttachments }
             val keptOldScript = oldTracks[track.id]?.scriptId?.takeIf { it in keepAttachments }
@@ -108,9 +145,8 @@ internal class LibraryWorkMerger(
         }
         val staleAttachments = oldAttachments.map { it.id }.filter { it !in keepAttachments }
         val mergedAttachments =
-            (attachments + customAttachments.filter { it.id !in attachmentIds }).distinctBy {
-                it.id
-            }
+            (effectiveAttachments + customAttachments.filter { it.id !in effectiveAttachmentIds })
+                .distinctBy { it.id }
         return WorkMergePlan(
             work = retainedWork,
             tracks = mergedTracks,
@@ -126,6 +162,7 @@ internal class LibraryWorkMerger(
         tracks: List<TrackEntity>,
         attachments: List<AttachmentEntity>,
         preserveAnyLocalTitle: Boolean = false,
+        preserveOfficialMetadata: Boolean = false,
         catalogArtistFallback: String = "",
         metadata: DlsiteDetails? = null,
     ): List<String> {
@@ -141,6 +178,7 @@ internal class LibraryWorkMerger(
                 tracks = tracks,
                 attachments = attachments,
                 preserveAnyLocalTitle = preserveAnyLocalTitle,
+                preserveOfficialMetadata = preserveOfficialMetadata,
                 catalogArtistFallback = catalogArtistFallback,
                 completedDownloads = completedDownloads,
                 offlineFiles = offlineFiles,

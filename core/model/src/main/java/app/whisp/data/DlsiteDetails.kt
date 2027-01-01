@@ -76,7 +76,10 @@ data class DlsiteDetails(
     fun preserving(previous: DlsiteDetails?): DlsiteDetails {
         if (previous == null || previous.rj != rj) return this
         val base =
-            if (completeProduct && productFetchedAt >= previous.productFetchedAt) {
+            if (
+                completeProduct &&
+                    (!previous.completeProduct || productFetchedAt >= previous.productFetchedAt)
+            ) {
                 val hasTranslation = "translation_info" in availableFields
                 val mergedOriginal =
                     if (hasTranslation) originalRj else originalRj ?: previous.originalRj
