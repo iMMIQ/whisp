@@ -518,9 +518,16 @@ private fun OfflineWorkRow(
 ) {
     val ext = whispColors
     val uiState by
-        remember(work.id, work.offlineAttachments, trackedTrackIds, totalTrackCount) {
+        remember(
+                work.id,
+                work.sourceId,
+                work.offlineAttachments,
+                trackedTrackIds,
+                totalTrackCount,
+            ) {
+                val attachmentsReady = work.offlineAttachments || work.sourceId == null
                 val attachmentInfosFlow =
-                    if (work.offlineAttachments) {
+                    if (attachmentsReady) {
                         flowOf<List<WorkInfo>?>(emptyList())
                     } else {
                         runCatching {
@@ -546,9 +553,9 @@ private fun OfflineWorkRow(
                             trackedTrackIds.isNotEmpty() &&
                                 states.size == trackedTrackIds.size &&
                                 completedCount == trackedTrackIds.size
-                        val complete = work.offlineAttachments && allTrackedDone
+                        val complete = attachmentsReady && allTrackedDone
                         val partial = complete && completedCount < totalTrackCount
-                        val attachmentsPending = allTrackedDone && !work.offlineAttachments
+                        val attachmentsPending = allTrackedDone && !attachmentsReady
                         val attachmentWorkActive =
                             attachmentInfos == null ||
                                 attachmentInfos.any {

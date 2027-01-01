@@ -16,7 +16,11 @@ class ManageSpaceActivity : Activity() {
         startActivity(
             Intent(this, MainActivity::class.java)
                 .setAction(ExternalIntentParser.ACTION_OPEN_STORAGE)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
         )
         finish()
     }

@@ -175,13 +175,16 @@ internal fun LibraryPage(
         query = ""
     }
 
-    LaunchedEffect(series) {
+    LaunchedEffect(series, settings.libraryLayout) {
         if (series != lastSeries) {
-            lastSeries = series
             if (series != null) {
-                seriesWorksGridState.scrollToItem(0)
-                seriesWorksListState.scrollToItem(0)
+                if (settings.libraryLayout == LibraryLayout.LIST) {
+                    seriesWorksListState.scrollToItem(0)
+                } else {
+                    seriesWorksGridState.scrollToItem(0)
+                }
             }
+            lastSeries = series
         }
     }
 

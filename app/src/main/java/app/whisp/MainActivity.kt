@@ -137,7 +137,6 @@ class MainActivity : ComponentActivity() {
             graph.appBackgroundedAtElapsedMs.takeIf { it > 0L } ?: backgroundedAtElapsedMs
         val deviceSecure = AppLockAuthenticator.isDeviceSecure(this)
         val forcedRelock = graph.pendingAppRelock && appLockEnabled && deviceSecure
-        if (graph.pendingAppRelock) graph.pendingAppRelock = false
         if (
             forcedRelock ||
                 WindowExperiencePolicy.shouldRelockOnResume(
@@ -151,9 +150,12 @@ class MainActivity : ComponentActivity() {
         ) {
             engageAppLock(graph, dismissPip = true)
         }
-        if (clearBackgroundStamp) {
-            backgroundedAtElapsedMs = 0L
-            graph.appBackgroundedAtElapsedMs = 0L
+        if (!appLocked) {
+            if (graph.pendingAppRelock) graph.pendingAppRelock = false
+            if (clearBackgroundStamp) {
+                backgroundedAtElapsedMs = 0L
+                graph.appBackgroundedAtElapsedMs = 0L
+            }
         }
     }
 
@@ -533,7 +535,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         val graph = (application as WhispApp).graph
-        graph.markUiStopped(isChangingConfigurations, suppressBackgroundStamp = appLocked)
+        graph.markUiStopped(isChangingConfigurations)
         if (!isChangingConfigurations) {
             if (!graph.hasActiveUi() && appLockEnabled && !appLocked) {
                 backgroundedAtElapsedMs =

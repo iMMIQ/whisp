@@ -41,18 +41,9 @@ internal class LibraryWorkMerger(
                                     cover in attachmentIds ||
                                     cover in offlineFiles))
                     } ?: freshWork.coverId
-                val isLocalOrigin =
-                    freshWork.originKind != SourceKind.ASMRONE &&
-                        freshWork.originKind != SourceKind.DLSITE
-                val hasCustomTitle =
-                    if (isLocalOrigin) {
-                        !LibraryIndexer.isDefaultIndexedTitle(prev.title, prev.originalTitle)
-                    } else {
-                        prev.title != prev.originalTitle
-                    }
                 freshWork.copy(
                     title =
-                        if (preserveAnyLocalTitle || hasCustomTitle) prev.title
+                        if (preserveAnyLocalTitle || prev.title != prev.originalTitle) prev.title
                         else freshWork.title,
                     originalTitle =
                         if (preserveAnyLocalTitle && prev.coverUrl != null) prev.originalTitle

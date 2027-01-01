@@ -52,6 +52,7 @@ internal class TestWhispEnv(
     val detachedTrackBatches: MutableList<Set<String>>,
     var shakeDetectorActive: Boolean = false,
     var idlePoolsClosedCount: Int = 0,
+    var idleServiceTimeoutCount: Int = 0,
     var hideArtworkAppliedHistory: MutableList<Boolean> = mutableListOf(),
 ) : AutoCloseable {
     companion object {
@@ -210,6 +211,7 @@ internal class TestWhispEnv(
                     onControllerStateChanged = { playback.onControllerStateChanged() },
                     onRefreshSystemSurfaces = {},
                     onCloseIdlePools = { envRef?.let { it.idlePoolsClosedCount++ } },
+                    onIdleServiceTimeout = { envRef?.let { it.idleServiceTimeoutCount++ } },
                     onMessage = { msg ->
                         recordedMessages += msg
                         messages.tryEmit(msg)

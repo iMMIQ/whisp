@@ -43,6 +43,7 @@ data class BackupWorkCustomization(
     val favorite: Boolean,
     val userTags: String = "",
     val volumeOffsetDb: Float = 0f,
+    val titleCustomized: Boolean? = null,
 )
 
 @Serializable
@@ -258,12 +259,7 @@ object LibraryBackup {
             val rjByWorkId = allWorks.associate { it.id to it.rj }
 
             val customizedWorks = allWorks.mapNotNull {
-                val titleCustomized =
-                    if (it.originKind == SourceKind.ASMRONE || it.originKind == SourceKind.DLSITE) {
-                        it.title != it.originalTitle
-                    } else {
-                        !LibraryIndexer.isDefaultIndexedTitle(it.title, it.originalTitle)
-                    }
+                val titleCustomized = it.title != it.originalTitle
                 val customized =
                     it.favorite ||
                         titleCustomized ||
@@ -276,12 +272,13 @@ object LibraryBackup {
                         workId = it.id,
                         rj = it.rj,
                         title = it.title,
-                        originalTitle = if (titleCustomized) it.originalTitle else it.title,
+                        originalTitle = it.originalTitle,
                         artist = it.artist,
                         originalArtist = it.originalArtist,
                         favorite = it.favorite,
                         userTags = it.userTags,
                         volumeOffsetDb = it.volumeOffsetDb,
+                        titleCustomized = titleCustomized,
                     )
             }
             val progressList = rawProgress.map { p ->
@@ -474,15 +471,10 @@ object LibraryBackup {
                 for (entry in snapshot.works) {
                     val target = resolveWork(entry.workId, entry.rj) ?: continue
                     val current = byId[target.id] ?: target
-                    val nextTitle =
-                        if (
-                            !LibraryIndexer.isDefaultIndexedTitle(
-                                entry.title,
-                                entry.originalTitle,
-                            ) && entry.title.isNotBlank()
-                        )
-                            entry.title
-                        else current.title
+                    val hasCustomTitle =
+                        (entry.titleCustomized ?: (entry.title != entry.originalTitle)) &&
+                            entry.title.isNotBlank()
+                    val nextTitle = if (hasCustomTitle) entry.title else current.title
                     val nextArtist =
                         if (entry.artist != entry.originalArtist) entry.artist else current.artist
                     val nextFavorite = current.favorite || entry.favorite

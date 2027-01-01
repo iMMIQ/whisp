@@ -72,10 +72,13 @@ object LanDiscovery {
                 return@callbackFlow
             }
             val found = ConcurrentHashMap<String, DiscoveredNasService>()
-            // Use a non-shutdown executor so async unregister callbacks after awaitClose never
-            // throw RejectedExecutionException on NsdManager's internal ServiceHandler thread.
+            // Use a non-shutdown single-lane dispatcher so callbacks execute in FIFO order while
+            // late unregister callbacks after awaitClose never throw RejectedExecutionException.
             val executor: Executor? =
-                if (Build.VERSION.SDK_INT >= 34) Dispatchers.IO.asExecutor() else null
+                if (Build.VERSION.SDK_INT >= 34) {
+                    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                    Dispatchers.IO.limitedParallelism(1).asExecutor()
+                } else null
             val infoCallbacks = ConcurrentHashMap<String, Any>()
             val closed = AtomicBoolean(false)
             val callbackLock = Any()
@@ -153,12 +156,12 @@ object LanDiscovery {
                     override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                         val rawName = serviceInfo.serviceName
                         val normalizedKey = rawName?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
-                        if (Build.VERSION.SDK_INT >= 34 && normalizedKey != null) {
-                            synchronized(callbackLock) {
+                        synchronized(callbackLock) {
+                            if (Build.VERSION.SDK_INT >= 34 && normalizedKey != null) {
                                 unregisterApi34Callback(nsd, infoCallbacks, normalizedKey)
                             }
+                            removeByName(rawName)
                         }
-                        removeByName(rawName)
                     }
                 }
 
@@ -212,25 +215,29 @@ object LanDiscovery {
             val cb =
                 object : NsdManager.ServiceInfoCallback {
                     override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                        callbacks.remove(key, this)
+                        synchronized(callbackLock) { callbacks.remove(key, this) }
                     }
 
                     override fun onServiceUpdated(info: NsdServiceInfo) {
-                        if (closed.get()) return
-                        val host = pickBestAddress(info.hostAddresses)
-                        onResolved(info, host)
+                        synchronized(callbackLock) {
+                            if (closed.get() || callbacks[key] !== this) return
+                            val host = pickBestAddress(info.hostAddresses)
+                            onResolved(info, host)
+                        }
                     }
 
                     override fun onServiceLost() {
-                        callbacks.remove(key, this)
-                        try {
-                            nsd.unregisterServiceInfoCallback(this)
-                        } catch (_: Exception) {}
-                        onLost()
+                        synchronized(callbackLock) {
+                            val owned = callbacks.remove(key, this)
+                            try {
+                                nsd.unregisterServiceInfoCallback(this)
+                            } catch (_: Exception) {}
+                            if (owned) onLost()
+                        }
                     }
 
                     override fun onServiceInfoCallbackUnregistered() {
-                        callbacks.remove(key, this)
+                        synchronized(callbackLock) { callbacks.remove(key, this) }
                     }
                 }
             callbacks[key] = cb

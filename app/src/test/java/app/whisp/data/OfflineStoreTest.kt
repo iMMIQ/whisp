@@ -250,6 +250,14 @@ class OfflineStoreTest {
                     env.offline.downloadWork("w-orphan")
                     fail("downloadWork must throw for detached orphan work without source")
                 } catch (_: IllegalArgumentException) {}
+                try {
+                    env.offline.retryAttachments("w-orphan")
+                    fail("retryAttachments must throw for detached orphan work without source")
+                } catch (_: IllegalArgumentException) {}
+                try {
+                    env.offline.retryAttachments("w-missing")
+                    fail("retryAttachments must throw when work does not exist")
+                } catch (_: IllegalStateException) {}
 
                 // Mark only 1 of 2 tracks for w-partial, all tracks for w-full and w-orphan.
                 env.media.completedDownloads.value = setOf("t-p1", "t-f1", "t-o1")

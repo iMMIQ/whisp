@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -146,6 +147,31 @@ class PlaybackCoordinator(
     private var textToggle: ((Boolean) -> Unit)? = null
     private val videoOwners = mutableSetOf<Any>()
     private val subtitleOwners = mutableSetOf<Any>()
+    private var lastQueueItemIndex: Int = C.INDEX_UNSET
+    private var lastQueueEntryId: Long? = null
+    private var lastQueueWindowUid: Any? = null
+    private var lastQueueClipStartMs: Long = 0L
+    private var lastQueueClipEndMs: Long = C.TIME_END_OF_SOURCE
+    private val coordinatorTimelineWindow = Timeline.Window()
+
+    private data class TimelineObserveInput(
+        val active: Boolean,
+        val clipStartMs: Long,
+        val cues: List<Cue>,
+        val offsetMs: Long,
+    )
+
+    private fun queueEntryIdOf(item: MediaItem?): Long? {
+        val extras = item?.mediaMetadata?.extras ?: return null
+        return if (extras.containsKey("queueEntryId")) extras.getLong("queueEntryId") else null
+    }
+
+    private fun currentWindowUidOf(player: Player): Any? {
+        val timeline = player.currentTimeline
+        val index = player.currentMediaItemIndex
+        if (timeline.isEmpty || index < 0 || index >= timeline.windowCount) return null
+        return runCatching { timeline.getWindow(index, coordinatorTimelineWindow).uid }.getOrNull()
+    }
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controllerWaiters = 0
@@ -394,14 +420,14 @@ class PlaybackCoordinator(
      */
     suspend fun observeTimeline() {
         combine(
-                state.map { it.playing || it.buffering }.distinctUntilChanged(),
+                state.map { (it.playing || it.buffering) to it.clipStartMs }.distinctUntilChanged(),
                 subtitles.cues,
                 subtitles.activeSubtitleOffsetMs,
-            ) { active, cues, offsetMs ->
-                Triple(active, cues, offsetMs)
+            ) { (active, clipStartMs), cues, offsetMs ->
+                TimelineObserveInput(active, clipStartMs, cues, offsetMs)
             }
             .distinctUntilChanged()
-            .collectLatest { (active, cues, offsetMs) ->
+            .collectLatest { (active, clipStartMs, cues, offsetMs) ->
                 syncTimelineOnce()
                 if (!active) return@collectLatest
                 while (currentCoroutineContext().isActive) {
@@ -415,6 +441,7 @@ class PlaybackCoordinator(
                             speed = player?.playbackParameters?.speed ?: state.value.speed,
                             cues = cues,
                             subtitleOffsetMs = offsetMs,
+                            clipStartMs = clipStartMs,
                         )
                     delay(delayMs)
                     syncTimelineOnce()
@@ -457,13 +484,15 @@ class PlaybackCoordinator(
             speed: Float,
             cues: List<Cue>,
             subtitleOffsetMs: Long,
+            clipStartMs: Long = 0L,
         ): Long {
             val safePos = positionMs.coerceAtLeast(0L)
             val safeSpeed = speed.takeIf { it.isFinite() && it > 0.05f } ?: 1f
             val mediaToNextSec = 1_000L - (safePos % 1_000L)
             val realToNextSec = (mediaToNextSec / safeSpeed).toLong().coerceAtLeast(1L)
             if (cues.isNotEmpty()) {
-                val adjustedPos = (safePos - subtitleOffsetMs).coerceAtLeast(0L)
+                val absolutePos = safePos + clipStartMs.coerceAtLeast(0L)
+                val adjustedPos = (absolutePos - subtitleOffsetMs).coerceAtLeast(0L)
                 val nextBoundary = nextCueBoundaryMs(cues, adjustedPos)
                 val realToNextCue =
                     if (nextBoundary != null) {
@@ -806,9 +835,31 @@ class PlaybackCoordinator(
         val item = player.currentMediaItem
         val trackId = item?.mediaId
         val previousTrackId = state.value.trackId
-        if (trackId != previousTrackId) {
+        val currentIndex = player.currentMediaItemIndex
+        val currentEntryId = queueEntryIdOf(item)
+        val currentWindowUid = currentWindowUidOf(player)
+        val currentClipStartMs =
+            item?.clippingConfiguration?.startPositionMs?.coerceAtLeast(0L) ?: 0L
+        val currentClipEndMs = item?.clippingConfiguration?.endPositionMs ?: C.TIME_END_OF_SOURCE
+        val itemChanged =
+            trackId != previousTrackId ||
+                currentEntryId != lastQueueEntryId ||
+                currentWindowUid != lastQueueWindowUid ||
+                currentClipStartMs != lastQueueClipStartMs ||
+                currentClipEndMs != lastQueueClipEndMs ||
+                (currentEntryId == null &&
+                    currentWindowUid == null &&
+                    currentIndex != lastQueueItemIndex)
+        if (itemChanged) {
             embeddedSubtitle.value = ""
             loopDraftStart.value = -1L
+        }
+        lastQueueItemIndex = currentIndex
+        lastQueueEntryId = currentEntryId
+        lastQueueWindowUid = currentWindowUid
+        lastQueueClipStartMs = currentClipStartMs
+        lastQueueClipEndMs = currentClipEndMs
+        if (trackId != previousTrackId) {
             subtitles.load(trackId)
         }
         val orderedIndices = orderedQueueIndices(player)

@@ -45,6 +45,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
         private val updateLock = Any()
         private var activeUpdateJob: Job? = null
         private var updateGeneration = 0L
+        private var pendingForcedPublish = false
         private var lastPublishedSignature: WidgetRenderSignature? = null
         private val artworkCacheLock = Any()
         private var cachedArtworkKey: String? = null
@@ -64,7 +65,10 @@ class WhispWidgetProvider : AppWidgetProvider() {
         )
 
         internal fun resetRenderSignatureForTest() {
-            synchronized(updateLock) { lastPublishedSignature = null }
+            synchronized(updateLock) {
+                lastPublishedSignature = null
+                pendingForcedPublish = false
+            }
         }
 
         private fun cachedRoundedArtwork(
@@ -318,8 +322,8 @@ class WhispWidgetProvider : AppWidgetProvider() {
                                         (!privateMode &&
                                             graph.settings.hasLoadedSettings &&
                                             graph.settings.settings.value.isPrivateExternalMetadata)
-                                stale ||
-                                    (pendingResult == null && lastPublishedSignature == signature)
+                                val mustPublish = pendingResult != null || pendingForcedPublish
+                                stale || (!mustPublish && lastPublishedSignature == signature)
                             }
                         if (staleOrUnchanged) return@withContext
                         appWidgetIds.forEach { widgetId ->
@@ -384,6 +388,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
                         synchronized(updateLock) {
                             if (updateGeneration == generation) {
                                 lastPublishedSignature = signature
+                                pendingForcedPublish = false
                             }
                         }
                     }
@@ -397,6 +402,7 @@ class WhispWidgetProvider : AppWidgetProvider() {
                     activeUpdateJob = graph.scope.launch { launchBody() }
                 }
             } else {
+                synchronized(updateLock) { pendingForcedPublish = true }
                 graph.scope.launch { launchBody() }
             }
         }
@@ -408,7 +414,12 @@ class WhispWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         val pending = goAsync()
-        updateWidgetsAsync(context, appWidgetManager, appWidgetIds, pendingResult = pending)
+        val allIds =
+            (appWidgetManager
+                    .getAppWidgetIds(ComponentName(context, WhispWidgetProvider::class.java))
+                    .toSet() + appWidgetIds.toSet())
+                .toIntArray()
+        updateWidgetsAsync(context, appWidgetManager, allIds, pendingResult = pending)
     }
 }
 

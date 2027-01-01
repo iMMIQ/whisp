@@ -460,6 +460,7 @@ internal class PlaybackRuntime(
         }
         player.addListener(playerListener)
         reconcileSessionPolicies()
+        reconcileIdleConnectionClose()
         observeSettings()
         observeAudioOutputProfiles()
     }

@@ -433,27 +433,34 @@ class SubtitleLoader(
             if (trackTargets.isEmpty()) return@withContext emptyList()
             val allSubIds = trackTargets.flatMap { it.second }.distinct()
             val semaphore = Semaphore(4)
+            var firstFailure: Exception? = null
             val parsedById: Map<String, List<Cue>> = coroutineScope {
                 allSubIds
                     .map { subId ->
                         async {
-                            val cues =
-                                attachmentCache[cacheKey(subId, requestedEncoding)]
-                                    ?: semaphore.withPermit {
-                                        try {
-                                            loadAttachmentCues(subId, requestedEncoding)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                            null
-                                        }
-                                    }
-                            cues?.let { subId to it }
+                            val cached = attachmentCache[cacheKey(subId, requestedEncoding)]
+                            if (cached != null) return@async (subId to cached) to null
+                            semaphore.withPermit {
+                                try {
+                                    val loaded = loadAttachmentCues(subId, requestedEncoding)
+                                    loaded?.let { subId to it } to null
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    null to e
+                                }
+                            }
                         }
                     }
                     .awaitAll()
-                    .filterNotNull()
+                    .mapNotNull { (pair, err) ->
+                        if (err != null && firstFailure == null) firstFailure = err
+                        pair
+                    }
                     .toMap()
+            }
+            if (parsedById.isEmpty() && firstFailure != null) {
+                throw firstFailure
             }
             val results = mutableListOf<WorkSubtitleMatch>()
             for ((track, ids) in trackTargets) {

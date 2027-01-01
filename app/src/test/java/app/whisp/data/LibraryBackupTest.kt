@@ -363,8 +363,14 @@ class LibraryBackupTest {
                     exported.works.isEmpty(),
                 )
 
-                // Even if an older backup file recorded raw folder name in originalTitle,
-                // importing onto an ASMR.ONE/DLsite work must not overwrite its official title.
+                // Unedited local work favorited & exported must NOT overwrite official title on
+                // ASMR.ONE/DLsite when restored.
+                dao.toggleFavorite(localWork.id)
+                val exportedFavoritedLocal = LibraryBackup.exportSnapshot(env.library, env.settings)
+                assertEquals(1, exportedFavoritedLocal.works.size)
+                assertEquals(false, exportedFavoritedLocal.works.single().titleCustomized)
+                dao.deleteWork(localWork.id)
+
                 dao.putSource(
                     SourceEntity("s-asmr", "ASMR.ONE", "asmrone", "https://api.asmr.one/"),
                 )
@@ -373,8 +379,8 @@ class LibraryBackupTest {
                         WorkEntity(
                             id = "w-official",
                             rj = "RJ01234567",
-                            title = "官方正式作品标题",
-                            originalTitle = "官方正式作品标题",
+                            title = "【バイノーラル】官方正式作品标题",
+                            originalTitle = "【バイノーラル】官方正式作品标题",
                             artist = "官方社团",
                             originalArtist = "官方社团",
                             origin = SourceKind.ASMRONE.raw,
@@ -382,26 +388,40 @@ class LibraryBackupTest {
                         ),
                     ),
                 )
-                val legacyBackup =
-                    WhispBackupSnapshot(
-                        version = 2,
-                        works =
-                            listOf(
-                                BackupWorkCustomization(
-                                    workId = "legacy-local-id",
-                                    rj = "RJ01234567",
-                                    title = "本地目录名",
-                                    originalTitle = "RJ01234567 【中文版】本地目录名",
-                                    artist = "",
-                                    originalArtist = "",
-                                    favorite = true,
-                                ),
-                            ),
-                    )
-                LibraryBackup.importSnapshot(legacyBackup, env.library, env.settings)
+                LibraryBackup.importSnapshot(exportedFavoritedLocal, env.library, env.settings)
                 val official = dao.work("w-official")!!
-                assertEquals("官方正式作品标题", official.title)
+                assertEquals("【バイノーラル】官方正式作品标题", official.title)
                 assertTrue(official.favorite)
+
+                // User manually stripping brackets from an ASMR.ONE work OR DLsite-enriched local
+                // work MUST survive export + restore.
+                dao.putWorks(
+                    listOf(
+                        WorkEntity(
+                            id = "w-dlsite-local",
+                            rj = "RJ09876543",
+                            title = "耳かき作品",
+                            originalTitle = "【バイノーラル】耳かき作品",
+                            artist = "社团",
+                            originalArtist = "社团",
+                            origin = SourceKind.LOCAL.raw,
+                            sourceId = "s-local",
+                        ),
+                    ),
+                )
+                dao.updateWorkIdentity("w-official", "官方正式作品标题", "官方社团")
+                val editedBackup = LibraryBackup.exportSnapshot(env.library, env.settings)
+                val officialEntry = editedBackup.works.first { it.workId == "w-official" }
+                val localEnrichedEntry = editedBackup.works.first { it.workId == "w-dlsite-local" }
+                assertEquals(true, officialEntry.titleCustomized)
+                assertEquals(true, localEnrichedEntry.titleCustomized)
+
+                // Reset titles back to bracketed originals and restore from backup.
+                dao.updateWorkIdentity("w-official", "【バイノーラル】官方正式作品标题", "官方社团")
+                dao.updateWorkIdentity("w-dlsite-local", "【バイノーラル】耳かき作品", "社团")
+                LibraryBackup.importSnapshot(editedBackup, env.library, env.settings)
+                assertEquals("官方正式作品标题", dao.work("w-official")!!.title)
+                assertEquals("耳かき作品", dao.work("w-dlsite-local")!!.title)
             } finally {
                 env.close()
             }

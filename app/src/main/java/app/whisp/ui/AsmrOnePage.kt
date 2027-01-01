@@ -75,6 +75,9 @@ internal fun AsmrOnePage(
 
     val requiresAuthForActiveTab = (query.isReviews || query.isPlaylist) && !isLoggedIn
 
+    var scrollTopNonce by remember { mutableIntStateOf(0) }
+    var handledScrollNonce by remember { mutableIntStateOf(0) }
+
     fun submit(next: AsmrQuery) {
         text = next.text
         focus.clearFocus()
@@ -86,22 +89,23 @@ internal fun AsmrOnePage(
         } else {
             catalog.submit(next)
         }
-        scope.launch {
-            grid.scrollToItem(0)
-            list.scrollToItem(0)
-        }
+        scrollTopNonce++
     }
 
     var displayedQuery by
         rememberSaveable(sourceId, catalogScopeKey) { mutableStateOf(encodeAsmrQuery(query)) }
-    LaunchedEffect(query) {
+    LaunchedEffect(query, useListView, requiresAuthForActiveTab, scrollTopNonce) {
         val encoded = encodeAsmrQuery(query)
-        if (displayedQuery != encoded) {
+        val queryChanged = displayedQuery != encoded
+        val needsScroll = queryChanged || scrollTopNonce != handledScrollNonce
+        if (queryChanged) {
             text = query.text
-            displayedQuery = encoded
-            grid.scrollToItem(0)
-            list.scrollToItem(0)
         }
+        if (needsScroll && !requiresAuthForActiveTab) {
+            if (useListView) list.scrollToItem(0) else grid.scrollToItem(0)
+        }
+        if (queryChanged) displayedQuery = encoded
+        handledScrollNonce = scrollTopNonce
     }
     LaunchedEffect(sourceId, initialFacet, catalog) {
         val saved = decodeAsmrQuery(displayedQuery)?.takeIf { it.sourceId == sourceId }

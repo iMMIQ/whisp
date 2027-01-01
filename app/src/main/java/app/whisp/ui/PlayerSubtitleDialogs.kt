@@ -117,6 +117,7 @@ internal fun LiveSubtitleTuneOverlay(
                     else MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 borderColor = ext.accent.copy(alpha = 0.28f),
             )
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 14.dp)
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp),

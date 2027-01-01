@@ -160,8 +160,9 @@ class OfflineStore(
 
     suspend fun retryAttachments(id: String) =
         withContext(ioDispatcher) {
-            withWork(id) { detail ->
-                if (detail.work.sourceId == null) return@withWork
+            library.withWorkLock(id) {
+                val detail = library.dao.details(id) ?: throw IllegalStateException("作品已移除")
+                require(detail.work.sourceId != null) { "作品来源已移除，无法重试附件下载" }
                 enqueueAttachmentsWork(
                     id = id,
                     isRemoteOrigin = detail.work.originKind != SourceKind.LOCAL,

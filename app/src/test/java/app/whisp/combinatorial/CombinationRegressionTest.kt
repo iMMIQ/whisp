@@ -978,4 +978,145 @@ class CombinationRegressionTest {
             ),
         )
     }
+
+    @Test
+    fun searchWorkSubtitlesPropagatesErrorWhenAllSubtitleFetchesFail() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                val missingAtt =
+                    AttachmentEntity(
+                        id = "att-unreachable",
+                        workId = "w-search-err",
+                        title = "01",
+                        fileName = "01.vtt",
+                        relativePath = "01.vtt",
+                        kind = "subtitle",
+                        uri = "file:///nonexistent/whisp/missing-01.vtt",
+                    )
+                val track =
+                    TrackEntity(
+                        id = "t-search-err",
+                        workId = "w-search-err",
+                        title = "Track 1",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 60_000L,
+                        uri = "file:///tmp/01.mp3",
+                        subtitleId = missingAtt.id,
+                    )
+                val detail =
+                    seedWork(
+                        env,
+                        workId = "w-search-err",
+                        tracks = listOf(track),
+                        attachments = listOf(missingAtt),
+                    )
+                val loader =
+                    app.whisp.ui.SubtitleLoader(
+                        context = env.context,
+                        scope = backgroundScope,
+                        library = env.library,
+                        settings = env.settings,
+                    )
+                try {
+                    loader.searchWorkSubtitles(detail, "台词")
+                    fail("searchWorkSubtitles must throw when every subtitle attachment fails")
+                } catch (_: Exception) {
+                    // Expected: surfaces real fetch error instead of empty "no matches".
+                }
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun computeTimelinePollDelayHonorsClipStartMsForCueBoundaries() {
+        val cues =
+            listOf(
+                Cue(10_000L, 12_000L, "Early"),
+                Cue(120_150L, 122_000L, "Clipped cue"),
+            )
+        // Relative position is 0ms with clipStartMs=120_000ms -> absolute position is 120_000ms,
+        // so next cue boundary is 150ms away (not 500ms default / 10_000ms early cue).
+        val delayMs =
+            PlaybackCoordinator.computeTimelinePollDelayMs(
+                positionMs = 0L,
+                durationMs = 30_000L,
+                speed = 1f,
+                cues = cues,
+                subtitleOffsetMs = 0L,
+                clipStartMs = 120_000L,
+            )
+        assertEquals(150L, delayMs)
+    }
+
+    @Test
+    fun switchingBetweenSameTrackPlaylistItemsClearsLoopDraftAndEmbeddedSubtitle() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv(output = FakeAudioOutputPort().apply { setWired() })
+            try {
+                val track =
+                    TrackEntity(
+                        id = "t-dup",
+                        workId = "w-dup",
+                        title = "Track 1",
+                        fileName = "01.mp3",
+                        relativePath = "01.mp3",
+                        order = 1,
+                        durationMs = 180_000L,
+                        uri = "file:///tmp/t-dup.mp3",
+                    )
+                val detail = seedWork(env, workId = "w-dup", tracks = listOf(track))
+                val plId = env.library.createPlaylist("Dup Clips")
+                env.library.addToPlaylist(
+                    plId,
+                    detail.work.id,
+                    track.id,
+                    10_000L,
+                    30_000L,
+                    "Clip A",
+                )
+                env.library.addToPlaylist(
+                    plId,
+                    detail.work.id,
+                    track.id,
+                    60_000L,
+                    90_000L,
+                    "Clip B",
+                )
+                env.playback.playPlaylist(plId)
+                runCurrent()
+                assertEquals(2, env.fakePlayer.mediaItemCount)
+                env.playback.setLoopDraftStart(15_000L)
+                env.playback.embeddedSubtitle.value = "Old subtitle"
+                assertEquals(15_000L, env.playback.loopDraftStart.value)
+
+                // Move to second queue item sharing the same trackId.
+                env.fakePlayer.seekTo(1, 0L)
+                env.playback.refreshFromPlayer(env.fakePlayer)
+                assertEquals(-1L, env.playback.loopDraftStart.value)
+                assertEquals("", env.playback.embeddedSubtitle.value)
+            } finally {
+                env.close()
+            }
+        }
+
+    @Test
+    fun playbackRuntimeStartSchedulesIdleServiceTimeoutWhenNeverPlayed() =
+        runTest(StandardTestDispatcher()) {
+            val env = createEnv()
+            try {
+                // Never start playback and never send UI inactive events.
+                advanceTimeBy(16 * 60_000L)
+                runCurrent()
+                assertTrue(
+                    "PlaybackRuntime.start() must schedule idle service timeout for idle sessions",
+                    env.idleServiceTimeoutCount >= 1,
+                )
+            } finally {
+                env.close()
+            }
+        }
 }

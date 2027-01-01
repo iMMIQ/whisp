@@ -85,6 +85,7 @@ internal fun WorkDetailScreen(
     var previewError by remember(target) { mutableStateOf<String?>(null) }
     var previewAuthRequired by remember(target) { mutableStateOf(false) }
     var showPreviewServerSheet by rememberSaveable(libraryWorkId) { mutableStateOf(false) }
+    var showReviewServerSheet by rememberSaveable(libraryWorkId) { mutableStateOf(false) }
     var serverSheetSourceId by rememberSaveable(libraryWorkId) { mutableStateOf<String?>(null) }
     var officialPlayerWorkno by remember(target) { mutableStateOf<String?>(null) }
     var savingPreview by remember(target) { mutableStateOf(false) }
@@ -103,6 +104,7 @@ internal fun WorkDetailScreen(
                 previewAuthRequired = false
                 try {
                     preview = graph.sync.previewAsmrWork(target.sourceId, target.asmrId)
+                    showPreviewServerSheet = false
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -249,9 +251,9 @@ internal fun WorkDetailScreen(
                 asmrSourceForReview
             }
         }
-    LaunchedEffect(showPreviewServerSheet, serverSheetSource) {
-        if (showPreviewServerSheet && serverSheetSource == null) {
-            showPreviewServerSheet = false
+    LaunchedEffect(showReviewServerSheet, serverSheetSource) {
+        if (showReviewServerSheet && serverSheetSource == null) {
+            showReviewServerSheet = false
             serverSheetSourceId = null
         }
     }
@@ -328,9 +330,16 @@ internal fun WorkDetailScreen(
         remember(detail.work.id) { graph.library.observeProgress(detail.work.id) }
             .collectAsStateWithLifecycle(initialValue = null)
     val downloadSummary by
-        remember(detail.work.id, detail.work.offlineAttachments, detail.tracks) {
+        remember(
+                detail.work.id,
+                detail.work.sourceId,
+                detail.work.offlineAttachments,
+                detail.tracks,
+            ) {
+                val attachmentsReady =
+                    detail.work.offlineAttachments || detail.work.sourceId == null
                 val attachmentInfosFlow =
-                    if (detail.work.offlineAttachments) {
+                    if (attachmentsReady) {
                         flowOf<List<WorkInfo>?>(emptyList())
                     } else {
                         runCatching {
@@ -353,14 +362,10 @@ internal fun WorkDetailScreen(
                         }
                         val allTrackedDone = trackedCount > 0 && completedCount == trackedCount
                         val completeAll =
-                            detail.work.offlineAttachments &&
-                                allTrackedDone &&
-                                trackedCount == detail.tracks.size
+                            attachmentsReady && allTrackedDone && trackedCount == detail.tracks.size
                         val partialOffline =
-                            detail.work.offlineAttachments &&
-                                allTrackedDone &&
-                                trackedCount < detail.tracks.size
-                        val attachmentsPending = allTrackedDone && !detail.work.offlineAttachments
+                            attachmentsReady && allTrackedDone && trackedCount < detail.tracks.size
+                        val attachmentsPending = allTrackedDone && !attachmentsReady
                         val attachmentWorkActive =
                             attachmentInfos == null ||
                                 attachmentInfos.any {
@@ -935,11 +940,11 @@ internal fun WorkDetailScreen(
                 runMessageAction("已重新加入下载队列", "重试下载失败") {
                     graph.offline.downloadTracks(detail.work.id, failedIds)
                 }
-            } else if (!detail.work.offlineAttachments) {
+            } else if (!detail.work.offlineAttachments && detail.work.sourceId != null) {
                 runMessageAction("已重新加入附件与封面下载", "重试下载失败") {
                     graph.offline.retryAttachments(detail.work.id)
                 }
-            } else {
+            } else if (detail.work.sourceId != null) {
                 val trackedIds = detail.tracks.mapNotNull { allDownloads[it.id]?.request?.id }
                 if (trackedIds.isNotEmpty()) {
                     runMessageAction("已重新加入下载队列", "重试下载失败") {
@@ -954,13 +959,13 @@ internal fun WorkDetailScreen(
         onDismissInformation = { information = false },
         showAsmrReviewSheet = showAsmrReviewSheet,
         onDismissAsmrReviewSheet = { showAsmrReviewSheet = false },
-        showPreviewServerSheet = showPreviewServerSheet,
+        showPreviewServerSheet = showReviewServerSheet,
         onOpenPreviewServerSheet = {
             serverSheetSourceId = asmrSourceForReview?.id
-            showPreviewServerSheet = true
+            showReviewServerSheet = true
         },
         onDismissPreviewServerSheet = {
-            showPreviewServerSheet = false
+            showReviewServerSheet = false
             serverSheetSourceId = null
         },
         asmrSourceForReview = asmrSourceForReview,
